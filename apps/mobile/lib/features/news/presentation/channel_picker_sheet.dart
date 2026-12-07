@@ -7,6 +7,7 @@ import "package:campus_koethen/core/theme/app_icons.dart";
 
 import '../../../core/network/loaded.dart';
 import '../../../core/theme/app_dimensions.dart';
+import '../../../core/theme/app_metrics.dart';
 import '../../../core/theme/hex_color.dart';
 import '../../../core/widgets/state_views.dart';
 import '../../../l10n/l10n.dart';
@@ -23,10 +24,16 @@ import '../data/news_models.dart';
 /// settings. The filter sheet carries its own heading, so [showTitle] is what
 /// keeps the settings page from losing one.
 class ChannelPickerList extends ConsumerWidget {
-  const ChannelPickerList({this.showTitle = false, this.location, super.key});
+  const ChannelPickerList({
+    this.showTitle = false,
+    this.location,
+    this.embedded = false,
+    super.key,
+  });
 
   final bool showTitle;
   final String? location;
+  final bool embedded;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -84,16 +91,56 @@ class ChannelPickerList extends ConsumerWidget {
       );
     }
 
+    final Widget list = ListView.builder(
+      shrinkWrap: true,
+      primary: false,
+      physics: embedded ? const NeverScrollableScrollPhysics() : null,
+      itemCount: channels.length,
+      itemBuilder: (BuildContext context, int index) {
+        final NewsChannel channel = channels[index];
+        final bool subscribed = subscriptions.isSubscribed(channel.slug);
+        return SwitchListTile(
+          value: subscribed,
+          title: Text(channel.name),
+          secondary: switch (parseHexColor(channel.colorHex)) {
+            final Color color => Icon(
+              AppIcons.circle_outlined,
+              color: color,
+              size: AppSizes.iconSmall,
+            ),
+            null => null,
+          },
+          // The subscription state is spelled out in words, so it is
+          // never communicated by the switch colour alone.
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              if (channel.location case final location?) Text(location.name),
+              if (channel.description != null) Text(channel.description!),
+              Text(
+                subscribed
+                    ? l10n.newsChannelSelected(channel.name)
+                    : l10n.newsChannelDeselected(channel.name),
+              ),
+            ],
+          ),
+          onChanged: (bool value) => ref
+              .read(channelSubscriptionProvider.notifier)
+              .setSubscribed(channel.slug, subscribed: value),
+        );
+      },
+    );
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         if (showTitle)
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
+            padding: EdgeInsets.fromLTRB(
+              context.metrics.screenPadding,
               0,
-              AppSpacing.lg,
+              context.metrics.screenPadding,
               AppSpacing.sm,
             ),
             child: Semantics(
@@ -105,53 +152,16 @@ class ChannelPickerList extends ConsumerWidget {
             ),
           ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+          padding: EdgeInsets.symmetric(
+            horizontal: context.metrics.screenPadding,
+          ),
           child: Text(
             l10n.newsChannelCountLabel(subscriptions.selectedSlugs.length),
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
         const SizedBox(height: AppSpacing.sm),
-        Flexible(
-          child: ListView.builder(
-            shrinkWrap: true,
-            itemCount: channels.length,
-            itemBuilder: (BuildContext context, int index) {
-              final NewsChannel channel = channels[index];
-              final bool subscribed = subscriptions.isSubscribed(channel.slug);
-              return SwitchListTile.adaptive(
-                value: subscribed,
-                title: Text(channel.name),
-                secondary: switch (parseHexColor(channel.colorHex)) {
-                  final Color color => Icon(
-                    AppIcons.circle_outlined,
-                    color: color,
-                    size: AppSizes.iconSmall,
-                  ),
-                  null => null,
-                },
-                // The subscription state is spelled out in words, so it is
-                // never communicated by the switch colour alone.
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    if (channel.location case final location?)
-                      Text(location.name),
-                    if (channel.description != null) Text(channel.description!),
-                    Text(
-                      subscribed
-                          ? l10n.newsChannelSelected(channel.name)
-                          : l10n.newsChannelDeselected(channel.name),
-                    ),
-                  ],
-                ),
-                onChanged: (bool value) => ref
-                    .read(channelSubscriptionProvider.notifier)
-                    .setSubscribed(channel.slug, subscribed: value),
-              );
-            },
-          ),
-        ),
+        if (embedded) list else Flexible(child: list),
       ],
     );
   }

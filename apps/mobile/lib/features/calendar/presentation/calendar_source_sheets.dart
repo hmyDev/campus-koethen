@@ -10,6 +10,7 @@ import '../../../app/app_routes.dart';
 import '../../../core/network/loaded.dart';
 import '../../../core/prefs/settings_controller.dart';
 import '../../../core/theme/app_dimensions.dart';
+import '../../../core/theme/app_metrics.dart';
 import '../../../l10n/l10n.dart';
 import '../../moodle/application/moodle_account_controller.dart';
 import '../../moodle/domain/moodle_account.dart';
@@ -101,7 +102,7 @@ class _SourcesSheet extends ConsumerWidget {
               value: enabled.contains(source)
                   ? l10n.calendarSourceVisible
                   : l10n.calendarSourceHidden,
-              child: Switch.adaptive(
+              child: Switch(
                 key: ValueKey<String>('calendar-source-${source.storageValue}'),
                 value: enabled.contains(source),
                 onChanged: (_) => ref
@@ -116,13 +117,15 @@ class _SourcesSheet extends ConsumerWidget {
             },
           ),
         const Divider(),
-        const ExchangeCalendarSwitch(),
         const SavedEventsCalendarSwitch(),
         CalendarColorTile(
           styleKey: CalendarColorKeys.source(CalendarSource.savedEvents),
           label: l10n.calendarSourceSavedEvents,
         ),
         const CanteenFavouriteMealsSwitch(),
+        // Personal appointments of the mail account, last: the one source
+        // that needs an account of its own.
+        const ExchangeCalendarSwitch(),
       ],
     );
   }
@@ -167,7 +170,9 @@ Future<void> showCalendarSourceSheet(
 /// preference rather than a classic public calendar source, so connecting the
 /// mailbox alone never enables it.
 class ExchangeCalendarSwitch extends ConsumerWidget {
-  const ExchangeCalendarSwitch({super.key});
+  const ExchangeCalendarSwitch({this.contentPadding, super.key});
+
+  final EdgeInsetsGeometry? contentPadding;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -179,7 +184,8 @@ class ExchangeCalendarSwitch extends ConsumerWidget {
     );
     final bool connected =
         ref.watch(mailAccountControllerProvider).value?.isSignedIn ?? false;
-    return SwitchListTile.adaptive(
+    return SwitchListTile(
+      contentPadding: contentPadding,
       value: enabled,
       title: Text(l10n.calendarSourceExchange),
       subtitle: Text(
@@ -212,10 +218,10 @@ class _SourceSheet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
+              padding: EdgeInsets.fromLTRB(
+                context.metrics.screenPadding,
                 0,
-                AppSpacing.lg,
+                context.metrics.screenPadding,
                 AppSpacing.sm,
               ),
               child: Semantics(
@@ -260,7 +266,7 @@ class CalendarSourceVisibilitySwitch extends ConsumerWidget {
         .watch(calendarEnabledSourcesProvider)
         .contains(source);
 
-    return SwitchListTile.adaptive(
+    return SwitchListTile(
       value: visible,
       // The state is spelled out underneath, so the switch position is never
       // the only thing carrying it.
@@ -291,7 +297,7 @@ class SavedEventsCalendarSwitch extends ConsumerWidget {
     final AppLocalizations l10n = context.l10n;
     final bool enabled = ref.watch(calendarSavedEventsEnabledProvider);
 
-    return SwitchListTile.adaptive(
+    return SwitchListTile(
       value: enabled,
       title: Text(l10n.calendarSourceSavedEvents),
       subtitle: Text(
@@ -316,7 +322,7 @@ class CanteenFavouriteMealsSwitch extends ConsumerWidget {
     final AppLocalizations l10n = context.l10n;
     final bool enabled = ref.watch(calendarShowFavouriteMealsProvider);
 
-    return SwitchListTile.adaptive(
+    return SwitchListTile(
       value: enabled,
       title: Text(l10n.calendarSourceCanteenFavourite),
       subtitle: Text(
@@ -365,7 +371,9 @@ class _TimetableSourceSheet extends ConsumerWidget {
           label: l10n.calendarSourceTimetable,
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+          padding: EdgeInsets.symmetric(
+            horizontal: context.metrics.screenPadding,
+          ),
           child: OutlinedButton.icon(
             onPressed: () {
               // The picker replaces this sheet instead of stacking on it. It
@@ -390,10 +398,10 @@ class _TimetableSourceSheet extends ConsumerWidget {
           ),
         if (groupId != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
+            padding: EdgeInsets.fromLTRB(
+              context.metrics.screenPadding,
               AppSpacing.md,
-              AppSpacing.lg,
+              context.metrics.screenPadding,
               0,
             ),
             child: OutlinedButton.icon(
@@ -433,12 +441,16 @@ class _MoodleSourceSheet extends ConsumerWidget {
       children: <Widget>[
         if (!connected) ...<Widget>[
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+            padding: EdgeInsets.symmetric(
+              horizontal: context.metrics.screenPadding,
+            ),
             child: Text(l10n.calendarConnectMoodleHint),
           ),
           const SizedBox(height: AppSpacing.md),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+            padding: EdgeInsets.symmetric(
+              horizontal: context.metrics.screenPadding,
+            ),
             child: FilledButton.icon(
               onPressed: openMoodle,
               icon: const Icon(AppIcons.link),
@@ -462,7 +474,9 @@ class _MoodleSourceSheet extends ConsumerWidget {
             label: l10n.calendarSourceMoodle,
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+            padding: EdgeInsets.symmetric(
+              horizontal: context.metrics.screenPadding,
+            ),
             child: OutlinedButton.icon(
               onPressed: openMoodle,
               icon: const Icon(AppIcons.open_in_new),

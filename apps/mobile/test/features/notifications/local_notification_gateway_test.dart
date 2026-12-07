@@ -40,6 +40,37 @@ void main() {
         .setMockMethodCallHandler(channel, null);
   });
 
+  test('mail posts immediately, with an inbox-only tap destination', () async {
+    final List<MethodCall> calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (MethodCall call) async {
+          calls.add(call);
+          return null;
+        });
+    final LocalNotificationGateway gateway = LocalNotificationGateway(
+      targetPlatform: TargetPlatform.android,
+    );
+
+    await gateway.showNewMail(id: -11, title: 'One new email');
+    await gateway.showNewMail(id: -12, title: 'One new email');
+    await gateway.cancelAllPending();
+
+    expect(calls.map((MethodCall call) => call.method), <String>[
+      'show',
+      'show',
+      'cancelAllPendingNotifications',
+    ]);
+    expect(calls.take(2).map((MethodCall call) => call.arguments['id']), <int>[
+      -11,
+      -12,
+    ]);
+    for (final MethodCall call in calls.take(2)) {
+      expect(call.arguments['title'], 'One new email');
+      expect(call.arguments['body'], isNull);
+      expect(call.arguments['payload'], 'v1|mail.new|inbox');
+    }
+  });
+
   test('a failed permission status read fails closed', () async {
     final LocalNotificationGateway gateway = LocalNotificationGateway(
       targetPlatform: TargetPlatform.android,

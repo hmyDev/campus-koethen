@@ -11,12 +11,13 @@ Campus Köthen App · `AGPL-3.0-only`
 Diese Quellen werden **ausschließlich** vom Backend abgerufen. Der Flutter-Client greift auf keine
 von ihnen direkt zu (siehe [architecture.md](architecture.md), Grenze G1).
 
-| Quelle                           | Art                                 | Verbraucher   | Status                                                 |
-| -------------------------------- | ----------------------------------- | ------------- | ------------------------------------------------------ |
-| Strapi 5 (eigene Instanz)        | REST + Mediathek, Read-only-Token   | Campus API    | aktiv                                                  |
-| `meine-mensa.de/api/food_plans`  | öffentliche REST-Schnittstelle      | Campus Worker | aktiv                                                  |
-| `hsa.webuntis.com` (View-API)    | interne API der öffentlichen Web-UI | Campus Worker | umgesetzt; Default `false`, PROD-Abweichung siehe §4.4 |
-| `calendar.google.com` (ICS-Feed) | öffentlicher ICS-Feed (RFC 5545)    | Campus Worker | umgesetzt, `PUBLIC_CALENDAR_ENABLED=false`             |
+| Quelle                              | Art                                 | Verbraucher   | Status                                                 |
+| ----------------------------------- | ----------------------------------- | ------------- | ------------------------------------------------------ |
+| Strapi 5 (eigene Instanz)           | REST + Mediathek, Read-only-Token   | Campus API    | aktiv                                                  |
+| `meine-mensa.de/api/food_plans`     | öffentliche REST-Schnittstelle      | Campus Worker | aktiv                                                  |
+| `hsa.webuntis.com` (View-API)       | interne API der öffentlichen Web-UI | Campus Worker | umgesetzt; Default `false`, PROD-Abweichung siehe §4.4 |
+| `calendar.google.com` (ICS-Feed)    | öffentlicher ICS-Feed (RFC 5545)    | Campus Worker | umgesetzt, `PUBLIC_CALENDAR_ENABLED=false`             |
+| `b.anny.co/api/v1` (Hochschulsport) | öffentliche JSON:API-Schnittstelle  | Campus Worker | umgesetzt, `SPORTS_ENABLED=true`                       |
 
 **Redaktionelle Bilder** kommen ebenfalls aus Strapi, erreichen die App aber nie direkt: Die Campus
 API liefert sie unter `GET /v1/media/uploads/:filename` aus und veröffentlicht in allen DTOs
@@ -33,21 +34,21 @@ Diese fünf Dienste spricht die App **direkt** an — ausdrücklich beschlossene
 Ausnahmen von G1, damit weder Campus API noch Strapi noch Worker Zugangsdaten oder persönliche
 Inhalte erhalten (siehe [`../AGENTS.md`](../AGENTS.md) §2).
 
-| Quelle                       | Art                                           | Verbraucher | Status                                                                                        |
-| ---------------------------- | --------------------------------------------- | ----------- | --------------------------------------------------------------------------------------------- |
-| `mail.hs-anhalt.de`          | IMAP/SMTP + EWS-Kalender (opt-in, nur lesend) | Flutter     | aktiv                                                                                         |
-| `service.ssc.hs-anhalt.de`   | HIS-QIS, HTML (keine JSON-API)                | Flutter     | aktiv                                                                                         |
-| `sscportal.ssc.hs-anhalt.de` | HISinOne, HTML/JSF (keine JSON-API)           | Flutter     | aktiv                                                                                         |
-| `moodle.hs-anhalt.de`        | Moodle-Webservice, Lesen und Forenantworten   | Flutter     | aktiv                                                                                         |
-| `cloud.hs-anhalt.de`         | Nextcloud Login Flow v2 / OCS / WebDAV        | Flutter     | Lesen, Upload, Löschen und nur lesbare öffentliche Links umgesetzt; reale Geräteabnahme offen |
-| `REQUESTS_BASE_URL`          | Gremio (Feedback und bestehende Vorgänge)     | Flutter     | aktiv                                                                                         |
+| Quelle                       | Art                                           | Verbraucher | Status                                                                          |
+| ---------------------------- | --------------------------------------------- | ----------- | ------------------------------------------------------------------------------- |
+| `mail.hs-anhalt.de`          | IMAP/SMTP + EWS-Kalender (opt-in, nur lesend) | Flutter     | aktiv                                                                           |
+| `service.ssc.hs-anhalt.de`   | HIS-QIS, HTML (keine JSON-API)                | Flutter     | aktiv                                                                           |
+| `sscportal.ssc.hs-anhalt.de` | HISinOne, HTML/JSF (keine JSON-API)           | Flutter     | aktiv                                                                           |
+| `moodle.hs-anhalt.de`        | Moodle-Webservice, Lesen und Forenantworten   | Flutter     | aktiv                                                                           |
+| `cloud.hs-anhalt.de`         | Nextcloud Login Flow v2 / OCS / WebDAV        | Flutter     | Lesen, Upload und Löschen umgesetzt, keine Freigaben; reale Geräteabnahme offen |
+| `REQUESTS_BASE_URL`          | Gremio (Feedback und bestehende Vorgänge)     | Flutter     | aktiv                                                                           |
 
 Mail, Prüfungsportale, Moodle und Nextcloud sind nutzerauthentifiziert. Der Antragsdienst ist es
 **nicht** — ausschlaggebend ist der
 Inhalt: Eine Einreichung trägt den Namen der antragstellenden Person und eine Kopie des
 Studierendenausweises. Genau solche Daten sollen kein Campus-Köthen-Backend erreichen.
 
-Details in §6. Für sie gilt umgekehrt: **kein** Backend darf sie jemals abrufen.
+Details in §7. Für sie gilt umgekehrt: **kein** Backend darf sie jemals abrufen.
 
 ### 1.3 Keine Quelle: der Lageplan
 
@@ -239,13 +240,9 @@ DESFire/ISO-DEP mit der vorgehaltenen Karte:
 3. Exakt vier Nutzdatenbytes als vorzeichenbehafteten Int32 Little Endian interpretieren und durch
    `1000` in Euro umrechnen.
 
-Länge, Statuswort und ein defensiver Plausibilitätsbereich werden strikt geprüft. Das native Modul
-stellt nur den Transport bereit; Parser und Fehlerklassifikation sind für Android und iOS gemeinsam.
-Es gibt keine Schreib-APDU, keinen Hintergrundscan und keine Speicherung oder Übertragung von
-Kartenkennung, Rohantwort oder Saldo. Android kann einen per `TECH_DISCOVERED` erkannten ISO-DEP-Tag
-nach der systemseitigen Öffnen-Aktion direkt verarbeiten. iOS kann eine Drittanbieter-App außerhalb
-einer bereits laufenden Core-NFC-Sitzung nicht auf diese Weise starten und bietet deshalb nur den
-manuellen Scan aus der Mensaansicht an.
+Die NFC-Prüfung läuft erst nach einer Aktion in der App, lokal zwischen
+Gerät und Karte. Die App speichert ausschließlich den letzten Saldo und dessen
+Zeitpunkt verschlüsselt auf dem Gerät.
 
 ---
 
@@ -431,19 +428,73 @@ Vollständige Beschreibung inklusive Redaktionshandbuch: [public-calendars.md](p
 
 ---
 
-## 6. Geräteseitige Direktquellen
+## 6. anny.co — Hochschulsport
+
+Der Hochschulsport der Hochschule Anhalt veröffentlicht seine Kurse auf
+[anny](https://anny.co/b/hochschulsport). Der Worker liest die öffentliche Liste, ordnet sie zu und
+speichert sie in PostgreSQL; die App liest sie über `GET /v1/sports` ([api.md](api.md) §11b). Die
+App ruft anny **nie** direkt ab. Gebucht wird ausschließlich auf anny im Browser; Campus Köthen
+kennt kein anny-Konto, kein Login und keine Buchung. Vollständige Konzeption:
+[sports.md](sports.md).
+
+### 6.1 Endpunkte
+
+| Zweck                    | Aufruf                                                                     |
+| ------------------------ | -------------------------------------------------------------------------- |
+| Kurse und Kartenprodukte | `GET {base}/organizations/{slug}/resources?page[size]=50&page[number]={n}` |
+| Leistungen je Eintrag    | `GET {base}/resources/{resourceSlug}/services`                             |
+| Buchungslink (nur Link)  | `{bookingBase}/{resourceSlug}`                                             |
+
+`base`, `slug` und `bookingBase` kommen aus dem Environment (`SPORTS_SOURCE_BASE_URL`,
+`SPORTS_ORGANIZATION_SLUG`, `SPORTS_BOOKING_BASE_URL`). Verwendet werden nur `id`, `slug`, `name`
+und `bookings_enabled` des Eintrags sowie `name` und `price` der Leistung. Beschreibungen,
+E-Mail-Adressen, Bilder und Koordinaten werden verworfen und nie gespeichert.
+
+### 6.2 Beobachtete Eigenheiten
+
+1. **Karte, Zielgruppe, Standort und Art stehen nur in Namen.** anny hat dafür keine eigenen Felder.
+   Die Zuordnung ist deshalb eine reine, getestete Funktion über die Namen der Einträge und
+   Leistungen ([sports.md](sports.md) §4). Unbekannte oder widersprüchliche Leistungen ergeben
+   „Infos auf anny“, es wird nie geraten.
+2. **Der User-Agent entscheidet über die Antwort.** Mit dem Standard-User-Agent von Python
+   antwortete anny am 06.12.2026 mit `403`. Der Worker sendet einen eigenen, neutralen Wert
+   (`SPORTS_USER_AGENT`) ohne Personen- oder Projektdaten.
+3. **`price` ist eine ganze Zahl in Euro** und wird als `Decimal` gespeichert.
+4. **Ein Name kann mehrere Standorte nennen.** Dann bleibt der Standort leer, und die App zeigt den
+   Eintrag unter „Standortübergreifend“.
+5. Die Seitenzahl steht in `meta.page.last-page`. Seiten, die nicht zur angeforderten Nummer passen,
+   doppelte IDs oder Slugs und eine abweichende Gesamtzahl machen den Lauf unvollständig.
+
+### 6.3 Abrufregeln
+
+| Regel           | Wert                                                                                           |
+| --------------- | ---------------------------------------------------------------------------------------------- |
+| Feature-Flag    | `SPORTS_ENABLED`, Standard `true`                                                              |
+| Intervall       | alle 6 Stunden (`SPORTS_SYNC_CRON`), zusätzlich beim Start (`SPORTS_SYNC_ON_BOOT`)             |
+| Timeout / Retry | 15 s, 2 Wiederholungen nur bei 5xx/429/Transportfehlern; `Retry-After` bis 60 s                |
+| Abstand         | 500 ms zwischen Anfragen (`SPORTS_REQUEST_SPACING_MS`), unter der Grenze von anny              |
+| Größenschutz    | Streaming-Byte-Limit je Antwort, Standard 2 MB (`SPORTS_MAX_RESPONSE_BYTES`)                   |
+| Redirects       | werden nicht verfolgt                                                                          |
+| Integrität      | leere, ungültige, unvollständige oder fehlgeschlagene Läufe ändern den Bestand nicht           |
+| Deaktivierung   | nur durch einen vollständigen, erfolgreichen Lauf; Einträge werden nie gelöscht                |
+| Manueller Sync  | `pnpm --filter @campus/backend sync:sports`, kein öffentlicher Sync-Endpunkt                   |
+| Tests           | nur gegen reduzierte Aufzeichnungen und Demo-Fixtures unter `apps/backend/test/fixtures/anny/` |
+
+---
+
+## 7. Geräteseitige Direktquellen
 
 Diese Quellen erreicht **ausschließlich die App**. Ein Backend darf sie nie abrufen; es gibt für
 sie keine API-Route, keine Strapi-Collection, keinen Worker-Job und keine Datenbanktabelle.
 
-| Quelle                       | Zweck                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Besonderheit                                                                                                                                                                                                                                                                            | Doku                               |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| `mail.hs-anhalt.de`          | Studentisches Postfach und optional persönlicher Standardkalender                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | IMAPS 993, SMTP 587 mit **Pflicht**-STARTTLS; EWS ausschließlich lesend über `/EWS/Exchange.asmx`, ohne Redirects und ohne persistenten Termincache                                                                                                                                     | [student-mail.md](student-mail.md) |
-| `service.ssc.hs-anhalt.de`   | HIS-QIS-Notenspiegel                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | **keine** offizielle API — HTML-Parsing über Spaltenüberschriften                                                                                                                                                                                                                       | [grades.md](grades.md)             |
-| `sscportal.ssc.hs-anhalt.de` | HISinOne-Notenspiegel; zusätzlich **nur lesend** die drei festen Bescheinigungs-Druck-Buttons direkt auf der Notenübersichtsseite (volle Formularabgabe, kein AJAX) sowie auf der Seite „Studienservice" (mehrere Tabs, Wechsel per Voll-POST): Bescheinigungsübersicht, Personendaten/Kontaktdaten, Studiengangsübersicht. Der einmalige Abruf einer erzeugten Bescheinigung — aus beiden Quellen — ist zweistufig: zuerst `GET /qisserver/rds?state=docdownload…` auf dem Portal-Host, danach ein serverseitiger Redirect auf denselben Pfad/Zustand, aber die separate Origin `untrust-sscportal.ssc.hs-anhalt.de` — Ziel und Einweg-Token aus der aktuellen AJAX-Antwort bzw. dem Formular-Redirect, derselbe kurzlebige Cookie-Jar, vorhandener Content-Type sowie PDF-Magic/Größe geprüft; diese enge Pfad-/Parameter-Prüfung auf genau diese zwei Hosts ist **keine** allgemeine Allowlist | **keine** offizielle API — HTML-/JSF-Parsing; dieselben Zugangsdaten wie der Notenspiegel, kein zweiter Login; keine Prüfungsanmeldung, keine Adressänderung, keine sonstige Mutation                                                                                                   | [grades.md](grades.md)             |
-| `moodle.hs-anhalt.de`        | Kurse, Materialien, Aufgaben, Ankündigungen, Deadlines                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | feste, rein **lesende** Whitelist von `wsfunction`s                                                                                                                                                                                                                                     | [moodle.md](moodle.md)             |
-| `cloud.hs-anhalt.de`         | Persönliche Nextcloud-Dateien                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Login Flow v2 im Systembrowser; OCS für eigene Nutzer-ID, App-Passwort-Widerruf und bestätigte öffentliche Read-only-Links; WebDAV nur unter der eigenen Nutzerwurzel, Upload ohne stilles Überschreiben und DELETE erst nach Bestätigung; kein persistenter Datei- oder Metadatencache | [nextcloud.md](nextcloud.md)       |
-| `REQUESTS_BASE_URL`          | Feedback und Bestandvorgänge im Gremiensystem des Studierendenrats                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Adresse **nie** als Quellcode-Konstante, **HTTPS** erzwungen; Feedback als `application/json` mit Idempotenzschlüssel; Status per `POST` mit dem Link im Body                                                                                                                           | —                                  |
+| Quelle                       | Zweck                                                                                                                                                                                                                                | Besonderheit                                                                                                                                                                                                                                                                            | Doku                               |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| `mail.hs-anhalt.de`          | Studentisches Postfach und optional persönlicher Standardkalender                                                                                                                                                                    | IMAPS 993, SMTP 587 mit **Pflicht**-STARTTLS; EWS ausschließlich lesend über `/EWS/Exchange.asmx`, ohne Redirects und ohne persistenten Termincache                                                                                                                                     | [student-mail.md](student-mail.md) |
+| `service.ssc.hs-anhalt.de`   | HIS-QIS-Notenspiegel                                                                                                                                                                                                                 | **keine** offizielle API — HTML-Parsing über Spaltenüberschriften                                                                                                                                                                                                                       | [grades.md](grades.md)             |
+| `sscportal.ssc.hs-anhalt.de` | HISinOne-Notenspiegel und bis zu drei feste PDF-Druck-Buttons auf der Notenübersichtsseite. Der Abruf beginnt auf dem Portal und folgt dem vorgesehenen Redirect zu `untrust-sscportal.ssc.hs-anhalt.de` auf demselben Downloadpfad. |
+| `moodle.hs-anhalt.de`        | Kurse, Materialien, Aufgaben, Ankündigungen, Deadlines                                                                                                                                                                               | feste, rein **lesende** Whitelist von `wsfunction`s                                                                                                                                                                                                                                     | [moodle.md](moodle.md)             |
+| `cloud.hs-anhalt.de`         | Persönliche Nextcloud-Dateien                                                                                                                                                                                                        | Login Flow v2 im Systembrowser; OCS für eigene Nutzer-ID, App-Passwort-Widerruf und bestätigte öffentliche Read-only-Links; WebDAV nur unter der eigenen Nutzerwurzel, Upload ohne stilles Überschreiben und DELETE erst nach Bestätigung; kein persistenter Datei- oder Metadatencache | [nextcloud.md](nextcloud.md)       |
+| `REQUESTS_BASE_URL`          | Feedback und Bestandvorgänge im Gremiensystem des Studierendenrats                                                                                                                                                                   | Adresse **nie** als Quellcode-Konstante, **HTTPS** erzwungen; Feedback als `application/json` mit Idempotenzschlüssel; Status per `POST` mit dem Link im Body                                                                                                                           | —                                  |
 
 Gemeinsame Regeln: feste Host-Allowlist vor jedem Request · Redirects auf fremde Hosts oder auf
 Klartext werden abgebrochen · Zertifikatsprüfung nie deaktiviert · Zugangsdaten und Token nur im
@@ -468,14 +519,14 @@ eigener Bug.
 
 ---
 
-## 7. Nicht genutzt
+## 8. Nicht genutzt
 
 Stundenpläne für **Lehrpersonen oder Räume**, Raumverfügbarkeit („freie Räume“), persönlicher
 WebUntis-Login sowie Abwesenheiten und Hausaufgaben. Die öffentliche WebUntis-Ansicht wird
 ausschließlich für **Gruppenstundenpläne** genutzt.
 
 Noten stammen **nicht** aus WebUntis, sondern ausschließlich aus dem HIS-QIS-Prüfungsportal und
-werden direkt vom Gerät abgerufen (§6).
+werden direkt vom Gerät abgerufen (§7).
 
 Ebenfalls dauerhaft ausgeschlossen: Google API Key, Google-OAuth, Google-SDK, die Anbindung
 persönlicher Google-Konten sowie jeder Schreibzugriff auf Moodle.

@@ -14,6 +14,11 @@ void main() {
     preferredCanteenSlug: 'mensa-fasanerieallee',
   );
 
+  test('a new mail alert opens the inbox without naming a message', () {
+    expect(router.resolve('v1|mail.new|inbox')?.location, AppRoutes.mail);
+    expect(router.resolve('v1|mail.new|17'), isNull);
+  });
+
   group('the daily overview', () {
     test('opens the calendar on the day it was about', () {
       final NotificationTapTarget? target = router.resolve(
@@ -184,28 +189,6 @@ void main() {
     });
   });
 
-  group('new mail', () {
-    test('opens the inbox for a validated IMAP UID', () {
-      final NotificationTapTarget? target = router.resolve('v1|mail.new|4711');
-
-      expect(target?.location, AppRoutes.mail);
-      expect(target?.resolved, isTrue);
-    });
-
-    test('a malformed UID falls back to the inbox and says so', () {
-      for (final String broken in <String>[
-        'v1|mail.new|abc',
-        'v1|mail.new|-1',
-        'v1|mail.new|1@host',
-        'v1|mail.new|123456789012345678901',
-      ]) {
-        final NotificationTapTarget? target = router.resolve(broken);
-        expect(target?.location, AppRoutes.mail, reason: broken);
-        expect(target?.resolved, isFalse, reason: broken);
-      }
-    });
-  });
-
   test('a payload this version cannot read navigates nowhere at all', () {
     for (final String? raw in <String?>[
       null,
@@ -233,7 +216,7 @@ void main() {
       'v1|canteen.favourite|broken',
       'v1|moodle.deadline|deadline-a1b2',
       'v1|grade.change|grades',
-      'v1|mail.new|4711',
+      'v1|mail.new|inbox',
     ]) {
       expect(known, contains(router.resolve(payload)!.location));
     }

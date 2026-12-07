@@ -33,8 +33,10 @@ class SharedPreferencesStore implements KeyValueStore {
 
   final SharedPreferences _prefs;
 
-  static Future<SharedPreferencesStore> open() async {
-    return SharedPreferencesStore(await SharedPreferences.getInstance());
+  static Future<SharedPreferencesStore> open({bool reload = false}) async {
+    final SharedPreferences preferences = await SharedPreferences.getInstance();
+    if (reload) await preferences.reload();
+    return SharedPreferencesStore(preferences);
   }
 
   @override

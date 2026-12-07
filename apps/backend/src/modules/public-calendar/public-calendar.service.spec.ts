@@ -1,7 +1,6 @@
 // Campus Köthen App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import { Logger } from '@nestjs/common';
 import { Env } from '../../config/env.schema';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
@@ -53,15 +52,6 @@ function serviceWith(
     calendarFindMany,
     calendarFindFirst,
   };
-}
-
-/**
- * The service's own private logger, reached through one narrow cast instead of
- * `any` — AGENTS.md keeps `no-explicit-any` at error, and a spy on
- * `Logger.prototype` would leak across instances.
- */
-function loggerOf(service: PublicCalendarService): Logger {
-  return (service as unknown as { readonly logger: Logger }).logger;
 }
 
 const row = {
@@ -438,36 +428,6 @@ describe('PublicCalendarService', () => {
         ['cal-a', 'Interne Beschreibung', 'Raum 1'],
         ['cal-b', null, null],
       ]);
-    });
-  });
-
-  describe('startup configuration warning', () => {
-    it('warns when PUBLIC_CALENDAR_LOOKAHEAD_DAYS < PUBLIC_CALENDAR_API_MAX_RANGE_DAYS', () => {
-      const { service } = serviceWith(row, [], {
-        PUBLIC_CALENDAR_LOOKAHEAD_DAYS: 100,
-        PUBLIC_CALENDAR_API_MAX_RANGE_DAYS: 400,
-      });
-
-      const warnSpy = jest.spyOn(loggerOf(service), 'warn');
-      service.onModuleInit();
-
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(warnSpy.mock.calls[0]![0]).toMatchObject({
-        lookaheadDays: 100,
-        apiMaxRangeDays: 400,
-      });
-    });
-
-    it('does not warn when LOOKAHEAD_DAYS >= API_MAX_RANGE_DAYS', () => {
-      const { service } = serviceWith(row, [], {
-        PUBLIC_CALENDAR_LOOKAHEAD_DAYS: 400,
-        PUBLIC_CALENDAR_API_MAX_RANGE_DAYS: 400,
-      });
-
-      const warnSpy = jest.spyOn(loggerOf(service), 'warn');
-      service.onModuleInit();
-
-      expect(warnSpy).not.toHaveBeenCalled();
     });
   });
 });

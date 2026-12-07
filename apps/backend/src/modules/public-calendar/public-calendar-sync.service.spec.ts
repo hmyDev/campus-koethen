@@ -190,55 +190,20 @@ describe('PublicCalendarSyncService reconciliation', () => {
     expect(outcomes[1]).toMatchObject({ slug: 'broken', errorCode: 'unexpected' });
   });
 
-  it('logs one structured, identifier-free metric with actual UTF-8 bytes per feed', async () => {
-    const body = ics(1).replace('Termin 0', 'Termin Köthen');
+  it('publishes the feed outcome without emitting application logs', async () => {
     const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
-
-    await run(body, []);
-
-    const metric = log.mock.calls.find(
-      ([message, details]) =>
-        message === 'Public-calendar feed sync' &&
-        typeof details === 'object' &&
-        details !== null &&
-        (details as { event?: string }).event === 'publicCalendar.feedSync',
-    )?.[1] as Record<string, unknown> | undefined;
-    expect(metric).toMatchObject({
-      event: 'publicCalendar.feedSync',
-      status: 'success',
-      responseBytes: Buffer.byteLength(body, 'utf8'),
-      errorClass: null,
-      durationMs: expect.any(Number),
-    });
-    expect(JSON.stringify(metric)).not.toContain(calendarRow.slug);
-    expect(JSON.stringify(metric)).not.toContain(calendarRow.googleCalendarId);
-    expect(JSON.stringify(metric)).not.toContain('Termin Köthen');
-    log.mockRestore();
-  });
-
-  it('reports a safe error class without logging the calendar identifier', async () => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-
-    await run(new IcsClientError('timeout', 'secret upstream detail'), []);
-
-    const metric = warn.mock.calls.find(
-      ([message, details]) =>
-        message === 'Public-calendar feed sync' &&
-        typeof details === 'object' &&
-        details !== null &&
-        (details as { event?: string }).event === 'publicCalendar.feedSync',
-    )?.[1] as Record<string, unknown> | undefined;
-    expect(metric).toMatchObject({
-      event: 'publicCalendar.feedSync',
-      status: 'stale',
-      responseBytes: 0,
-      errorClass: 'timeout',
-      durationMs: expect.any(Number),
-    });
-    expect(JSON.stringify(metric)).not.toContain(calendarRow.slug);
-    expect(JSON.stringify(metric)).not.toContain(calendarRow.googleCalendarId);
-    expect(JSON.stringify(metric)).not.toContain('secret upstream detail');
-    warn.mockRestore();
+    try {
+      const updated = await run(ics(1), []);
+      const stale = await run(new IcsClientError('timeout', 'demo upstream detail'), []);
+      expect(updated.outcome.status).toBe('success');
+      expect(stale.outcome).toMatchObject({ status: 'stale', errorCode: 'timeout' });
+      expect(log).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it('inserts a brand-new window in one statement', async () => {

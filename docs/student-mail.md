@@ -10,10 +10,11 @@ Hochschule Anhalt verbindet. Es gibt bewusst **keinen** serverseitigen Mail-Prox
   - **SMTP-Submission** über `587` mit **verpflichtendem STARTTLS** (kein Fallback auf
     `25`/`465`/Klartext; Abbruch, wenn der Server STARTTLS nicht anbietet).
   - **Exchange Web Services** ausschließlich lesend über exakt
-    `https://mail.hs-anhalt.de/EWS/Exchange.asmx`, ohne Redirects und erst nach einem
-    ausdrücklichen Opt-in. Angefordert werden nur ID, Betreff, Beginn, Ende,
-    Ganztags-/Absagestatus und Ort aus dem eigenen Standardkalender — keine Bodies,
-    Organisatoren oder Teilnehmerlisten.
+    `https://mail.hs-anhalt.de/EWS/Exchange.asmx`, ohne Redirects. Die Empfängersuche
+    (`ResolveNames`) und der Kalenderabruf (`FindItem`) verwenden das EWS-Schema
+    `Exchange2010_SP2`. Der Kalenderabruf erfordert ein ausdrückliches Opt-in. Angefordert
+    werden nur ID, Betreff, Beginn, Ende, Ganztags-/Absagestatus und Ort aus dem eigenen
+    Standardkalender.
 - Zertifikats- **und** Hostname-Prüfung sind aktiv. `allowBadCertificates` wird
   **nirgends** verwendet. Kein Certificate-Pinning.
 - Verbindungsaufbau, Protokollkommandos und das Aufräumen der Sitzung sind zeitlich begrenzt.
@@ -62,9 +63,10 @@ Hochschule Anhalt verbindet. Es gibt bewusst **keinen** serverseitigen Mail-Prox
   idempotent entfernt. Seine Inhalte werden weder gelesen noch in die neue Box migriert. Kann
   seine Abwesenheit nicht bestätigt werden oder ist der sichere Speicher nicht verfügbar, bleibt
   Mail für diese Sitzung ohne persistente Mailablage; es gibt keinen Klartext-Fallback.
-- HTML-Mails werden lokal mit Flutter-Text und Bildern aus der Nachricht dargestellt. Links und
+- HTML-Mails werden lokal mit Flutter-Widgets und Bildern aus der Nachricht dargestellt. Links und
   extern gehostete HTTPS-Bilder lassen sich bewusst im Browser öffnen. Die App führt keinen
-  Nachrichtencode aus und lädt keine externen Bildquellen.
+  Nachrichtencode aus und lädt keine externen Bildquellen; wie viele externe Bilder nicht geladen
+  wurden, nennt ein Hinweis über dem Text. Tracking-Pixel (≤ 2 px) werden ganz ausgelassen.
 - Verbindungen werden je Aufruf geöffnet und geschlossen. „E-Mail-Verbindung und lokale Daten
   löschen“ sperrt zuerst die laufende Mailsitzung und entfernt dann logisch die dienstbezogene
   Adresse und Passwortkopie, alten und neuen Cache,
@@ -75,6 +77,66 @@ Hochschule Anhalt verbindet. Es gibt bewusst **keinen** serverseitigen Mail-Prox
   forensischen Secure Erase für Flash-Zellen, Betriebssystem-Snapshots oder Backups.
   Ein optionaler zentraler Hochschulzugang bleibt dabei erhalten; nur dessen separate Aktion
   „Hochschulzugang vollständig löschen“ entfernt ihn nach den Dienst-Wipes.
+
+## Darstellung
+
+Eine geöffnete Nachricht und das Verfassen liegen über der Menüleiste der App; sie erscheint erst
+wieder beim Zurückgehen zum Postfach, das dabei seinen Stand behält. Auch die Vorschau eines
+Anhangs nutzt den ganzen Bildschirm.
+
+- **Postfachliste:** Zeilen mit Initialen, Absender, kompakter Zeit (Uhrzeit heute, „Gestern“,
+  Wochentag, sonst Datum), Betreff und — sobald der Inhalt im Offline-Cache liegt — einer bis zu
+  zweizeiligen Vorschau, gruppiert in „Heute“, „Gestern“, „Diese Woche“ und danach je Monat.
+  Die Vorschau (höchstens 160 Zeichen, ohne zitierten Verlauf und Signatur) wird beim Speichern
+  einer Nachricht in deren Metadaten im verschlüsselten Cache abgelegt und mit dem Inhalt
+  gelöscht; sie verlässt das Gerät nicht. Für vor dieser Änderung gespeicherte Inhalte wird sie
+  beim Lesen nur im Arbeitsspeicher abgeleitet. Nur der Posteingang zeigt Vorschauen, weil nur er
+  gecacht wird und IMAP-UIDs je Ordner verschieden sind. Ohne gecachten Inhalt darf der Betreff
+  zwei Zeilen nutzen. Ungelesen ist dreifach markiert: Akzentbalken am Rand,
+  fette Schrift und Zeit in Akzentfarbe — nie nur über Farbe.
+- **Kompaktheit der Liste** (Einstellungen → E-Mail → „Vorschau in der Mail-Liste“):
+  **Kompakt** zeigt nur Absender und einzeiligen Betreff mit engeren Abständen, **Standard** die
+  bis zu zweizeilige Vorschau, **Großzügig** bis zu vier Zeilen und mehr Luft. Gespeichert wird
+  nur der Wert (`mail.listDensity.v1`) als skalare Einstellung.
+- **Nachrichtenkopf:** Betreff als Überschrift, Absender mit Initialen und Adresse, eine kompakte
+  Empfängerzeile („An mich, … +2“); ein Tipp darauf zeigt Von, An, Cc, Antwort an und das
+  vollständige Datum.
+- **Anhänge** stehen über dem Text, mit Dateityp (PDF, DOCX …) statt MIME-Typ. Bilder, die der
+  HTML-Text per `cid:` einbettet (Signaturlogos, Banner), erscheinen im Text und werden weder als
+  Anhang gelistet noch mit der Büroklammer markiert. `enough_mail` 2.1.7 findet solche Teile mit
+  `getPartWithContentId` nicht (Vergleich mit/ohne spitze Klammern); die App nutzt daher eine eigene
+  Suche über Teilkopf und `BODYSTRUCTURE` (`mime_content_id.dart`). Vor dieser Korrektur
+  gespeicherte Nachrichten mit `cid:`-Verweisen lädt die App beim Öffnen einmal neu.
+- **Text:** Absätze, Überschriften, Listen, Zitate, Code, Ausrichtung, Fett/Kursiv/Unterstrichen,
+  Schriftgrößen (begrenzt auf 0,8–1,6×) und Absenderfarben, letztere nur bei ausreichendem
+  Kontrast zum Hintergrund (sonst Themenfarbe, wichtig im Dark Mode). Layout-Tabellen
+  (Newsletter-Spalten, Logo neben dem Namen) werden als bildschirmbreite Zeilen gesetzt,
+  Datentabellen mit Kopfzellen oder Rahmen als seitlich scrollbares Raster. Erkannte Signaturen
+  (Outlook, Gmail, Thunderbird, `-- ` im Klartext) setzt ein kurzer Taktstrich ab. Kleine Bilder
+  (≤ 64 px) laufen im Text mit, größere stehen allein und öffnen per Tipp vergrößert.
+- **Verlauf:** Zitierte frühere Nachrichten einer Antwort (Outlook, Gmail, Apple Mail,
+  Thunderbird; im Klartext „Am … schrieb …:“, „Ursprüngliche Nachricht“ oder ein `>`-Block am
+  Ende) sind hinter „Verlauf anzeigen“ eingeklappt. Bleibt darüber nichts stehen, etwa bei einer
+  reinen Weiterleitung, wird nichts eingeklappt.
+- **Antworten**, — nur wenn es weitere Empfänger erreicht — **Allen antworten** und
+  **Weiterleiten** liegen in einer festen Leiste am unteren Rand; Verschieben und Löschen in der
+  Kopfzeile.
+- **Beim Antworten** bleibt das Textfeld für die eigene Antwort leer. Darunter steht nach
+  „Am … schrieb …:“ die beantwortete Nachricht, nicht bearbeitbar und so dargestellt wie in der
+  Nachrichtenansicht, Bilder eingeschlossen. Erst beim Senden wird sie zitiert: als HTML-Zitat
+  (`blockquote type="cite"`) mit den eingebetteten Bildern der Nachricht als Inline-Teile
+  (`multipart/related`) und daneben als Klartext-Alternative mit `>`-Zeilen. Skripte,
+  Formulare und eingebettete Frames der Nachricht werden nicht übernommen; ein Bild, dessen
+  Inhalt die Nachricht nicht mitgebracht hat, entfällt. Dateianhänge der beantworteten
+  Nachricht werden wie üblich nicht mitgesendet.
+- **Beim Weiterleiten** bleiben die Empfänger leer, der Betreff erhält „WG:“ (außer er trägt
+  schon „WG:“, „Fwd:“ oder „FW:“). Unter dem eigenen Text folgt ein Kopfblock
+  („Weitergeleitete Nachricht“ mit Von, Datum, Betreff, An, Cc) und darunter die Nachricht
+  unverändert, ohne `>`-Zitat und ohne `blockquote`; eingebettete Bilder reisen wie beim
+  Antworten als Inline-Teile mit. Die **Dateianhänge** der Nachricht stehen bereits in der
+  Anhangliste und lassen sich einzeln entfernen. Was das Gerät noch nicht hat, lädt der
+  Verfassen-Screen erst beim Senden einmal direkt von `mail.hs-anhalt.de` nach. Es gelten
+  dieselben Grenzen für Anzahl und Größe wie für ausgewählte Dateien.
 
 ## Offline & Synchronisierung
 
@@ -138,11 +200,11 @@ Hochschule Anhalt verbindet. Es gibt bewusst **keinen** serverseitigen Mail-Prox
   Aktualisieren im Posteingang versucht es erneut; gelingt es, ist die Sperre aufgehoben. Eine
   erneute Anmeldung hebt sie ebenfalls auf.
 
-> Anmerkung: Es gibt **kein** Sync, während die App vollständig geschlossen ist — dafür
-> wären native Hintergrunddienste (WorkManager/BGTaskScheduler) nötig, die dieses MVP
-> bewusst nicht einbindet. Mobile Betriebssysteme erhalten auch eine offene IDLE-Verbindung im
-> Hintergrund nicht zuverlässig. „Live“ gilt deshalb für den Vordergrund; Start und Resume holen
-> verpasste Änderungen nach.
+Optional prüft ein gerätelokaler Job im Hintergrund auf neue IMAP-Nachrichten.
+JobScheduler (Android) und BGAppRefreshTask (iOS) bestimmen den Ausführungszeitpunkt.
+Der Hinweis führt direkt zum Posteingang und zeigt weder Namen noch Betreff, Inhalt
+oder Nachrichtenkennung. IMAP IDLE bleibt die Live-Verbindung im Vordergrund.
+Details stehen in [notifications.md](notifications.md).
 
 ## Optionaler Exchange-Kalender
 
@@ -150,12 +212,14 @@ Hochschule Anhalt verbindet. Es gibt bewusst **keinen** serverseitigen Mail-Prox
   Einstellungen → Studentische E-Mail angeboten. Eine Mailanmeldung allein aktiviert ihn nicht.
 - Der Client liest den Standardkalender in begrenzten Zeitfenstern. Eine als unvollständig
   markierte EWS-Antwort wird als Fehler verworfen statt als vollständiger Kalender angezeigt.
+- Die App lädt den aktuellen Monat beim Start, sobald der Mailzugang bereitsteht. Im
+  Vordergrund aktualisiert sie die verwendeten Zeitfenster alle zehn Minuten, bei der Rückkehr
+  in die App nur nach Ablauf des Intervalls.
 - Abmelden oder vollständiges Löschen des Mailzugangs invalidiert laufende EWS-Anfragen über
   dieselbe Session-Generation wie IMAP. Eine verspätete Antwort kann danach keine Termine erneut
   sichtbar machen.
-- Tages-, Wochen- und Listenansicht verwenden denselben lokalen Exchange-Opt-in. Der bewusst
-  ausgelöste ICS-Export fragt für Exchange ausdrücklich höchstens ein Jahr Vergangenheit und zwei
-  Jahre Zukunft ab, weil EWS keine Retentionsgrenze ausliefert. Homescreen-Widget und geplante
+- Tages-, Wochen- und Listenansicht verwenden denselben lokalen Exchange-Opt-in. Der Kalender
+  exportiert und teilt keine Termine. Homescreen-Widget und geplante
   Benachrichtigungen erhalten keine Exchange-Inhalte, weil deren Betriebssystem-Payloads
   persistiert werden.
 
@@ -389,6 +453,9 @@ Antworten
       (z. B. Verteiler, Sekretariate), ist stattdessen diese Adresse der Empfänger.
 - [ ] „Allen antworten” adressiert zusätzlich alle ursprünglichen Empfänger (Cc),
       **ohne** die eigene Adresse.
+- [ ] „Weiterleiten” öffnet den Verfassen-Screen mit leeren Empfängern, „WG: …”-Betreff,
+      Kopfblock und Originaltext; die Anhänge des Originals stehen in der Liste, lassen sich
+      entfernen und kommen beim Empfänger vollständig an.
 
 Barrierefreiheit / i18n
 

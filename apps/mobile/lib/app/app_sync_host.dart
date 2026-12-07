@@ -6,12 +6,18 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/prefs/settings_controller.dart';
 import '../core/sync/foreground_refresh_scheduler.dart';
 import '../features/calendar/application/calendar_event_providers.dart';
+import '../features/calendar/application/calendar_providers.dart';
 import '../features/calendar/application/public_calendar_providers.dart';
+import '../features/community/application/community_controllers.dart';
 import '../features/contacts/application/contacts_providers.dart';
+import '../features/contact_card/contact_card_providers.dart';
+import '../features/mail/application/exchange_calendar_providers.dart';
 import '../features/mail/application/mail_account_controller.dart';
 import '../features/mail/application/mail_sync_controller.dart';
+import '../features/mail/data/mail_notification_runtime.dart';
 import '../features/moodle/application/moodle_account_controller.dart';
 import '../features/moodle/application/moodle_controller.dart';
 import '../features/moodle/domain/moodle_account.dart';
@@ -26,8 +32,8 @@ const Duration kContactsForegroundSyncInterval = Duration(days: 1);
 /// Owns the app-wide foreground refresh policies.
 ///
 /// These timers are intentionally process-local: while the app is paused no
-/// timer or network request is kept alive. A cold start always refreshes all
-/// four API-backed areas plus Moodle and mail (when connected).
+/// timer is kept alive. A cold start refreshes API-backed areas plus the
+/// connected personal services.
 class AppSyncHost extends ConsumerStatefulWidget {
   const AppSyncHost({required this.child, super.key});
 
@@ -59,6 +65,11 @@ class _AppSyncHostState extends ConsumerState<AppSyncHost>
         onRefresh: _refreshCalendars,
       ),
       ForegroundRefreshScheduler(
+        interval: kCalendarForegroundSyncInterval,
+        clock: ref.read(calendarClockProvider).now,
+        onRefresh: _refreshExchangeCalendar,
+      ),
+      ForegroundRefreshScheduler(
         interval: kTimetableForegroundSyncInterval,
         onRefresh: _refreshTimetable,
       ),
@@ -74,6 +85,10 @@ class _AppSyncHostState extends ConsumerState<AppSyncHost>
         interval: kMailSyncInterval,
         onRefresh: _refreshMail,
       ),
+      ForegroundRefreshScheduler(
+        interval: kTalkRoomsBackgroundInterval,
+        onRefresh: _refreshChats,
+      ),
     ];
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -82,6 +97,11 @@ class _AppSyncHostState extends ConsumerState<AppSyncHost>
         scheduler.start();
       }
       unawaited(_mailLiveSync.start());
+      unawaited(
+        ref.read(contactImageServiceProvider).cleanup().whenComplete(() {
+          if (mounted) ref.invalidate(contactImagePublicationsProvider);
+        }),
+      );
     });
   }
 
@@ -118,6 +138,12 @@ class _AppSyncHostState extends ConsumerState<AppSyncHost>
     await ref.read(publicCalendarsCatalogProvider.future);
   }
 
+  Future<void> _refreshExchangeCalendar() async {
+    ref
+        .read(exchangeCalendarRefreshProvider.notifier)
+        .refresh(ref.read(calendarClockProvider).now());
+  }
+
   Future<void> _refreshTimetable() =>
       ref.read(timetableForegroundRefreshProvider)();
 
@@ -134,11 +160,41 @@ class _AppSyncHostState extends ConsumerState<AppSyncHost>
   Future<void> _refreshMoodle() =>
       ref.read(moodleControllerProvider.notifier).maybeAutoSync();
 
-  Future<void> _refreshMail() =>
-      ref.read(mailSyncControllerProvider.notifier).syncNow();
+  Future<void> _refreshMail() async {
+    unawaited(requestMailNotificationCheck());
+    await ref.read(mailSyncControllerProvider.notifier).syncNow();
+  }
+
+  /// Only a chat list someone has already loaded is kept current; this
+  /// never signs in to Talk or loads the list on its own.
+  Future<void> _refreshChats() async {
+    if (!ref.exists(talkRoomsControllerProvider)) return;
+    await ref.read(talkRoomsControllerProvider.notifier).sync();
+  }
 
   @override
   Widget build(BuildContext context) {
+    // Load the current month even if the app opens on another tab. The
+    // calendar watches the same query, so opening it reuses this result.
+    final DateTime? exchangeMonth = ref.watch(
+      exchangeCalendarRefreshProvider.select(
+        (DateTime? now) => now == null ? null : DateTime(now.year, now.month),
+      ),
+    );
+    if (exchangeMonth != null &&
+        ref.watch(
+          settingsProvider.select((s) => s.mailExchangeCalendarEnabled),
+        )) {
+      ref.listen(
+        exchangeCalendarEventsProvider(
+          exchangeCalendarQueryForWeeks(monthWeekStarts(exchangeMonth)),
+        ),
+        (_, _) {},
+      );
+    }
+    ref.listen<MailNewMessageEvent?>(mailNewMessageEventProvider, (_, event) {
+      if (event != null) unawaited(requestMailNotificationCheck());
+    });
     // The account is restored asynchronously. If the startup scheduler ran
     // before that finished, sync as soon as the connection becomes available.
     ref.listen<AsyncValue<MoodleAccount?>>(moodleAccountControllerProvider, (

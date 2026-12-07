@@ -1,7 +1,7 @@
 // Campus Köthen App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
@@ -41,8 +41,7 @@ class DeviceTimeZoneResolver implements TimeZoneResolver {
     try {
       final TimezoneInfo info = await FlutterTimezone.getLocalTimezone();
       return info.identifier;
-    } catch (error) {
-      _report(error);
+    } on Object {
       return null;
     }
   }
@@ -54,26 +53,16 @@ class DeviceTimeZoneResolver implements TimeZoneResolver {
     if (name == null) return _deviceOffsetLocation();
     try {
       return tz.getLocation(name);
-    } catch (error) {
+    } on Object {
       // A newly split zone or vendor-specific alias may be absent from the
       // bundled database. The device's current offset is still more accurate
       // than silently scheduling every reminder at UTC.
-      _report(error);
       return _deviceOffsetLocation();
     }
   }
 
   tz.Location _deviceOffsetLocation() =>
       locationForDeviceOffset(DateTime.now().timeZoneOffset);
-
-  void _report(Object error) {
-    assert(() {
-      debugPrint(
-        'notifications: time zone lookup failed (${error.runtimeType})',
-      );
-      return true;
-    }());
-  }
 }
 
 /// A zone from the bundled database whose offset is [offset] right now.

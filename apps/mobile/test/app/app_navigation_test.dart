@@ -1,11 +1,17 @@
 // Campus Köthen App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:campus_koethen/app/app_router.dart';
+import 'package:campus_koethen/app/app_routes.dart';
 import 'package:campus_koethen/app/campus_app.dart';
 import 'package:campus_koethen/app/takt_navigation_bar.dart';
 import 'package:campus_koethen/core/cache/cache_providers.dart';
 import 'package:campus_koethen/core/cache/content_cache.dart';
+import 'package:campus_koethen/core/documents/app_document.dart';
+import 'package:campus_koethen/core/documents/document_viewer_screen.dart';
 import 'package:campus_koethen/core/locale/locale_mode.dart';
 import 'package:campus_koethen/core/network/network_providers.dart';
 import 'package:campus_koethen/core/prefs/key_value_store.dart';
@@ -18,6 +24,7 @@ import 'package:campus_koethen/core/theme/app_theme.dart';
 import 'package:campus_koethen/core/theme/appearance_preferences.dart';
 import 'package:campus_koethen/features/more/presentation/more_screen.dart';
 import 'package:campus_koethen/features/news/presentation/news_list_screen.dart';
+import 'package:campus_koethen/features/start/presentation/start_screen.dart';
 import 'package:campus_koethen/features/notifications/application/notification_providers.dart';
 import 'package:campus_koethen/features/notifications/data/device_time_zone.dart';
 import 'package:campus_koethen/features/settings/presentation/settings_screen.dart';
@@ -26,6 +33,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
+import 'package:go_router/go_router.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/fake_http_adapter.dart';
@@ -125,33 +133,46 @@ void main() {
       ),
       // Four modules the user may change, then a fixed More. The four here are
       // the product defaults until the user picks otherwise.
-      <String>['News', 'Kalender', 'Mensa', 'E-Mail', 'Mehr'],
+      <String>['Start', 'News', 'Chats', 'E-Mail', 'Mehr'],
     );
     expect(bar.destinations.last.icon, AppIcons.grid_on_outlined);
     expect(bar.destinations.last.selectedIcon, AppIcons.grid_on_outlined);
   });
 
-  testWidgets('navigates to the calendar', (WidgetTester tester) async {
+  testWidgets('navigates to the news feed', (WidgetTester tester) async {
     await pumpApp(tester);
 
     await tester.tap(
       find.descendant(
         of: find.byType(TaktNavigationBar),
-        matching: find.text('Kalender'),
+        matching: find.text('News'),
       ),
     );
     await tester.pumpAndSettle();
 
-    // The calendar's explicit view toggle (month vs list) is shown.
-    expect(find.text('Liste'), findsOneWidget);
+    expect(find.byType(NewsListScreen), findsOneWidget);
   });
 
-  testWidgets('starts on the news feed', (WidgetTester tester) async {
+  testWidgets('starts on the Start overview', (WidgetTester tester) async {
     await pumpApp(tester);
 
+    expect(find.byType(StartScreen), findsOneWidget);
+    expect(find.byType(NewsListScreen), findsNothing);
+  });
+
+  testWidgets('an install from before Start opens on its first tab', (
+    WidgetTester tester,
+  ) async {
+    await pumpApp(
+      tester,
+      useCampusApp: true,
+      store: InMemoryKeyValueStore(<String, Object>{
+        PreferenceKeys.onboardingCompleted: 1,
+      }),
+    );
+
     expect(find.byType(NewsListScreen), findsOneWidget);
-    // The calendar view toggle is not shown until the Kalender tab is opened.
-    expect(find.text('Liste'), findsNothing);
+    expect(find.byType(StartScreen), findsNothing);
   });
 
   testWidgets('keeps five destinations usable on a narrow device', (
@@ -165,9 +186,9 @@ void main() {
 
     expect(tester.takeException(), isNull);
     for (final String label in <String>[
+      'Start',
       'News',
-      'Kalender',
-      'Mensa',
+      'Chats',
       'E-Mail',
       'Mehr',
     ]) {
@@ -196,20 +217,28 @@ void main() {
     await tester.tap(
       find.descendant(
         of: find.byType(TaktNavigationBar),
-        matching: find.text('Kalender'),
+        matching: find.text('News'),
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Liste'), findsOneWidget);
+    expect(find.byType(NewsListScreen), findsOneWidget);
   });
 
   testWidgets('renders the English navigation', (WidgetTester tester) async {
     await pumpApp(tester, locale: AppLocales.english);
 
-    await tester.tap(find.text('Calendar'));
+    expect(
+      find.descendant(
+        of: find.byType(TaktNavigationBar),
+        matching: find.text('Home'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
 
-    expect(find.text('List'), findsOneWidget);
+    expect(find.byType(MoreScreen), findsOneWidget);
+    expect(find.text('Calendar'), findsWidgets);
   });
 
   testWidgets('switches language without invalid inherited dependencies', (
@@ -464,6 +493,25 @@ void main() {
   });
 
   testWidgets(
+    'the notice keeps the bar\'s bottom inset away from the screens',
+    (WidgetTester tester) async {
+      // A phone with a notch and a home indicator, in logical pixels × 3.
+      tester.view.padding = const FakeViewPadding(top: 141, bottom: 102);
+      tester.view.viewPadding = const FakeViewPadding(top: 141, bottom: 102);
+      addTearDown(tester.view.reset);
+      await pumpApp(tester, userTestData: true);
+
+      // The bar spends the bottom inset; a screen above it that applies its
+      // own SafeArea must not leave the same strip empty a second time.
+      final EdgeInsets padding = MediaQuery.paddingOf(
+        tester.element(find.byType(StatefulNavigationShell)),
+      );
+      expect(padding.bottom, 0);
+      expect(padding.top, 0);
+    },
+  );
+
+  testWidgets(
     'discloses synthetic content once for the whole test environment',
     (WidgetTester tester) async {
       await pumpApp(tester, userTestData: true);
@@ -474,4 +522,90 @@ void main() {
       );
     },
   );
+
+  group('full-screen pages', () {
+    /// Goes to [location] through the router, as a list tile would.
+    Future<void> open(WidgetTester tester, String location) async {
+      final GoRouter router = GoRouter.of(
+        tester.element(find.byType(StatefulNavigationShell)),
+      );
+      unawaited(router.push(location));
+      // Without a signed-in account these screens keep a spinner going, so
+      // the transition is given its time instead of waiting for a settle.
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    for (final (String name, String location) in <(String, String)>[
+      ('a chat', AppRoutes.communityChat('demo-token')),
+      ('an email', '/more/mail/message/demo-id'),
+      ('the email composer', AppRoutes.mailCompose),
+    ]) {
+      testWidgets('$name covers the navigation bar until going back', (
+        WidgetTester tester,
+      ) async {
+        await pumpApp(tester, platform: TargetPlatform.iOS);
+        expect(find.byType(TaktNavigationBar), findsOneWidget);
+
+        await open(tester, location);
+        expect(find.byType(TaktNavigationBar), findsNothing);
+
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byType(TaktNavigationBar), findsOneWidget);
+      });
+    }
+
+    testWidgets('the test notice stays on a full-screen page', (
+      WidgetTester tester,
+    ) async {
+      await pumpApp(tester, userTestData: true);
+
+      await open(tester, AppRoutes.communityChat('demo-token'));
+
+      expect(find.byType(TaktNavigationBar), findsNothing);
+      expect(
+        find.text('Testumgebung – Inhalte können synthetisch sein'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a file preview opened in a tab covers the navigation bar', (
+      WidgetTester tester,
+    ) async {
+      await pumpApp(tester, userTestData: true);
+      // A page inside a tab, as the Nextcloud files or a Moodle course are.
+      final BuildContext tab = tester.element(find.byType(StartScreen));
+      expect(
+        Navigator.of(tab),
+        isNot(same(Navigator.of(tab, rootNavigator: true))),
+      );
+
+      unawaited(
+        openDocumentViewer(
+          tab,
+          AppDocument(
+            filename: 'demo.txt',
+            mediaType: 'text/plain',
+            bytes: utf8.encode('Demo'),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(DocumentViewerScreen), findsOneWidget);
+      expect(find.byType(TaktNavigationBar), findsNothing);
+      expect(
+        find.text('Testumgebung – Inhalte können synthetisch sein'),
+        findsOneWidget,
+      );
+
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(DocumentViewerScreen), findsNothing);
+      expect(find.byType(TaktNavigationBar), findsOneWidget);
+    });
+  });
 }

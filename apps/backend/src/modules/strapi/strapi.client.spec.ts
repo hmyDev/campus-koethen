@@ -217,16 +217,14 @@ describe('StrapiClient', () => {
       });
     });
 
-    it('logs the number of attempts actually made, not the configured maximum', async () => {
+    it('reports a rejected request without logging', async () => {
       answerEveryAttemptWith(404);
 
       await expect(new StrapiClient(retrying).get('/api/posts')).rejects.toBeInstanceOf(
         StrapiRequestError,
       );
 
-      const messages = warn.mock.calls.map((call: unknown[]) => String(call[0]));
-      expect(messages.some((message) => message.includes('after 1 attempt(s)'))).toBe(true);
-      expect(messages.some((message) => message.includes('after 3 attempt(s)'))).toBe(false);
+      expect(warn).not.toHaveBeenCalled();
     });
   });
   /**

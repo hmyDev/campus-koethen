@@ -153,6 +153,26 @@ void main() {
     );
   });
 
+  testWidgets('new mail alerts are on by default and can be turned off', (
+    WidgetTester tester,
+  ) async {
+    final KeyValueStore store = InMemoryKeyValueStore();
+    await pumpSettings(tester, store: store);
+    final Finder mailSwitch = switchFor(de.notificationsCategoryNewMail);
+    await tester.scrollUntilVisible(mailSwitch, 120);
+    expect(tester.widget<Switch>(mailSwitch).value, isTrue);
+
+    await tester.ensureVisible(find.text(de.notificationsCategoryNewMail));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(de.notificationsCategoryNewMail));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(mailSwitch).value, isFalse);
+    expect(
+      store.getStringList(PreferenceKeys.notificationCategoriesDisabled),
+      <String>[NotificationCategory.newMail.storageValue],
+    );
+  });
+
   testWidgets('a silenced Android channel is explained, not hidden', (
     WidgetTester tester,
   ) async {
@@ -162,34 +182,6 @@ void main() {
     );
 
     expect(find.textContaining(de.notificationsCategoryMuted), findsOneWidget);
-  });
-
-  testWidgets('the background sync switch is on by default and is persisted '
-      'when switched off', (WidgetTester tester) async {
-    final KeyValueStore store = InMemoryKeyValueStore();
-    await pumpSettings(tester, store: store);
-    await tester.scrollUntilVisible(
-      find.text(de.notificationsBackgroundSyncTitle),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-
-    expect(
-      tester
-          .widget<Switch>(switchFor(de.notificationsBackgroundSyncTitle))
-          .value,
-      isTrue,
-    );
-    await tester.tap(switchFor(de.notificationsBackgroundSyncTitle));
-    await tester.pumpAndSettle();
-
-    expect(
-      tester
-          .widget<Switch>(switchFor(de.notificationsBackgroundSyncTitle))
-          .value,
-      isFalse,
-    );
-    expect(store.getInt(PreferenceKeys.backgroundSyncEnabled), 0);
   });
 
   testWidgets('the timeliness limit is stated on the screen, not buried', (

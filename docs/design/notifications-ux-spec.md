@@ -29,7 +29,7 @@ die Regel geerbt, überschrieben oder für genau diesen Termin abgeschaltet werd
 Gemäß der verbindlichen Produktentscheidung ([LEVIORA-159](mention://issue/5e3e877a-f4ee-484a-8d71-0bdfa4c088a4)) und [ADR-0001](../adr/0001-push-benachrichtigungen.md) nutzt die Campus Köthen App **ausschließlich geräteseitig vorausgeplante lokale Benachrichtigungen** (`flutter_local_notifications`).
 
 - **Kein Push-Server & kein Drittanbieter**: Es gibt keine Anbindung an Firebase Cloud Messaging (FCM), Apple Push Notification service (APNs-Server) oder externe Relays.
-- **Keine Hintergrundaktualisierung (S1)**: Die App führt im Hintergrund bei geschlossener App keinen Netzwerkcode aus (kein WorkManager / BGTaskScheduler).
+- Der optionale Mail-Abgleich läuft direkt auf dem Gerät. Andere Quellen bleiben bei der lokalen Vorschauplanung und Datenabrufen im Vordergrund.
 - **Datengrundlage**: Ausschließlich Daten, die beim letzten App-Lauf bereits lokal im Cache bzw. in verschlüsselten Boxen vorliegen (gemerkte Events, Stundenplan, öffentliche Kalender, Moodle-Deadlines, 14-Tage-Speiseplan).
 - **Vollständige Privatsphäre**: Keine Gerätekennung, keine Registrierung, keine Übertragung von Vorlieben, Favoriten oder Zugangsdaten an ein Backend.
 

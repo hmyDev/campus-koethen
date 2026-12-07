@@ -7,14 +7,15 @@ import '../data/secure_university_identity_store.dart';
 import '../domain/university_identity.dart';
 import '../domain/university_identity_store.dart';
 
-/// Public identity state without the password.
+/// Only the presence of a retained identity belongs in public state.
 class UniversityAccountState {
-  const UniversityAccountState({this.identifier});
+  const UniversityAccountState({
+    this.hasIdentity = false,
+    this.hasCompleteIdentity = false,
+  });
 
-  /// The stored username or email address, whichever form was entered.
-  final String? identifier;
-
-  bool get hasIdentity => identifier != null;
+  final bool hasIdentity;
+  final bool hasCompleteIdentity;
 
   @override
   String toString() => 'UniversityAccountState(hasIdentity: $hasIdentity)';
@@ -51,8 +52,10 @@ class UniversityAccountController
   }
 
   /// Reads the secret just in time for an explicit service connection.
+  Future<UniversityIdentity?> readIdentity() => _store.read();
+
   Future<UniversityIdentity> requireIdentity() async {
-    final UniversityIdentity? identity = await _store.read();
+    final UniversityIdentity? identity = await readIdentity();
     if (identity == null) {
       throw const UniversityAccountFailure(
         UniversityAccountFailureKind.identityMissing,
@@ -67,7 +70,11 @@ class UniversityAccountController
   }
 
   static UniversityAccountState _publicState(UniversityIdentity? identity) =>
-      UniversityAccountState(identifier: identity?.identifier);
+      UniversityAccountState(
+        hasIdentity: identity != null,
+        hasCompleteIdentity:
+            identity != null && identity.hasEmail && identity.hasUsername,
+      );
 }
 
 final AsyncNotifierProvider<UniversityAccountController, UniversityAccountState>

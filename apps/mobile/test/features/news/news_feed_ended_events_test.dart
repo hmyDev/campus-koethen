@@ -4,10 +4,8 @@
 import 'package:campus_koethen/core/locale/locale_mode.dart';
 import 'package:campus_koethen/core/network/network_providers.dart';
 import 'package:campus_koethen/core/prefs/key_value_store.dart';
-import 'package:campus_koethen/core/prefs/preference_keys.dart';
 import 'package:campus_koethen/core/time/clock.dart';
 import 'package:campus_koethen/features/news/application/news_feed_view_options.dart';
-import 'package:campus_koethen/features/news/domain/news_feed_arrangement.dart';
 import 'package:campus_koethen/features/news/presentation/news_channel_screen.dart';
 import 'package:campus_koethen/features/news/presentation/news_list_screen.dart';
 import 'package:dio/dio.dart';
@@ -251,14 +249,13 @@ void main() {
       expect(find.text('Beendet'), findsNWidgets(2));
     });
 
-    testWidgets('the feed is chronological by default; "Neueste zuerst" in '
-        'the filter sheet restores the server order and persists', (
+    testWidgets('the feed keeps editorial order without a sort control', (
       WidgetTester tester,
     ) async {
       final InMemoryKeyValueStore store = InMemoryKeyValueStore(
-        <String, Object>{},
+        <String, Object>{'news.feed.sort.v1': 'chronological'},
       );
-      final ProviderContainer container = await _pump(
+      await _pump(
         tester,
         const NewsListScreen(),
         store: store,
@@ -267,49 +264,15 @@ void main() {
         }),
       );
       expect(_visibleTitlesInOrder(tester), <String>[
-        'Titel running',
-        'Titel upcoming',
         'Titel plain',
+        'Titel upcoming',
+        'Titel running',
       ]);
 
       await tester.tap(find.byTooltip('Filter'));
       await tester.pumpAndSettle();
-      expect(find.text('Sortierung'), findsOneWidget);
-      final Finder tiles = find.byType(RadioListTile<NewsFeedSort>);
-      expect(tiles, findsNWidgets(2));
-      for (final Element tile in tiles.evaluate()) {
-        expect(tile.size!.height, greaterThanOrEqualTo(48));
-      }
-      expect(
-        tester
-            .widget<RadioGroup<NewsFeedSort>>(
-              find.byType(RadioGroup<NewsFeedSort>),
-            )
-            .groupValue,
-        NewsFeedSort.chronological,
-      );
-      expect(
-        tester.getSemantics(find.text('Neueste zuerst')),
-        isSemantics(
-          isInMutuallyExclusiveGroup: true,
-          isChecked: false,
-          hasTapAction: true,
-          label: 'Neueste zuerst',
-        ),
-      );
-
-      await tester.tap(find.text('Neueste zuerst'));
-      await tester.pumpAndSettle();
-      expect(store.getString(PreferenceKeys.newsFeedSort), 'newest');
-      expect(container.read(newsFeedSortProvider), NewsFeedSort.newest);
-
-      Navigator.of(tester.element(find.text('Sortierung'))).pop();
-      await tester.pumpAndSettle();
-      expect(_visibleTitlesInOrder(tester), <String>[
-        'Titel plain',
-        'Titel upcoming',
-        'Titel running',
-      ]);
+      expect(find.text('Sortierung'), findsNothing);
+      expect(find.text('Chronologisch'), findsNothing);
     });
   });
 

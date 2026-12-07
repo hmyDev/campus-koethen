@@ -9,6 +9,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../app/app_router.dart';
 import '../../../app/app_routes.dart';
+import '../../../core/background/background_refresh.dart';
 import '../../../core/prefs/settings_controller.dart';
 import '../../../l10n/l10n.dart';
 import '../../calendar/application/calendar_providers.dart';
@@ -16,24 +17,23 @@ import '../../calendar/domain/calendar_entry.dart';
 import '../../calendar/presentation/calendar_entry_sheet.dart';
 import '../../canteen/application/canteen_providers.dart';
 import '../../canteen/domain/meal_highlight.dart';
+import '../../community/application/talk_account_controller.dart';
+import '../../mail/application/mail_account_controller.dart';
 import '../../mail/application/mail_folders.dart';
-import '../../mail/application/mail_providers.dart';
-import '../../mail/application/mail_sync_controller.dart';
+import '../../mail/data/mail_notification_runtime.dart';
 import '../../mail/domain/mail_folder.dart';
 import '../application/daily_summary_providers.dart';
 import '../application/event_reminder_candidates.dart';
 import '../application/moodle_deadline_candidates.dart';
-import '../application/new_mail_notification.dart';
 import '../application/notification_channels.dart';
 import '../application/notification_providers.dart';
 import '../application/notification_settings_controller.dart';
 import '../application/notification_tap_router.dart';
 import '../domain/notification_category.dart';
-import '../domain/immediate_notification.dart';
 import '../domain/notification_gateway.dart';
 import '../domain/notification_payload.dart';
 import '../domain/notification_plan.dart';
-import '../domain/notification_permission.dart';
+import '../domain/notification_preferences.dart';
 
 /// Keeps the operating system's pending notifications equal to the current
 /// plan, and turns a tap on one of them into navigation.
@@ -70,8 +70,8 @@ class _NotificationHostState extends ConsumerState<NotificationHost>
   DateTime? _plannedForDay;
   bool _launchPayloadHandled = false;
   bool _gatewayReady = false;
-  int _lastMailEventSerial = 0;
-  MailNewMessageEvent? _pendingMailEvent;
+  bool? _mailNotificationsEnabled;
+  bool? _backgroundRefreshEnabled;
   Future<void> _channelSetup = Future<void>.value();
 
   @override
@@ -104,24 +104,20 @@ class _NotificationHostState extends ConsumerState<NotificationHost>
       _timeZoneOffset = DateTime.now().timeZoneOffset;
       _scheduleDayRollover();
       setState(() => _gatewayReady = true);
-      final MailNewMessageEvent? pending = _pendingMailEvent;
-      _pendingMailEvent = null;
-      if (pending != null) unawaited(_showNewMailNotification(pending));
-    } catch (error) {
-      // Some devices reject plugin startup transiently. Keep the plan pending;
-      // the next resume retries initialization instead of cancelling entries.
-      assert(() {
-        debugPrint(
-          'notifications: initialization failed (${error.runtimeType})',
-        );
-        return true;
-      }());
+    } catch (_) {
+      // Retry transient platform initialization failures on resume.
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
+    final bool? mailEnabled = _mailNotificationsEnabled;
+    if (mailEnabled != null) unawaited(configureMailNotifications(mailEnabled));
+    final bool? refreshEnabled = _backgroundRefreshEnabled;
+    if (refreshEnabled != null) {
+      unawaited(configureBackgroundRefresh(refreshEnabled));
+    }
     unawaited(_onResumed());
   }
 
@@ -160,48 +156,6 @@ class _NotificationHostState extends ConsumerState<NotificationHost>
     if (!_gatewayReady) return;
     await _channelSetup;
     await ref.read(notificationSchedulerProvider).apply(plan);
-  }
-
-  Future<void> _showNewMailNotification(MailNewMessageEvent event) async {
-    if (event.serial <= _lastMailEventSerial) return;
-    if (event.sessionGeneration != ref.read(mailSessionGenerationProvider)) {
-      return;
-    }
-    if (!_gatewayReady) {
-      final MailNewMessageEvent? pending = _pendingMailEvent;
-      if (pending == null || event.serial > pending.serial) {
-        _pendingMailEvent = event;
-      }
-      return;
-    }
-    _lastMailEventSerial = event.serial;
-    final preferences = ref.read(notificationSettingsProvider);
-    if (!preferences.optedIn ||
-        !preferences.isCategoryEnabled(NotificationCategory.newMail)) {
-      return;
-    }
-    final NotificationPermissionStatus permission = await ref.read(
-      notificationPermissionProvider.future,
-    );
-    if (!mounted ||
-        event.sessionGeneration != ref.read(mailSessionGenerationProvider) ||
-        !permission.allowsDelivery) {
-      return;
-    }
-    await _channelSetup;
-    // Channel creation crosses an asynchronous platform boundary. The mail
-    // account may have been signed out or replaced while it was pending, so
-    // fence the event once more before exposing anything.
-    if (!mounted ||
-        event.sessionGeneration != ref.read(mailSessionGenerationProvider)) {
-      return;
-    }
-    final ImmediateNotification? notification = buildNewMailNotification(
-      l10n: context.l10n,
-      event: event,
-    );
-    if (notification == null) return;
-    await ref.read(notificationGatewayProvider).showNow(notification);
   }
 
   /// Re-plans when the calendar day has moved on.
@@ -359,6 +313,43 @@ class _NotificationHostState extends ConsumerState<NotificationHost>
   @override
   Widget build(BuildContext context) {
     final AppLocalizations l10n = context.l10n;
+    final NotificationPreferences preferences = ref.watch(
+      notificationSettingsProvider,
+    );
+    final bool? mailSignedIn = ref.watch(
+      mailAccountControllerProvider.select(
+        (AsyncValue<MailAccountState> account) => account.value?.isSignedIn,
+      ),
+    );
+    final bool? mailEnabled =
+        preferences.optedIn &&
+            preferences.isCategoryEnabled(NotificationCategory.newMail)
+        ? mailSignedIn
+        : false;
+    if (mailEnabled != null && mailEnabled != _mailNotificationsEnabled) {
+      _mailNotificationsEnabled = mailEnabled;
+      unawaited(configureMailNotifications(mailEnabled));
+    }
+    // The generic background refresh (ADR-0001, addendum of 05.12.2026) has
+    // one task so far: group chat hints. It runs only while that category is
+    // switched on and a Talk account is connected; otherwise the native job is
+    // cancelled, not merely idle.
+    final bool? talkSignedIn = ref.watch(
+      talkAccountControllerProvider.select(
+        (AsyncValue<Object?> account) => account.isLoading && !account.hasValue
+            ? null
+            : account.value != null,
+      ),
+    );
+    final bool? refreshEnabled =
+        preferences.optedIn &&
+            preferences.isCategoryEnabled(NotificationCategory.talkMessage)
+        ? talkSignedIn
+        : false;
+    if (refreshEnabled != null && refreshEnabled != _backgroundRefreshEnabled) {
+      _backgroundRefreshEnabled = refreshEnabled;
+      unawaited(configureBackgroundRefresh(refreshEnabled));
+    }
 
     // Channel names are reader-visible strings in the Android system settings,
     // so they follow the app language. Re-registering a channel under the same
@@ -383,17 +374,6 @@ class _NotificationHostState extends ConsumerState<NotificationHost>
     ) {
       if (previous == next) return;
       unawaited(_applyPlan(next));
-    });
-    ref.listen<MailNewMessageEvent?>(mailNewMessageEventProvider, (
-      MailNewMessageEvent? previous,
-      MailNewMessageEvent? next,
-    ) {
-      if (next == null) {
-        _pendingMailEvent = null;
-        _lastMailEventSerial = 0;
-      } else if (next.serial != previous?.serial) {
-        unawaited(_showNewMailNotification(next));
-      }
     });
     // The first plan too: `listen` only fires on a change, and the very first
     // value of an app start is not one.

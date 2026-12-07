@@ -2,7 +2,7 @@
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import { localizedPoll, pollPopulate } from './post-poll';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { TtlCache } from '../../common/cache/ttl-cache';
 import { ApiError } from '../../common/errors/api-error';
 import { LocaleResolution } from '../../common/locale/locale';
@@ -89,8 +89,6 @@ const ACTIVE_CHANNEL_FILTER = { isActive: { $eq: true } } as const;
 
 @Injectable()
 export class PostsService {
-  private readonly logger = new Logger(PostsService.name);
-
   // Channels change rarely; a short TTL cuts the per-request Strapi round-trip.
   private readonly channelsCache = new TtlCache<{
     data: ChannelDto[];
@@ -400,7 +398,6 @@ export class PostsService {
 
     let fallbackUsed = false;
     const dropped = new Set<string>();
-    let invalidCount = 0;
 
     const data: PostListItemDto[] = [];
     for (const raw of unique) {
@@ -420,16 +417,7 @@ export class PostsService {
       }
       if (mapped.item) {
         data.push(mapped.item);
-      } else {
-        invalidCount += 1;
       }
-    }
-
-    if (invalidCount > 0) {
-      this.logger.warn({
-        message: `Dropped ${invalidCount} post(s) missing mandatory tag or primaryChannel relation.`,
-        invalidCount,
-      });
     }
 
     data.sort(
@@ -549,7 +537,6 @@ export class PostsService {
 
     let fallbackUsed = false;
     const dropped = new Set<string>();
-    let invalidCount = 0;
 
     const data: PostListItemDto[] = [];
     for (const raw of unique) {
@@ -569,16 +556,7 @@ export class PostsService {
       }
       if (mapped.item) {
         data.push(mapped.item);
-      } else {
-        invalidCount += 1;
       }
-    }
-
-    if (invalidCount > 0) {
-      this.logger.warn({
-        message: `Dropped ${invalidCount} event post(s) missing mandatory tag or primaryChannel relation.`,
-        invalidCount,
-      });
     }
 
     data.sort(

@@ -8,6 +8,9 @@ import "package:campus_koethen/core/theme/app_icons.dart";
 
 import '../../../app/app_routes.dart';
 import '../../../core/locale/formatters.dart';
+import '../../../core/prefs/mail_list_density.dart';
+import '../../../core/prefs/settings_controller.dart';
+import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_dimensions.dart';
 import '../../../core/theme/app_metrics.dart';
 import '../../../core/theme/app_typography.dart';
@@ -26,6 +29,7 @@ import '../domain/mail_folder.dart';
 import '../domain/mail_message.dart';
 import 'mail_error_messages.dart';
 import 'mail_folder_labels.dart';
+import 'mail_dates.dart';
 import 'mail_folder_picker.dart';
 import 'mail_header_tile.dart';
 import 'mail_account_settings_dialog.dart';
@@ -96,9 +100,16 @@ class MailInboxScreen extends ConsumerWidget {
     // Shows sync progress; the periodic/app-start scheduling itself lives in the
     // app shell.
     final MailSyncStatus sync = ref.watch(mailSyncControllerProvider);
+    final MailListDensity listDensity = ref.watch(
+      settingsProvider.select((AppSettings s) => s.mailListDensity),
+    );
     final MailLiveSyncStatus live = ref.watch(mailLiveSyncControllerProvider);
     final MailPaginationStatus pagination = ref.watch(mailPaginationProvider);
     final bool cacheDegraded = ref.watch(mailCacheDegradedProvider);
+    // Only the INBOX is cached; ids of other folders are other UIDs.
+    final Map<String, String> previews = folder.isInbox
+        ? ref.watch(mailPreviewsProvider).value ?? const <String, String>{}
+        : const <String, String>{};
 
     return ScreenScaffold(
       eyebrow: ModuleCategory.study.label(l10n),
@@ -132,6 +143,15 @@ class MailInboxScreen extends ConsumerWidget {
             }
             if (value == 'settings') showMailAccountSettings(context);
             if (value == 'remove') _confirmRemoveAccount(context, ref);
+            if (value.startsWith(_densityPrefix)) {
+              ref
+                  .read(settingsProvider.notifier)
+                  .setMailListDensity(
+                    MailListDensity.fromStorage(
+                      value.substring(_densityPrefix.length),
+                    ),
+                  );
+            }
           },
           itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
             PopupMenuItem<String>(
@@ -139,6 +159,32 @@ class MailInboxScreen extends ConsumerWidget {
               enabled: !sync.isSyncing,
               child: Text(l10n.mailSync),
             ),
+            const PopupMenuDivider(),
+            // The same choice as in the settings, where the list is in view.
+            PopupMenuItem<String>(
+              enabled: false,
+              child: Semantics(
+                header: true,
+                child: Text(
+                  l10n.settingsMailListDensity,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: context.colors.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+            for (final (MailListDensity density, String label)
+                in <(MailListDensity, String)>[
+                  (MailListDensity.compact, l10n.chatDensityCompact),
+                  (MailListDensity.standard, l10n.chatDensityStandard),
+                  (MailListDensity.comfortable, l10n.chatDensityComfortable),
+                ])
+              CheckedPopupMenuItem<String>(
+                value: '$_densityPrefix${density.storageValue}',
+                checked: density == listDensity,
+                child: Text(label),
+              ),
+            const PopupMenuDivider(),
             PopupMenuItem<String>(
               value: 'settings',
               child: Text(l10n.mailAccountSettings),
@@ -155,11 +201,14 @@ class MailInboxScreen extends ConsumerWidget {
       controls: email == null
           ? null
           : Padding(
+              // The gap under the line is part of the pinned strip, so rows
+              // scrolling up are cut off a step below the address instead of
+              // running into it.
               padding: EdgeInsets.fromLTRB(
                 context.metrics.screenPadding,
                 AppSpacing.sm,
                 context.metrics.screenPadding,
-                0,
+                AppSpacing.sm,
               ),
               child: Text(
                 l10n.mailSignedInAs(email),
@@ -228,18 +277,21 @@ class MailInboxScreen extends ConsumerWidget {
               ),
             );
           }
+          final DateTime now = DateTime.now();
+          final List<MailListEntry> entries = sectionMailHeaders(headers, now);
+          final double dividerIndent =
+              context.metrics.screenPadding +
+              AppSizes.listAvatar +
+              AppSpacing.md;
           return RefreshIndicator(
             onRefresh: () =>
                 ref.read(mailInboxControllerProvider.notifier).refresh(),
-            child: ListView.separated(
+            child: ListView.builder(
               physics: const AlwaysScrollableScrollPhysics(),
               // One extra leading row for the sync banner and the freshness
               // line, so both scroll with the list instead of stealing height
               // from it.
-              itemCount: headers.length + 1 + (showPagination ? 1 : 0),
-              separatorBuilder: (_, int index) => index == 0
-                  ? const SizedBox.shrink()
-                  : const Divider(height: 1),
+              itemCount: entries.length + 1 + (showPagination ? 1 : 0),
               itemBuilder: (BuildContext context, int index) {
                 if (index == 0) {
                   return _InboxStatusHeader(
@@ -256,7 +308,7 @@ class MailInboxScreen extends ConsumerWidget {
                         .refresh(),
                   );
                 }
-                if (showPagination && index == headers.length + 1) {
+                if (showPagination && index == entries.length + 1) {
                   return _OlderMessagesFooter(
                     status: pagination,
                     onLoad: () => ref
@@ -264,11 +316,30 @@ class MailInboxScreen extends ConsumerWidget {
                         .loadOlder(),
                   );
                 }
-                final MailMessageHeader header = headers[index - 1];
-                return MailHeaderTile(
-                  header: header,
-                  locale: locale,
-                  showRecipients: folder.role == MailFolderRole.sent,
+                final MailListEntry entry = entries[index - 1];
+                if (entry.section case final MailListSection section) {
+                  return MailSectionHeading(label: section.label(l10n, locale));
+                }
+                final bool divided =
+                    index < entries.length && entries[index].header != null;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    MailHeaderTile(
+                      header: entry.header!,
+                      locale: locale,
+                      now: now,
+                      preview: previews[entry.header!.id],
+                      showRecipients: folder.role == MailFolderRole.sent,
+                    ),
+                    if (divided)
+                      Divider(
+                        height: AppSizes.hairline,
+                        indent: dividerIndent,
+                        endIndent: context.metrics.screenPadding,
+                      ),
+                  ],
                 );
               },
             ),
@@ -379,7 +450,7 @@ class _InboxStatusHeader extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         context.metrics.screenPadding,
-        AppSpacing.sm,
+        0,
         context.metrics.screenPadding,
         AppSpacing.sm,
       ),
@@ -433,3 +504,6 @@ class _InboxStatusHeader extends StatelessWidget {
     );
   }
 }
+
+/// Menu values that choose the list density carry this prefix.
+const String _densityPrefix = 'density:';

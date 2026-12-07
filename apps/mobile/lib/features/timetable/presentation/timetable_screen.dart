@@ -10,6 +10,7 @@ import '../../../core/network/loaded.dart';
 import '../../../core/prefs/settings_controller.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_dimensions.dart';
+import '../../../core/theme/app_metrics.dart';
 import '../../../core/widgets/offline_notice.dart';
 import '../../../core/widgets/state_views.dart';
 import '../../../core/widgets/status_banner.dart';
@@ -117,11 +118,15 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen>
                 lessonInfoFilter.hiddenCourses.isNotEmpty,
             icon: const Icon(AppIcons.tune),
           ),
-        IconButton(
-          tooltip: l10n.timetableGroupPickerTooltip,
-          onPressed: () => showTimetableGroupPickerSheet(context, ref),
-          icon: const Icon(AppIcons.school_outlined),
-        ),
+        // The course card under the masthead changes the course once the
+        // plan shows; only while it does not is the way in the bar needed.
+        // A third action pushed the title off the back arrow's line.
+        if (groupId != null && !_courseCardShown())
+          IconButton(
+            tooltip: l10n.timetableGroupPickerTooltip,
+            onPressed: () => showTimetableGroupPickerSheet(context, ref),
+            icon: const Icon(AppIcons.school_outlined),
+          ),
         IconButton(
           tooltip: l10n.actionRefresh,
           onPressed: _refresh,
@@ -133,6 +138,18 @@ class _TimetableScreenState extends ConsumerState<TimetableScreen>
           : _buildTimetable(context, l10n),
     );
   }
+
+  /// Whether the plan, and with it the course card, is on screen.
+  bool _courseCardShown() => ref
+      .watch(
+        aggregatedTimetableWeekProvider(
+          AggregatedTimetableWeekRequest(
+            groupIds: ref.watch(selectedTimetableGroupIdsProvider),
+            weekStart: ref.watch(selectedTimetableDayProvider),
+          ),
+        ),
+      )
+      .hasValue;
 
   Widget _buildTimetable(BuildContext context, AppLocalizations l10n) {
     final DateTime selectedDay = ref.watch(selectedTimetableDayProvider);
@@ -259,7 +276,10 @@ class _TimetableContent extends ConsumerWidget {
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(AppSpacing.lg),
+      padding: EdgeInsets.symmetric(
+        horizontal: context.metrics.screenPadding,
+        vertical: AppSpacing.lg,
+      ),
       children: <Widget>[
         if (ref.watch(timetableSemesterSuggestionProvider)
             case final TimetableSemesterSuggestion suggestion) ...<Widget>[
@@ -472,7 +492,10 @@ class _TimetableChangesSheet extends ConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Padding(
-              padding: const EdgeInsets.all(AppSpacing.lg),
+              padding: EdgeInsets.symmetric(
+                horizontal: context.metrics.screenPadding,
+                vertical: AppSpacing.lg,
+              ),
               child: Semantics(
                 header: true,
                 child: Text(
@@ -501,7 +524,10 @@ class _TimetableChangesSheet extends ConsumerWidget {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.all(AppSpacing.lg),
+              padding: EdgeInsets.symmetric(
+                horizontal: context.metrics.screenPadding,
+                vertical: AppSpacing.lg,
+              ),
               child: SizedBox(
                 width: double.infinity,
                 child: FilledButton(
@@ -544,23 +570,42 @@ class _GroupHeader extends ConsumerWidget {
       button: true,
       label: l10n.timetableGroupSemanticLabel(group.shortName, details),
       excludeSemantics: true,
-      child: OutlinedButton.icon(
+      // Laid out like the row beneath it — icon, text, chevron — so the two
+      // read as one block; the outline marks it as the current choice.
+      child: OutlinedButton(
         onPressed: () => showTimetableGroupPickerSheet(context, ref),
-        icon: const Icon(AppIcons.school_outlined),
-        label: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        style: OutlinedButton.styleFrom(
+          alignment: AlignmentDirectional.centerStart,
+          iconSize: AppSizes.icon,
+          padding: EdgeInsets.symmetric(
+            horizontal: context.metrics.screenPadding,
+            vertical: AppSpacing.md,
+          ),
+        ),
+        child: Row(
           children: <Widget>[
-            Text(
-              group.shortName,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            if (details.isNotEmpty)
-              Text(
-                details,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: colors.textSecondary),
+            const Icon(AppIcons.school_outlined),
+            const SizedBox(width: AppSpacing.lg),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    group.shortName,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  if (details.isNotEmpty)
+                    Text(
+                      details,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colors.textSecondary,
+                      ),
+                    ),
+                ],
               ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            const Icon(AppIcons.chevron_right),
           ],
         ),
       ),
@@ -619,7 +664,8 @@ class _WeekNavigator extends ConsumerWidget {
   }
 }
 
-/// Horizontal day picker of the visible week.
+/// Day picker of the visible week. The seven days share the width, like
+/// the calendar's week strip, so no day is cut off at the edge.
 class _DaySelector extends ConsumerWidget {
   const _DaySelector({required this.selectedDay});
 
@@ -627,19 +673,18 @@ class _DaySelector extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: <Widget>[
-          for (final DateTime day in TimetableWeek.daysOf(selectedDay))
-            _TimetableDayChip(
+    return Row(
+      children: <Widget>[
+        for (final DateTime day in TimetableWeek.daysOf(selectedDay))
+          Expanded(
+            child: _TimetableDayChip(
               date: day,
               isSelected: TimetableWeek.dayOf(selectedDay) == day,
               onTap: () =>
                   ref.read(selectedTimetableDayProvider.notifier).select(day),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 }
@@ -663,7 +708,7 @@ class _TimetableDayChip extends StatelessWidget {
     final String locale = Localizations.localeOf(context).languageCode;
 
     return Padding(
-      padding: const EdgeInsets.only(right: AppSpacing.sm),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxs),
       child: Semantics(
         button: true,
         selected: isSelected,
@@ -675,14 +720,11 @@ class _TimetableDayChip extends StatelessWidget {
           onTap: onTap,
           borderRadius: BorderRadius.circular(AppRadius.card),
           child: Container(
+            width: double.infinity,
             constraints: const BoxConstraints(
-              minWidth: AppSizes.minTouchTarget,
               minHeight: AppSizes.minTouchTarget,
             ),
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.md,
-              vertical: AppSpacing.sm,
-            ),
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
             decoration: BoxDecoration(
               color: isSelected ? colors.primaryContainer : colors.surface,
               borderRadius: BorderRadius.circular(AppRadius.card),

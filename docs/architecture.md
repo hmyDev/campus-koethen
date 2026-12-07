@@ -39,8 +39,10 @@ Sensibilität der Daten.
                                                 │      alle 2 h
                                                 ├──► hsa.webuntis.com  (öffentliche View-API)
                                                 │      WEBUNTIS_ENABLED, Default false
-                                                └──► calendar.google.com  (öffentlicher ICS-Feed)
-                                                       PUBLIC_CALENDAR_ENABLED, Default false
+                                                ├──► calendar.google.com  (öffentlicher ICS-Feed)
+                                                │      PUBLIC_CALENDAR_ENABLED, Default false
+                                                └──► b.anny.co  (Hochschulsport, öffentliche Liste)
+                                                       alle 6 h, SPORTS_ENABLED, Default true
 ```
 
 ### 1.2 Pfad 2 — persönliche Dienste direkt vom Gerät
@@ -48,12 +50,11 @@ Sensibilität der Daten.
 ```text
 ┌────────────────┐
 │ Flutter        │──HTTPS/IMAPS/SMTP──► mail.hs-anhalt.de           E-Mail + EWS-Kalender (opt-in, lesend)
-│ apps/mobile    │──HTTPS─────────────► service.ssc.hs-anhalt.de    HIS-QIS nur extern im Browser
+│ apps/mobile    │──HTTPS─────────────► service.ssc.hs-anhalt.de    HIS-QIS direkt
 │                │──HTTPS─────────────► sscportal.ssc.hs-anhalt.de  HISinOne-Notenspiegel
 │                │──HTTPS─────────────► moodle.hs-anhalt.de         Moodle-Webservice (lesend)
-│                │──HTTPS─────────────► cloud.hs-anhalt.de          Nextcloud Login Flow / WebDAV (lesend)
+│                │──HTTPS─────────────► cloud.hs-anhalt.de          Nextcloud Login Flow / WebDAV · Talk (OCS)
 │                │──HTTPS─────────────► REQUESTS_BASE_URL           Gremiensystem (Feedback/Status)
-│                │──HTTPS─────────────► ki.hs-anhalt.de             HSA-GPT (direkte Token-API)
 └────────────────┘
         │
         └── Zugangsdaten/Token: Keychain / Keystore · Inhalte: verschlüsselter lokaler Cache
@@ -63,11 +64,10 @@ Diese sechs Dienste laufen **bewusst am Backend vorbei**, damit weder Campus API
 Worker jemals Zugangsdaten oder persönliche Inhalte erhalten. Es sind **genau sechs** ausdrücklich
 beschlossene Ausnahmen — jede weitere muss in [`../AGENTS.md`](../AGENTS.md) §2 ergänzt werden.
 
-Zwei Besonderheiten, die aus dem Diagramm allein nicht hervorgehen:
+Besonderheiten, die aus dem Diagramm allein nicht hervorgehen:
 
-- Der **Notenspiegel** richtet neue Verbindungen nur über HISinOne ein. HIS-QIS bleibt mit eigener,
-  getrennter Host-Policy erhalten, ist aber nativ gesperrt; die App öffnet es nur bewusst im externen
-  Browser ([grades.md](grades.md), „Portalwahl").
+- Der **Notenspiegel** ermittelt HISinOne oder HIS-QIS beim Einrichten. Bestehende Konten
+  bleiben auf ihrem Portal mit einer getrennten Host-Policy ([grades.md](grades.md)).
 - Die **Antragstellung** ist als einzige der sechs **nicht nutzerauthentifiziert**. Ausschlaggebend
   ist hier der Inhalt statt der Anmeldung: eine Einreichung trägt den Namen der antragstellenden
   Person und eine **Kopie des Studierendenausweises**. Der zurückgegebene **Statuslink ist ein
@@ -76,29 +76,24 @@ Zwei Besonderheiten, die aus dem Diagramm allein nicht hervorgehen:
   Systembrowser und speichert nur das danach ausgegebene, widerrufbare App-Passwort im
   Keychain/Keystore. Dateien und Verzeichnislisten bleiben ohne Offline-Cache im Arbeitsspeicher
   ([nextcloud.md](nextcloud.md)).
+- **Nextcloud Talk** (Community-Gruppen) nutzt denselben Host, aber ein eigenes, über einen
+  getrennten Login Flow v2 ausgegebenes App-Passwort unter dem Präfix `talk.*`. Unterhaltungen,
+  Nachrichten und lokale Ordner liegen nur in der verschlüsselten Box `campus_talk_cache_v1`. Die
+  Campus API liefert ausschließlich Standorte, Kategorien, Regeln und Kennzeichnungen über
+  `joinUrl`; sie erfährt nie, wer welcher Gruppe angehört ([community-groups.md](community-groups.md)).
 
-Die optionale `UniversityIdentity` verbindet diese Netze **nicht** zu einer technischen SSO-
-Sitzung. Sie ist eine lokale Eingabehilfe mit genau **einer** Kennung (Hochschul-Benutzername
-oder -Mailadresse, je nachdem was eingegeben wurde) und einem Passwort — das spiegelt, dass die
-Hochschule dieselbe Kennung und dasselbe Passwort für Mail, Moodle und Noten akzeptiert. Nextcloud
-ist davon getrennt und verwendet ausschließlich den Browserflow. Der öffentliche
-Controller-State enthält nur diese Kennung; das Passwort wird für
-eine ausdrücklich ausgelöste `+`-Aktion just in time aus dem gerätegebundenen Keychain/Keystore
-gelesen. Moodle und Noten erhalten sie unverändert im Benutzername-Feld. Der Mail-Adapter ergänzt
-nur eine Kennung ohne `@` zu `<Kennung>@hs-anhalt.de`; eine bereits vollständige Mailadresse bleibt
-unverändert. Das frühere Drei-Feld-Schema wird vollständig gelöscht und nicht geraten migriert.
-Danach erzeugt
-der jeweilige Adapter ausschließlich seinen eigenen Zustand: Mail-Credentials, Moodle-Token oder
-Noten-Credentials samt Portalwahl. Es gibt weder ein Campus-Köthen-Konto noch einen
-Identity-Endpunkt im Backend.
+Die optionale `UniversityIdentity` hält E-Mail-Adresse, Benutzername und Passwort
+im gerätegebundenen Keychain/Keystore. E-Mail verwendet die Adresse, Moodle und Noten
+den Benutzernamen. Die Anmeldung findet dienstbezogen statt. Nextcloud nutzt Login Flow v2
+im Browser. Der öffentliche Controller-State enthält nur den Status der lokalen Speicherung.
 
 Die Zusammenführung von Stundenplan (Pfad 1), öffentlichen Kalendern (Pfad 1), Moodle-Deadlines
 und optionalen persönlichen Exchange-Terminen (Pfad 2) im Kalender-Tab geschieht
 **ausschließlich lokal auf dem Gerät**. Kein Server sieht die kombinierte Ansicht. EWS wird nur
 nach ausdrücklichem Opt-in angesprochen; die Termine bleiben im Arbeitsspeicher und gelangen in
 keinen Inhaltscache. Weil Homescreen-Widgets und geplante Betriebssystem-Benachrichtigungen ihre
-Payloads persistieren, erhalten sie keine Exchange-Inhalte. Nur ein bewusst ausgelöster ICS-Export
-darf aktuell geladene Termine an das vom Nutzer gewählte Ziel übergeben.
+Payloads persistieren, erhalten sie keine Exchange-Inhalte. Einen ICS-Export oder ein Teilen der
+zusammengeführten Termine gibt es nicht.
 
 ## 2. Harte Systemgrenzen
 
@@ -106,7 +101,7 @@ Verstöße gegen diese Regeln sind Blocker, keine Stilfragen.
 
 | #   | Grenze                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| G1  | Für öffentliche und redaktionelle Daten spricht Flutter **ausschließlich** mit der Campus API unter `/v1`. Kein direkter Zugriff auf Strapi, `meine-mensa.de`, WebUntis oder den ICS-Feed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| G1  | Für öffentliche und redaktionelle Daten spricht Flutter **ausschließlich** mit der Campus API unter `/v1`. Kein direkter Zugriff auf Strapi, `meine-mensa.de`, WebUntis, den ICS-Feed oder `anny.co`; Links öffnet die App im Browser.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | G2  | Das Backend liest Strapi **ausschließlich** über dessen REST-API mit einem serverseitigen Read-only-Token. Kein Zugriff auf Strapi-Tabellen.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | G3  | Redaktionelle Inhalte liegen in Strapi. Importierte Mensa-, Stundenplan- und Kalenderdaten sowie Sync-Zustände liegen in `campus_app_<env>`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | G4  | CMS und operative Daten nutzen **getrennte Datenbanken und getrennte Rollen**. Keine Rolle hat Zugriff auf beide.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -115,7 +110,7 @@ Verstöße gegen diese Regeln sind Blocker, keine Stilfragen.
 | G7  | Umgebungsunterschiede entstehen **nur** durch Environment/Secrets, nie durch Quellcode oder Branches.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | G8  | Öffentliche DTOs leaken keine Strapi-Internas (`data`, `attributes`, `documentId`, `meta.pagination` der Quelle) und keine Fremd-IDs (WebUntis-IDs, `location_id`, Google-Kalender-ID).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | G9  | PostgreSQL wird nie öffentlich gebunden.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| G10 | Persönliche Dienste laufen **direkt** vom Gerät zum offiziellen Anbieter: Mail, Notenspiegel (aktiv nur HISinOne; HIS-QIS ausschließlich als bewusster Browser-Link), Moodle, Nextcloud, Anträge/Feedback und HSA-GPT. **Kein** Backend-Proxy, **keine** serverseitige Speicherung, **kein** Logging-Umweg.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| G10 | Persönliche Dienste laufen **direkt** vom Gerät zum offiziellen Anbieter: Mail, Notenspiegel (HISinOne und HIS-QIS), Moodle, Nextcloud, Nextcloud Talk (Community-Gruppen) sowie Anträge/Feedback. **Kein** Backend-Proxy, **keine** serverseitige Speicherung, **kein** Logging-Umweg.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | G11 | Für die Direktdienste gilt: nur HTTPS bzw. implizites TLS, feste Host-Allowlist **je Dienst und je Prüfungsportal** (kein gemeinsamer Pool), Redirects auf fremde Hosts werden abgelehnt, Zertifikatsprüfung nie deaktiviert, kein Certificate-Pinning. Die Origin-Prüfung umfasst Schema, Host, Port und schließt `userInfo` aus.                                                                                                                                                                                                                                                                                                                                                                                      |
 | G12 | Zugangsdaten, Token und der Statuslink der Anträge liegen **ausschließlich** im Keychain/Keystore beziehungsweise verschlüsselt lokal; persönliche Inhalte einschließlich hochgeladener Nachweise nur **verschlüsselt** lokal. Nie in `SharedPreferences` oder einer unverschlüsselten Box.                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | G13 | Quellenübergreifende Zusammenführung im Kalender geschieht **ausschließlich lokal** in Flutter. Kein Server sieht die kombinierte Ansicht.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -168,7 +163,7 @@ Module:
 ```text
 src/
   config/            typisierte, validierte Konfiguration (Zod), einmalig beim Boot geprüft
-  common/            Locale-Auflösung, Fehlerfilter, JSON-Logging, Pagination,
+  common/            Locale-Auflösung, Fehlerfilter, Pagination,
                      Query-Validierung, Content-Block-Sanitizer
   modules/
     health/          /health/live, /health/ready
@@ -181,15 +176,17 @@ src/
                      Google-Freigabelink-Validierung
     rooms/           /v1/rooms/*, Raumkatalog aus Strapi, RoomReference für Kontakte
     locations/       /v1/locations, Standort-Mapping und `location`-Filter für Kanäle/Kalender
+    sports/          /v1/sports, Sync-Service, anny-Client + Zod-Schema, Zuordnung über Namen
   cli/               administrative Kommandos: OpenAPI erzeugen, Mensen seeden,
-                     Mensa- und Stundenplan-Sync manuell auslösen
+                     Mensa-, Stundenplan- und Hochschulsport-Sync manuell auslösen
   main.ts            API-Bootstrap
   worker.ts          Worker-Bootstrap
 ```
 
 Der Worker läuft als **eigener Container** aus demselben Image. Er teilt sich die Datenbank mit der
 API, aber nicht den Prozess — ein Sync-Fehler kann die API nicht blockieren. Jeder Job hat einen
-eigenen Overlap-Guard; Mensa, Stundenplan und Kalender sind unabhängig voneinander schaltbar.
+eigenen Overlap-Guard; Mensa, Stundenplan, Kalender und Hochschulsport sind unabhängig voneinander
+schaltbar.
 
 ### 3.3 `apps/mobile` — Flutter
 
@@ -210,6 +207,8 @@ lib/
     news/  canteen/  contacts/  settings/  about/  legal/    Pfad 1, über die Campus API
     timetable/                                               Pfad 1, serverseitig schaltbar
     campusmap/                                               Pfad 1 (Namen) + lokales Asset (Geometrie)
+    sports/                                                  Pfad 1, Hochschulsport; Buchung nur
+                                                             per Link auf anny im Browser
     calendar/                                                lokale Zusammenführung + öffentliche Kalender
     mail/  grades/  moodle/                                  Pfad 2, direkt vom Gerät
     todos/                                                   rein lokal, ohne Netz
@@ -223,8 +222,20 @@ lib/
 ```
 
 Navigation: **vier frei wählbare Module plus ein festes „Mehr"**, jedes mit eigenem
-Navigationsstack. Voreingestellt sind **News · Kalender · Mensa · E-Mail · Mehr**; die ersten vier
-sind in den Einstellungen austauschbar und per Drag-and-drop sortierbar.
+Navigationsstack. Bei einer Neuinstallation voreingestellt sind **Start · News · Chats · E-Mail ·
+Mehr**; die ersten vier sind in den Einstellungen austauschbar und per Drag-and-drop sortierbar.
+Installationen aus der Zeit vor „Start", die nie eine eigene Leiste gespeichert haben, behalten
+**News · Kalender · Mensa · E-Mail**; „Start" steht für sie unter „Mehr". Die App öffnet immer auf
+dem ersten Tab der Leiste.
+
+**Start** (`lib/features/start/`) ist eine Übersicht aus vier Bausteinen, die sich ein- und
+ausblenden und umsortieren lassen: Shortcuts in bis zu acht frei gewählte Bereiche (am Griff
+sortierbar), „Heute" (was
+heute im Kalender noch ansteht), „Mensa heute" (die heutigen Gerichte der gewählten Mensa nach den
+eigenen Filtern) und „Ungelesen & Aufgaben" (ungelesene E-Mails im lokalen Posteingangs-Cache,
+Chats mit Neuem, offene Aufgaben — jede Zeile einzeln wählbar). Start liest ausschließlich, was die
+Bereiche selbst schon halten — dieselben Provider wie deren eigene Bildschirme; es lädt und
+speichert nichts eigenes außer der Anordnung (drei kurze Listen in den Einstellungen).
 
 Woraus diese Navigation besteht, entscheidet **ein** typisierter Modulkatalog
 (`lib/app/app_modules.dart`): Storage-ID, Route, voller und kurzer Titel, Icons, Kategorie,
@@ -235,7 +246,8 @@ jemand eine davon vergisst.
 
 Die Mehr-Ansicht wird daraus abgeleitet: Was angeheftet ist, erscheint dort **nicht** zusätzlich;
 alles andere steht unter seiner kanonischen Kategorie (**Studium**, **Campus**, **App**).
-Einstellungen und „Über die App" sind nicht anheftbar und stehen immer unter **App**. Gespeichert
+Jeder Bereich ist anheftbar, auch Kontaktkarten und Einstellungen. Nur „Über die App" nicht: Es
+gehört zum Block „Rechtliches" am Ende von „Mehr" neben Impressum und Datenschutz. Gespeichert
 werden ausschließlich die vier stabilen Modul-IDs in ihrer Reihenfolge; unbekannte IDs, Duplikate
 oder eine falsche Anzahl werden beim Lesen repariert, sodass keine Konfiguration ein Modul
 unerreichbar machen kann.
@@ -291,14 +303,13 @@ zwischen Backend und Flutter und wird in CI gegen den Code geprüft.
 Sechs geräteseitige Integrationen ohne jede Backend-Beteiligung. Jede hat ein eigenes Dokument mit
 Bedrohungsmodell, Sicherheitszusagen und manueller Testcheckliste.
 
-| Dienst           | Ziel                                                                                                                                                                                                                                                                                                                                      | Transport                                           | Umfang                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Doku                               |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
-| Studenten-Mail   | `mail.hs-anhalt.de`                                                                                                                                                                                                                                                                                                                       | IMAPS 993, SMTP 587 mit Pflicht-STARTTLS; EWS HTTPS | Mail lesen, suchen, antworten, senden; Ordner/Anhänge; nach Opt-in persönlichen Standardkalender ausschließlich lesen                                                                                                                                                                                                                                                                                                                                                                            | [student-mail.md](student-mail.md) |
-| Notenspiegel     | `sscportal.ssc.hs-anhalt.de`; für einen erzeugten HISinOne-Nachweis zusätzlich nur `sscportal.ssc.hs-anhalt.de/qisserver/rds?state=docdownload`, das per Redirect zweistufig auf die separate Origin `untrust-sscportal.ssc.hs-anhalt.de` desselben Pfads/Zustands weiterleitet (enge Pfad-/Parameter-Prüfung auf genau diese zwei Hosts) | HTTPS, HTML-/JSF-Parsing (keine offizielle API)     | Neue Verbindungen, Abruf und Cache nur über HISinOne. HIS-QIS ist nativ gesperrt und ausschließlich als bewusster Browser-Link erreichbar. Auf HISinOne zusätzlich **nur lesend**: die drei festen Bescheinigungs-Druck-Buttons direkt auf der Notenübersichtsseite (volle Formularabgabe, kein AJAX) sowie eine eigene Seite „Studienservice" mit mehreren Tabs: Bescheinigungsübersicht/-abruf, Personendaten/Kontaktdaten, Studiengangsübersicht — dieselben Zugangsdaten, kein zweiter Login | [grades.md](grades.md)             |
-| Moodle           | `moodle.hs-anhalt.de`                                                                                                                                                                                                                                                                                                                     | HTTPS, Moodle-Webservice (REST)                     | Kurse, Materialien, Aufgaben, Ankündigungen, Deadlines; bewusst gesendete Forenantworten                                                                                                                                                                                                                                                                                                                                                                                                         | [moodle.md](moodle.md)             |
-| Nextcloud        | `cloud.hs-anhalt.de`                                                                                                                                                                                                                                                                                                                      | HTTPS, Login Flow v2, OCS und WebDAV                | Browser-Anmeldung mit widerrufbarem App-Passwort; Ordner/Download, gestreamter Upload ohne Überschreiben, bestätigtes Löschen und bestätigte nur lesbare öffentliche Links; kein persistenter Dateicache                                                                                                                                                                                                                                                                                         | [nextcloud.md](nextcloud.md)       |
-| Anträge/Feedback | `REQUESTS_BASE_URL` (Build-Environment, **nie** Quellcode-Konstante, **muss** HTTPS sein)                                                                                                                                                                                                                                                 | HTTPS, öffentliche JSON-API                         | Feedback einreichen und Status bestehender Vorgänge per `POST` abrufen. Finanzanträge öffnen im Browser; Entwürfe und Statuslink bleiben auf dem Gerät                                                                                                                                                                                                                                                                                                                                           | [requests.md](requests.md)         |
-| HSA-GPT          | `ki.hs-anhalt.de`                                                                                                                                                                                                                                                                                                                         | HTTPS, HAWKI-Web-Login und zustandslose Token-API   | Passwort nur einmalig für HAWKIs widerrufbares Token; danach ausschließlich Bearer-Token. Modelle über `GET /api/hawki/v1/ai-models`, bei dessen Legacy-404 (HAWKI 2.4) die beim Verbinden aus `/profile` übernommene Modellliste, nie eine geratene ID; Chats nur `POST /api/ai-req`, im Arbeitsspeicher und ohne Streaming                                                                                                                                                                     | —                                  |
+| Dienst           | Ziel                                                                                                                                                                                                                                                                                                                                      | Transport                                           | Umfang                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Doku                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| Studenten-Mail   | `mail.hs-anhalt.de`                                                                                                                                                                                                                                                                                                                       | IMAPS 993, SMTP 587 mit Pflicht-STARTTLS; EWS HTTPS | Mail lesen, suchen, antworten, senden; Ordner/Anhänge; nach Opt-in persönlichen Standardkalender ausschließlich lesen                                                                                                                                                                                                                                                                                                                                                  | [student-mail.md](student-mail.md) |
+| Notenspiegel     | `sscportal.ssc.hs-anhalt.de`; für einen erzeugten HISinOne-Nachweis zusätzlich nur `sscportal.ssc.hs-anhalt.de/qisserver/rds?state=docdownload`, das per Redirect zweistufig auf die separate Origin `untrust-sscportal.ssc.hs-anhalt.de` desselben Pfads/Zustands weiterleitet (enge Pfad-/Parameter-Prüfung auf genau diese zwei Hosts) | HTTPS, HTML-/JSF-Parsing (keine offizielle API)     | Jedes Konto greift auf sein ausgewähltes Portal zu. HIS-QIS verwendet ausschließlich `service.ssc.hs-anhalt.de`. Auf HISinOne zusätzlich **nur lesend**: die drei festen Bescheinigungs-Druck-Buttons direkt auf der Notenübersichtsseite (volle Formularabgabe, kein AJAX) sowie eine eigene Seite „Studienservice" mit mehreren Tabs: Bescheinigungsübersicht/-abruf, Personendaten/Kontaktdaten, Studiengangsübersicht — dieselben Zugangsdaten, kein zweiter Login | [grades.md](grades.md)             |
+| Moodle           | `moodle.hs-anhalt.de`                                                                                                                                                                                                                                                                                                                     | HTTPS, Moodle-Webservice (REST)                     | Kurse, Materialien, Aufgaben, Ankündigungen, Deadlines; bewusst gesendete Forenantworten                                                                                                                                                                                                                                                                                                                                                                               | [moodle.md](moodle.md)             |
+| Nextcloud        | `cloud.hs-anhalt.de`                                                                                                                                                                                                                                                                                                                      | HTTPS, Login Flow v2, OCS und WebDAV                | Browser-Anmeldung mit widerrufbarem App-Passwort; Ordner/Download, gestreamter Upload ohne Überschreiben, bestätigtes Löschen, keine Freigaben aus dem Dateiexplorer; kein persistenter Dateicache                                                                                                                                                                                                                                                                     | [nextcloud.md](nextcloud.md)       |
+| Anträge/Feedback | `REQUESTS_BASE_URL` (Build-Environment, **nie** Quellcode-Konstante, **muss** HTTPS sein)                                                                                                                                                                                                                                                 | HTTPS, öffentliche JSON-API                         | Feedback einreichen und Status bestehender Vorgänge per `POST` abrufen. Finanzanträge öffnen im Browser; Entwürfe und Statuslink bleiben auf dem Gerät                                                                                                                                                                                                                                                                                                                 | [requests.md](requests.md)         |
 
 Der Antragsdienst ist **nicht nutzerauthentifiziert**. Er steht hier trotzdem, weil die Begründung
 dieselbe ist wie bei den übrigen Direktdiensten: die Einreichung trägt den Namen der antragstellenden Person
@@ -306,14 +317,10 @@ und eine Kopie des Studierendenausweises, und genau solche Daten sollen kein Cam
 erreichen. Es gibt hier keine Sitzung zum Beenden — der entsprechende Weg heißt daher „lokale Daten
 löschen" und nicht „abmelden".
 
-Der **Mensa-€-Check per NFC** ist keine fünfte Netzwerkintegration: Der Lesevorgang bleibt vollständig
-zwischen Gerät und vorgehaltener Mensakarte. Ein schmales natives Bridge-Modul stellt Android
-`IsoDep` und iOS Core NFC bereit; die gemeinsame Dart-Schicht sendet ausschließlich die zwei
-festgelegten Read-Kommandos, validiert Statuswort, Länge und Wertebereich und hält das Ergebnis nur
-flüchtig im Widget-State. Die App wertet keine Kartenkennung aus und speichert, protokolliert oder
-überträgt weder Kartenkennung, Rohantwort noch Saldo. Es gibt keinen Hintergrundscan. Android darf
-einen bereits per `TECH_DISCOVERED` erkannten Tag nach der systemseitigen Öffnen-Aktion unmittelbar
-verarbeiten; iOS startet ausschließlich eine manuelle In-App-Session.
+Die Mensakartenprüfung startet erst nach einer Aktion in der App. Android nutzt
+ISO-DEP und iOS Core NFC im Vordergrund. Von der letzten erfolgreichen Lesung
+speichert die App den Saldo in Cent und die Uhrzeit verschlüsselt auf dem Gerät.
+Die Kartenkennung und die Rohantwort werden weder gespeichert noch übertragen.
 
 Gemeinsame, nicht verhandelbare Zusagen (G10–G12):
 
@@ -336,9 +343,12 @@ Gemeinsame, nicht verhandelbare Zusagen (G10–G12):
 - „Hochschulzugang vollständig löschen“ ruft für alle verbundenen Dienste genau diese kanonischen
   Wipes auf. Erst wenn jeder erfolgreich war, wird die zentrale Identität zuletzt verifiziert
   gelöscht. Bei Teilfehlern bleiben erfolgreiche Dienst-Wipes bestehen, fehlgeschlagene Dienste
-  werden benannt, und die zentrale Identität bleibt für den Retry erhalten. Bei einem
-  Passwortwechsel wird die Identität über „Zugangsdaten aktualisieren“ erneut an einem bewusst
-  gewählten Dienst geprüft; erst danach ersetzt sie den bisherigen sicheren Wert.
+  werden benannt, und die zentrale Identität bleibt für den Retry erhalten.
+- „Passwort für alle Dienste ändern“ aktualisiert die bestehenden Anmeldungen für E-Mail,
+  Noten und Moodle. Jeder Dienst prüft das neue Passwort für das bereits verbundene Konto.
+  Die App meldet fehlgeschlagene Anmeldungen einzeln. Der zentrale Schlüsselspeicher
+  übernimmt das Passwort, sobald einer der zugehörigen Dienste es akzeptiert hat.
+  Nextcloud verwendet weiterhin die Anmeldung im Browser.
 - Die
   Anträge haben stattdessen ihre eigene Aktion **„Lokale Antragsdaten und Nachweise löschen“**
   (Einstellungen → Daten): sie entfernt Entwürfe, eingereichte Vorgänge, Anhänge und beide
@@ -372,7 +382,7 @@ Statuslinks — sie existieren ausschließlich auf dem Gerät.
 
 ### 4.2 Operatives Schema (Prisma)
 
-13 Modelle in drei fachlichen Gruppen. Vollständig: [`../apps/backend/prisma/schema.prisma`](../apps/backend/prisma/schema.prisma).
+Die Modelle nach fachlichen Gruppen. Vollständig: [`../apps/backend/prisma/schema.prisma`](../apps/backend/prisma/schema.prisma).
 
 **Mensa**
 
@@ -414,6 +424,18 @@ PublicCalendarEvent     calendarId + occurrenceKey (unique), uid, recurrenceId, 
 PublicCalendarSyncRun   kind (catalog | events), status, Fenster, Zähler, redigierter Fehler
 ```
 
+**Hochschulsport (öffentliche Liste auf anny)**
+
+```text
+SportsOffer             sourceResourceId (unique) ← Upsert-Schlüssel, sourceSlug, name,
+                        kind (course | action | info), site?, card?, audience, priceStudents?,
+                        priceStaff? (Decimal), active, lastSeenAt
+SportsCard              sourceResourceId (unique), type (gym | flex | special), name, Preise
+                        (Decimal), active, lastSeenAt
+SportsSyncRun           status (success | failed | empty | partial), Zähler, klassifizierter
+                        Fehlercode ohne Fremdtext
+```
+
 Durchgehende Regeln:
 
 - Geldwerte sind `Decimal`, niemals `float`.
@@ -426,21 +448,23 @@ Durchgehende Regeln:
 
 ### 4.3 Gerätelokale Speicher (Pfad 2 und lokale Funktionen)
 
-| Daten                                                                             | Speicher                                                                                             |
-| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Zugangsdaten Mail, Notenspiegel · Moodle-Token · Nextcloud-App-Passwort           | `flutter_secure_storage` (Keychain/Keystore)                                                         |
-| Gewähltes Prüfungsportal des Notenkontos                                          | `flutter_secure_storage`                                                                             |
-| Schlüssel der verschlüsselten Boxen (256 Bit, CSPRNG)                             | `flutter_secure_storage`                                                                             |
-| Noten, Moodle-Inhalte                                                             | verschlüsselte `hive_ce`-Box                                                                         |
-| Nextcloud-Verzeichnislisten und bewusst geladene Dateien                          | nur flüchtig im Arbeitsspeicher; kein persistenter Cache                                             |
-| E-Mail-Kopfzeilen, begrenzte Inhalte, Adress-/Suchindex, optionale Anhänge        | verschlüsselte `hive_ce`-Box (Retention: 500 Header, 200 Bodies, 100 MiB)                            |
-| Antragsentwürfe, eingereichte Vorgänge, **Statuslinks**                           | verschlüsselte `hive_ce`-Box `campus_requests_secure_v1` (Schlüssel `campus_requests_secure_key_v1`) |
-| Hochgeladene Nachweise inkl. **Kopie des Studierendenausweises**                  | verschlüsselte `hive_ce`-Box `campus_request_files_v1` (Schlüssel `campus_request_files_key_v1`)     |
-| Aufgabenliste                                                                     | `hive_ce`, rein lokal, ohne Netz                                                                     |
-| News, Kanäle, Kontakte, Mensadaten, Kalender-/Stundenplanfenster                  | `hive_ce` (Inhaltscache; 128 Einträge/20 MiB, Namespace-LRU, 90-Tage-Fenster-Retention)              |
-| Kanal-Abos, Kalenderquellen einschließlich Exchange-Opt-in, Sprache, Theme, Mensa | `SharedPreferences` (kleine Skalare)                                                                 |
-| Benachrichtigungs-Opt-in und Kategorieschalter                                    | `SharedPreferences` (vier kleine Skalare)                                                            |
-| NFC-Mensaguthaben und Kartenantwort                                               | **keine Persistenz**; nur flüchtig im Arbeitsspeicher der geöffneten Anzeige                         |
+| Daten                                                                              | Speicher                                                                                             |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Zugangsdaten Mail, Notenspiegel · Moodle-Token · Nextcloud-App-Passwort            | `flutter_secure_storage` (Keychain/Keystore)                                                         |
+| Gewähltes Prüfungsportal des Notenkontos                                           | `flutter_secure_storage`                                                                             |
+| Schlüssel der verschlüsselten Boxen (256 Bit, CSPRNG)                              | `flutter_secure_storage`                                                                             |
+| Noten, Moodle-Inhalte                                                              | verschlüsselte `hive_ce`-Box                                                                         |
+| Nextcloud-Verzeichnislisten und bewusst geladene Dateien                           | nur flüchtig im Arbeitsspeicher; kein persistenter Cache                                             |
+| Talk-App-Passwort und Loginname (getrennt vom Dateizugang)                         | `flutter_secure_storage`, Präfix `talk.*`, im Hintergrund lesbar (`first_unlock_this_device`)        |
+| Talk-Unterhaltungen, letzte Nachrichten, lokale Chat-Ordner, gemeldete Hinweis-IDs | verschlüsselte `hive_ce`-Box `campus_talk_cache_v1` (Schlüssel `talk.cache.key.v1`)                  |
+| E-Mail-Kopfzeilen, begrenzte Inhalte, Adress-/Suchindex, optionale Anhänge         | verschlüsselte `hive_ce`-Box (Retention: 500 Header, 200 Bodies, 100 MiB)                            |
+| Antragsentwürfe, eingereichte Vorgänge, **Statuslinks**                            | verschlüsselte `hive_ce`-Box `campus_requests_secure_v1` (Schlüssel `campus_requests_secure_key_v1`) |
+| Hochgeladene Nachweise inkl. **Kopie des Studierendenausweises**                   | verschlüsselte `hive_ce`-Box `campus_request_files_v1` (Schlüssel `campus_request_files_key_v1`)     |
+| Aufgabenliste                                                                      | `hive_ce`, rein lokal, ohne Netz                                                                     |
+| News, Kanäle, Kontakte, Mensadaten, Kalender-/Stundenplanfenster                   | `hive_ce` (Inhaltscache; 128 Einträge/20 MiB, Namespace-LRU, 90-Tage-Fenster-Retention)              |
+| Kanal-Abos, Kalenderquellen einschließlich Exchange-Opt-in, Sprache, Theme, Mensa  | `SharedPreferences` (kleine Skalare)                                                                 |
+| Benachrichtigungs-Opt-in und Kategorieschalter                                     | `SharedPreferences` (vier kleine Skalare)                                                            |
+| NFC-Mensaguthaben und Kartenantwort                                                | **keine Persistenz**; nur flüchtig im Arbeitsspeicher der geöffneten Anzeige                         |
 
 Alle Einträge — Zugangsdaten wie Box-Schlüssel — werden mit derselben, an genau einer
 Stelle definierten Konfiguration abgelegt (`apps/mobile/lib/core/security/app_secure_storage.dart`).
@@ -589,6 +613,23 @@ Für jeden Feed entstehen strukturierte Betriebsmetriken zu Status, Gesamtlaufze
 empfangenen UTF-8-Bytes, Fehlerklasse und Datensatzanzahlen. Sie enthalten weder URL noch
 Google-Kalender-ID, Slug oder Termininhalte; die interne Feed-Zuordnung verbleibt im Sync-Run.
 
+### 6.4 Hochschulsport
+
+Ein Job alle 6 Stunden und beim Start, über `SPORTS_ENABLED` schaltbar (Default `true`). Ein Lauf
+liest alle Seiten der Liste und die Leistungen jedes Eintrags, ordnet sie über eine reine Funktion
+zu und schreibt das Ergebnis in **einer Transaktion**.
+
+| Fall                                          | Verhalten                                                               |
+| --------------------------------------------- | ----------------------------------------------------------------------- |
+| Erster Seitenabruf scheitert                  | `failed`, Bestand unverändert                                           |
+| Seite oder Leistungen fehlen, Liste unstimmig | `partial`, Bestand unverändert                                          |
+| Leere Liste                                   | `empty`, Bestand unverändert                                            |
+| Vollständiger Lauf                            | Upsert über die anny-ID; Fehlende werden `active = false`, nie gelöscht |
+
+Der Client folgt keinen Redirects, begrenzt jede Antwort in Bytes, wartet zwischen Anfragen und
+beachtet `Retry-After`. `SportsSyncRun` speichert nur Zähler und einen Fehlercode. Details:
+[sports.md](sports.md).
+
 ## 7. Betrieb
 
 ### 7.1 Container
@@ -659,22 +700,22 @@ bewusst auf dem VPS installiert, geprüft und neu geladen.
 
 ## 8. Bewusste Nicht-Entscheidungen
 
-| Thema                                            | Status                                                                                                                                                                                                                                                               |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Redis                                            | nicht im MVP — Datenmengen sind klein; nur öffentliche redaktionelle Bilder werden an der Nginx-Kante gecacht                                                                                                                                                        |
-| SMTP                                             | später — Strapi-Admins werden zunächst manuell angelegt                                                                                                                                                                                                              |
-| Sentry / Analytics                               | dauerhaft ausgeschlossen im MVP                                                                                                                                                                                                                                      |
-| Automatisches Deployment                         | ausgeschlossen — Images werden gebaut, Deployment bleibt manuell                                                                                                                                                                                                     |
-| Offsite-Backups                                  | offenes Release-Gate, **nicht** eingerichtet                                                                                                                                                                                                                         |
-| WebUntis-Stundenplan                             | vollständig umgesetzt, aber `WEBUNTIS_ENABLED=false` bis zur organisatorischen Freigabe                                                                                                                                                                              |
-| Öffentliche Kalender                             | vollständig umgesetzt, aber `PUBLIC_CALENDAR_ENABLED=false` bis Kalender in Strapi gepflegt sind                                                                                                                                                                     |
-| Google API Key / OAuth / SDK                     | dauerhaft ausgeschlossen — der Worker liest ausschließlich den öffentlichen ICS-Feed                                                                                                                                                                                 |
-| Backend-Proxy für Mail, Noten, Moodle, Nextcloud | dauerhaft ausgeschlossen — genau deshalb laufen diese Dienste direkt vom Gerät                                                                                                                                                                                       |
-| Hintergrund-Sync bei geschlossener App           | ausgeschlossen — bräuchte WorkManager/BGTaskScheduler; Sync läuft, solange die App läuft, plus beim Start. Die lokale Benachrichtigungsplanung berührt das **nicht**: Sie meldet die Termine im Voraus beim Betriebssystem an, es läuft kein App-Code im Hintergrund |
-| Push über einen externen Dienst (FCM/APNs)       | ausgeschlossen — Benachrichtigungen werden lokal aus vorhandenen Gerätedaten geplant, siehe [adr/0001](adr/0001-push-benachrichtigungen.md). Die Grundlage (Planer, Scheduler, Berechtigung, Einstellungen) ist umgesetzt; die fachlichen Kategorien folgen getrennt |
-| Schreibzugriffe auf Moodle                       | ausschließlich bewusst gesendete Forenantworten über eine feste `wsfunction`; keine generische Schreibschnittstelle                                                                                                                                                  |
-| Persönlicher WebUntis-Login                      | außerhalb des MVP; genutzt wird ausschließlich die öffentliche Gruppenansicht                                                                                                                                                                                        |
-| Raumpläne, Raumverfügbarkeit, Indoor-Navigation  | außerhalb des MVP; Architektur bleibt erweiterbar                                                                                                                                                                                                                    |
+| Thema                                                  | Status                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Redis                                                  | nicht im MVP — Datenmengen sind klein; nur öffentliche redaktionelle Bilder werden an der Nginx-Kante gecacht                                                                                                                                                        |
+| SMTP                                                   | später — Strapi-Admins werden zunächst manuell angelegt                                                                                                                                                                                                              |
+| Sentry / Analytics                                     | dauerhaft ausgeschlossen im MVP                                                                                                                                                                                                                                      |
+| Automatisches Deployment                               | ausgeschlossen — Images werden gebaut, Deployment bleibt manuell                                                                                                                                                                                                     |
+| Offsite-Backups                                        | offenes Release-Gate, **nicht** eingerichtet                                                                                                                                                                                                                         |
+| WebUntis-Stundenplan                                   | vollständig umgesetzt, aber `WEBUNTIS_ENABLED=false` bis zur organisatorischen Freigabe                                                                                                                                                                              |
+| Öffentliche Kalender                                   | vollständig umgesetzt, aber `PUBLIC_CALENDAR_ENABLED=false` bis Kalender in Strapi gepflegt sind                                                                                                                                                                     |
+| Google API Key / OAuth / SDK                           | dauerhaft ausgeschlossen — der Worker liest ausschließlich den öffentlichen ICS-Feed                                                                                                                                                                                 |
+| Backend-Proxy für Mail, Noten, Moodle, Nextcloud, Talk | dauerhaft ausgeschlossen — genau deshalb laufen diese Dienste direkt vom Gerät                                                                                                                                                                                       |
+| Hintergrund-Sync bei geschlossener App                 | Optionaler Mail-Abgleich und generischer Hintergrundabruf (heute: Talk-Hinweise) mit JobScheduler bzw. BGAppRefreshTask; geplante Erinnerungen stellt das Betriebssystem zu                                                                                          |
+| Push über einen externen Dienst (FCM/APNs)             | ausgeschlossen — Benachrichtigungen werden lokal aus vorhandenen Gerätedaten geplant, siehe [adr/0001](adr/0001-push-benachrichtigungen.md). Die Grundlage (Planer, Scheduler, Berechtigung, Einstellungen) ist umgesetzt; die fachlichen Kategorien folgen getrennt |
+| Schreibzugriffe auf Moodle                             | ausschließlich bewusst gesendete Forenantworten über eine feste `wsfunction`; keine generische Schreibschnittstelle                                                                                                                                                  |
+| Persönlicher WebUntis-Login                            | außerhalb des MVP; genutzt wird ausschließlich die öffentliche Gruppenansicht                                                                                                                                                                                        |
+| Raumpläne, Raumverfügbarkeit, Indoor-Navigation        | außerhalb des MVP; Architektur bleibt erweiterbar                                                                                                                                                                                                                    |
 
 ### Reaktionen und Umfragen im Feed
 

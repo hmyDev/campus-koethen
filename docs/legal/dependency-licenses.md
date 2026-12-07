@@ -133,13 +133,12 @@ Push-SDK.
 
 ## 1. Direkte Abhängigkeiten
 
-| Paket                         | Version | Lizenz         | Zweck                                                                                                                   | AGPL-3.0-Bewertung                                                                                                                                                                 |
-| ----------------------------- | ------- | -------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `flutter_local_notifications` | 22.3.0  | `BSD-3-Clause` | Vormerken, Ersetzen und Stornieren lokaler Benachrichtigungen bei Android und iOS                                       | **Kompatibel.** Permissiv, kein Copyleft, keine Zusatzklausel                                                                                                                      |
-| `workmanager`                 | 0.10.10 | `MIT`          | Periodischer Hintergrund-Abgleich (ADR-0002); Android über Jetpack WorkManager (`Apache-2.0`), iOS über BGTaskScheduler | **Kompatibel.** Permissiv; die Plattformpakete `workmanager_android` 0.10.9, `_apple` 0.9.11, `_platform_interface` 0.10.5, `_linux` 0.1.1+1 und `_web` 0.2.0 sind ebenfalls `MIT` |
-| `timezone`                    | 0.11.1  | `BSD-2-Clause` | IANA-Zeitzonendatenbank; Grundlage dafür, dass 08:00 Uhr auch am Tag der Zeitumstellung 08:00 Uhr bleibt                | **Kompatibel.** Permissiv                                                                                                                                                          |
-| `flutter_timezone`            | 5.1.0   | `Apache-2.0`   | Ermittlung des IANA-Namens der Gerätezeitzone                                                                           | **Kompatibel.** Apache-2.0 ist mit `AGPL-3.0-only` vereinbar (GPLv3-Familie)                                                                                                       |
-| `app_settings`                | 9.0.0   | `MIT`          | Öffnen der Benachrichtigungseinstellungen des Betriebssystems, wenn die Berechtigung verweigert oder entzogen ist       | **Kompatibel.** Permissiv                                                                                                                                                          |
+| Paket                         | Version | Lizenz         | Zweck                                                                                                             | AGPL-3.0-Bewertung                                                           |
+| ----------------------------- | ------- | -------------- | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `flutter_local_notifications` | 22.3.0  | `BSD-3-Clause` | Vormerken, Ersetzen und Stornieren lokaler Benachrichtigungen bei Android und iOS                                 | **Kompatibel.** Permissiv, kein Copyleft, keine Zusatzklausel                |
+| `timezone`                    | 0.11.1  | `BSD-2-Clause` | IANA-Zeitzonendatenbank; Grundlage dafür, dass 08:00 Uhr auch am Tag der Zeitumstellung 08:00 Uhr bleibt          | **Kompatibel.** Permissiv                                                    |
+| `flutter_timezone`            | 5.1.0   | `Apache-2.0`   | Ermittlung des IANA-Namens der Gerätezeitzone                                                                     | **Kompatibel.** Apache-2.0 ist mit `AGPL-3.0-only` vereinbar (GPLv3-Familie) |
+| `app_settings`                | 9.0.0   | `MIT`          | Öffnen der Benachrichtigungseinstellungen des Betriebssystems, wenn die Berechtigung verweigert oder entzogen ist | **Kompatibel.** Permissiv                                                    |
 
 `app_settings` steht **nicht** in der Paketliste von ADR-0001 § 11.1. Es wird gebraucht, weil die
 UX-Spezifikation (§ 3.2, Zustand 4/5) den Weg „Zu den Systemeinstellungen" verlangt und keine
@@ -198,3 +197,28 @@ Runtime regression tests resolve Strapi's installed copy, exercise sync/async
 validation and ensure the backend stays on a fixed Zod-4 version. The single
 advisory exception reflects this local backport, not an unmodified vulnerable
 package. Remove it when a compatible upstream Zod-3 fix becomes available.
+
+## Strapi 5.65.0 und Weitergabe des CMS-Images
+
+Für die Community-Teile gilt MIT. Die npm-Pakete enthalten auch Module in
+`ee/`-Verzeichnissen, die unter die gesonderte Enterprise-Lizenz fallen. Die
+Weitergabe eines CMS-Images mit diesen Dateien bedarf einer gesonderten Klärung.
+Diese Prüfung gilt auch für Images, die Strapi im Community-Modus starten.
+
+[Strapi-Lizenz für v5.65.0](https://github.com/strapi/strapi/blob/v5.65.0/LICENSE)
+
+## Kontaktkarten und QR-Codes
+
+- `flutter_zxing` 4.0.0 (MIT) erstellt und liest die Kontaktkarten-QR-Codes lokal.
+  Der native Build-Hook kompiliert ZXing-C++ (Apache-2.0) einschließlich der verwendeten
+  Teile von libzint und libzueci (BSD-3-Clause) und stb_image (MIT-Alternative).
+- Die Kamera-Anbindung stammt aus dem Flutter-Paket `camera` und seinen Plattformpaketen
+  (BSD-3-Clause). Die App verwendet die Kamera nach Öffnen des Scanners. Bilder und
+  QR-Inhalte werden lokal verarbeitet.
+- Die Flutter-Lizenzanzeige enthält die Lizenzhinweise der Flutter-Pakete und der
+  eingebetteten nativen Bibliotheken.
+
+Quellen: [flutter_zxing](https://pub.dev/packages/flutter_zxing/versions/4.0.0),
+[ZXing-C++](https://github.com/zxing-cpp/zxing-cpp),
+[Zint](https://github.com/zint/zint), [libzueci](https://github.com/gitlost/libzueci),
+[stb](https://github.com/nothings/stb), [camera](https://pub.dev/packages/camera).

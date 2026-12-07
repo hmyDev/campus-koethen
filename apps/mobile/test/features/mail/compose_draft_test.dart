@@ -60,8 +60,22 @@ void main() {
       expect(draft.to, <String>['alice@hs-anhalt.de']);
       expect(draft.cc, isEmpty);
       expect(draft.subject, 'Re: Projekt');
-      expect(draft.body, contains('> Zeile eins'));
-      expect(draft.body, contains('> Zeile zwei'));
+      expect(
+        draft.quote?.plainText('Danke'),
+        'Danke\n\nAm 20. schrieb Alice:\n> Zeile eins\n> Zeile zwei',
+      );
+    });
+
+    test('leaves the text to the writer: the original is a quote, not text '
+        'to edit', () {
+      final ComposeDraft draft = ComposeDraft.reply(
+        _detail(),
+        attribution: 'Am 20. schrieb Alice:',
+      );
+      expect(draft.body, isEmpty);
+      expect(draft.quote?.attribution, 'Am 20. schrieb Alice:');
+      expect(draft.quote?.original.body, 'Zeile eins\nZeile zwei');
+      expect(draft.isEmpty, isFalse);
     });
   });
 
@@ -154,6 +168,72 @@ void main() {
         ).to,
         <String>['alice@hs-anhalt.de'],
       );
+    });
+  });
+
+  group('forwardSubject', () {
+    test('prefixes WG: for a fresh subject', () {
+      expect(forwardSubject('Projekt'), 'WG: Projekt');
+    });
+    test('keeps an existing forward marker', () {
+      expect(forwardSubject('WG: Projekt'), 'WG: Projekt');
+      expect(forwardSubject('Fwd: Projekt'), 'Fwd: Projekt');
+      expect(forwardSubject('FW: Projekt'), 'FW: Projekt');
+    });
+    test('handles an empty subject', () {
+      expect(forwardSubject(''), 'WG:');
+    });
+  });
+
+  group('forwardHeader', () {
+    test('lists sender, date, subject and recipients line by line', () {
+      expect(
+        forwardHeader(
+          title: 'Weitergeleitete Nachricht',
+          lines: <(String, String)>[
+            ('Von', 'Alice <alice@hs-anhalt.de>'),
+            ('Datum', ''),
+            ('Betreff', 'Projekt'),
+          ],
+        ),
+        '---------- Weitergeleitete Nachricht ----------\n'
+        'Von: Alice <alice@hs-anhalt.de>\n'
+        'Betreff: Projekt',
+      );
+    });
+  });
+
+  group('ComposeDraft.forward', () {
+    test('leaves the recipients to the writer and carries the attachments', () {
+      final MailMessageDetail original = MailMessageDetail(
+        id: '7',
+        subject: 'Projekt',
+        from: const MailAddress(email: 'alice@hs-anhalt.de'),
+        to: const <MailAddress>[MailAddress(email: 'me@hs-anhalt.de')],
+        date: null,
+        body: 'Text',
+        attachments: const <MailAttachment>[
+          MailAttachment(
+            filename: 'plan.pdf',
+            mediaType: 'application/pdf',
+            sizeBytes: 120,
+          ),
+        ],
+      );
+      final ComposeDraft draft = ComposeDraft.forward(
+        original,
+        header: 'Kopf',
+        source: (mailboxPath: 'INBOX', id: '7'),
+      );
+
+      expect(draft.to, isEmpty);
+      expect(draft.cc, isEmpty);
+      expect(draft.subject, 'WG: Projekt');
+      expect(draft.quote?.forwarded, isTrue);
+      expect(draft.quote?.attribution, 'Kopf');
+      expect(draft.forwardedAttachments.single.filename, 'plan.pdf');
+      expect(draft.forwardSource, (mailboxPath: 'INBOX', id: '7'));
+      expect(draft.isEmpty, isFalse);
     });
   });
 }

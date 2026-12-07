@@ -69,7 +69,7 @@ export class TimetableController {
   @ApiOperation({
     summary: 'List selectable class groups.',
     description:
-      'Comes from the synchronised catalogue, never from a live upstream call. Identifiers are Campus UUIDs; the source system id is never exposed.',
+      'Comes from the synchronised catalogue, never from a live upstream call. Identifiers are Campus UUIDs. Requests without page or pageSize receive up to 500 groups for compatibility.',
   })
   @ApiQuery({
     name: 'query',
@@ -86,7 +86,9 @@ export class TimetableController {
     @Query() query: Record<string, unknown>,
   ): Promise<ApiResponse<TimetableGroupDto[]>> {
     const filter = parseWith(groupsQuerySchema, query, locale.resolvedLocale);
-    const result = await this.timetable.listGroups(locale, filter);
+    const pageSize =
+      query.page === undefined && query.pageSize === undefined ? 500 : filter.pageSize;
+    const result = await this.timetable.listGroups(locale, { ...filter, pageSize });
 
     return {
       data: result.data,

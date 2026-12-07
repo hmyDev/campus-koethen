@@ -170,6 +170,32 @@ void main() {
       );
     });
 
+    testWidgets('changes the course from the card, not twice from the bar', (
+      WidgetTester tester,
+    ) async {
+      await pumpTimetable(tester);
+
+      // The course card under the masthead opens the picker; a second way
+      // in the bar only pushed the title off its line.
+      expect(find.byTooltip('Kurs wechseln'), findsNothing);
+      expect(find.byTooltip('Aktualisieren'), findsOneWidget);
+    });
+
+    testWidgets('offers the course change in the bar while no card shows', (
+      WidgetTester tester,
+    ) async {
+      await pumpTimetable(
+        tester,
+        adapter: FakeHttpAdapter(
+          (RequestOptions options) => FakeHttpResponse(<String, dynamic>{
+            'error': 'demo',
+          }, statusCode: 503),
+        ),
+      );
+
+      expect(find.byTooltip('Kurs wechseln'), findsOneWidget);
+    });
+
     testWidgets('opens the picker and stores the chosen course', (
       WidgetTester tester,
     ) async {
@@ -280,7 +306,7 @@ void main() {
       expect(find.text('D-04/201'), findsWidgets);
       final Finder missingRoom = find.text('D-04/201').first;
       final Finder searchButton = find
-          .widgetWithText(OutlinedButton, 'Raum suchen')
+          .widgetWithText(TextButton, 'Raum suchen')
           .first;
       expect(searchButton, findsOneWidget);
       expect(
@@ -832,6 +858,12 @@ void main() {
 
       await pumpTimetable(tester, textScaler: const TextScaler.linear(2));
 
+      expect(tester.takeException(), isNull);
+      await tester.scrollUntilVisible(
+        find.text('Mathematik 2'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(tester.takeException(), isNull);
       expect(find.text('Mathematik 2'), findsOneWidget);
       expect(find.text('Fällt aus'), findsOneWidget);

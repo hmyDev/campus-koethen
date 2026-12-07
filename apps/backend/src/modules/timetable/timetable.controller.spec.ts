@@ -84,6 +84,22 @@ describe('TimetableController groups metadata', () => {
     }
   });
 
+  it('keeps the complete bounded catalogue for existing clients without pagination', async () => {
+    const listGroups = jest.fn().mockResolvedValue({
+      data: [],
+      pagination: { page: 1, pageSize: 500, total: 0, totalPages: 0 },
+      lastSyncAt: null,
+      stale: false,
+    });
+    const service = { listGroups, featureEnabled: true } as unknown as TimetableService;
+    const controller = new TimetableController(service, { WEBUNTIS_LOOKAHEAD_DAYS: 28 } as Env);
+    const locale = { requestedLocale: 'de', resolvedLocale: 'de' } as const;
+
+    await controller.groups(locale, {});
+
+    expect(listGroups).toHaveBeenCalledWith(locale, { page: 1, pageSize: 500 });
+  });
+
   it('validates pagination and exposes the resolved page metadata', async () => {
     const listGroups = jest.fn().mockResolvedValue({
       data: [],

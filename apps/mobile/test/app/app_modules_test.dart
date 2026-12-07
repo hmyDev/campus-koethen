@@ -45,20 +45,29 @@ void main() {
       expect(AppModule.grades.selectedIcon, AppIcons.grade_outlined);
       expect(AppModule.requests.icon, AppIcons.file_pencil);
       expect(AppModule.requests.selectedIcon, AppIcons.file_pencil);
+      expect(AppModule.sports.icon, AppIcons.directions_run);
+    });
+
+    test('university sports is a pinnable campus module under More', () {
+      expect(AppModule.sports.storageValue, 'sports');
+      expect(AppModule.sports.route, '/more/sports');
+      expect(AppModule.sports.category, ModuleCategory.campus);
+      expect(AppModule.sports.pinnable, isTrue);
+      expect(AppModule.fromStorage('sports'), AppModule.sports);
+      // The default bar does not change (docs/sports.md §8).
+      expect(NavigationConfig.defaults.tabs, isNot(contains(AppModule.sports)));
     });
 
     test('the categories hold what the product defines', () {
       expect(AppModule.inCategory(ModuleCategory.study), <AppModule>[
+        AppModule.start,
         AppModule.calendar,
         AppModule.timetable,
         AppModule.mail,
         AppModule.moodle,
         AppModule.nextcloud,
         AppModule.grades,
-        AppModule.studentService,
-        AppModule.documentWallet,
         AppModule.todos,
-        AppModule.hsaKi,
       ]);
       expect(AppModule.inCategory(ModuleCategory.campus), <AppModule>[
         AppModule.news,
@@ -67,6 +76,9 @@ void main() {
         AppModule.contacts,
         AppModule.requests,
         AppModule.library,
+        AppModule.community,
+        AppModule.sports,
+        AppModule.contactCard,
       ]);
       expect(AppModule.inCategory(ModuleCategory.app), <AppModule>[
         AppModule.settings,
@@ -85,11 +97,21 @@ void main() {
       }
     });
 
-    test('settings and about cannot be pinned', () {
-      expect(AppModule.settings.pinnable, isFalse);
+    test('every area can be pinned; About stays in the legal block', () {
+      expect(AppModule.start.pinnable, isTrue);
+      expect(AppModule.contactCard.pinnable, isTrue);
+      expect(AppModule.settings.pinnable, isTrue);
       expect(AppModule.about.pinnable, isFalse);
-      expect(AppModule.pinnableModules, isNot(contains(AppModule.settings)));
-      expect(AppModule.pinnableModules, hasLength(16));
+      expect(
+        AppModule.pinnableModules,
+        AppModule.values.where((AppModule m) => m != AppModule.about),
+      );
+    });
+
+    test('Start is the overview, the first entry of the catalogue', () {
+      expect(AppModule.values.first, AppModule.start);
+      expect(AppModule.fromStorage('start'), AppModule.start);
+      expect(AppModule.start.route, '/start');
     });
 
     test('the pinnable modules are the leading values of the enum', () {
@@ -123,20 +145,21 @@ void main() {
           NavigationConfig.defaults.moreEntries;
 
       expect(modulesUnder(entries, ModuleCategory.study), <AppModule>[
+        AppModule.calendar,
         AppModule.timetable,
         AppModule.moodle,
         AppModule.nextcloud,
         AppModule.grades,
-        AppModule.studentService,
-        AppModule.documentWallet,
         AppModule.todos,
-        AppModule.hsaKi,
       ]);
       expect(modulesUnder(entries, ModuleCategory.campus), <AppModule>[
+        AppModule.canteen,
         AppModule.campusMap,
         AppModule.contacts,
         AppModule.requests,
         AppModule.library,
+        AppModule.sports,
+        AppModule.contactCard,
       ]);
       expect(modulesUnder(entries, ModuleCategory.app), <AppModule>[
         AppModule.settings,
@@ -173,7 +196,33 @@ void main() {
       );
     });
 
-    test('settings and about are there whatever the bar contains', () {
+    test('the bar of an existing install lists Start first under More', () {
+      expect(
+        modulesUnder(
+          NavigationConfig.legacyDefaults.moreEntries,
+          ModuleCategory.study,
+        ).first,
+        AppModule.start,
+      );
+    });
+
+    test('settings is listed unless pinned; about is always there', () {
+      final NavigationConfig pinned = NavigationConfig.of(<AppModule>[
+        AppModule.settings,
+        AppModule.contactCard,
+        AppModule.news,
+        AppModule.mail,
+      ]);
+      expect(modulesUnder(pinned.moreEntries, ModuleCategory.app), <AppModule>[
+        AppModule.about,
+      ]);
+      expect(
+        modulesUnder(pinned.moreEntries, ModuleCategory.campus),
+        isNot(contains(AppModule.contactCard)),
+      );
+    });
+
+    test('settings and about are there whatever else the bar contains', () {
       for (final NavigationConfig config in <NavigationConfig>[
         NavigationConfig.defaults,
         NavigationConfig.of(<AppModule>[

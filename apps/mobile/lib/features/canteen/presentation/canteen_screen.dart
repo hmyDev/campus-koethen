@@ -28,9 +28,8 @@ import '../../notifications/presentation/pre_permission_sheet.dart';
 import '../application/canteen_filter_controller.dart';
 import '../application/canteen_providers.dart';
 import '../domain/canteen_filter.dart';
-import '../domain/canteen_balance_reader.dart';
 import '../domain/meal_highlight.dart';
-import 'canteen_balance_sheet.dart';
+import 'canteen_card_sheet.dart';
 import 'canteen_filter_sheet.dart';
 import '../application/canteen_refresh_scheduler.dart';
 import '../data/canteen_models.dart';
@@ -42,9 +41,7 @@ import 'meal_card.dart';
 /// The stable Campus eyebrow locates the module; the selected canteen is the
 /// page title. The picker and filter remain actions in that masthead.
 class CanteenScreen extends ConsumerStatefulWidget {
-  const CanteenScreen({this.externalBalanceLaunchToken, super.key});
-
-  final String? externalBalanceLaunchToken;
+  const CanteenScreen({super.key});
 
   @override
   ConsumerState<CanteenScreen> createState() => _CanteenScreenState();
@@ -53,7 +50,6 @@ class CanteenScreen extends ConsumerStatefulWidget {
 class _CanteenScreenState extends ConsumerState<CanteenScreen>
     with WidgetsBindingObserver {
   late final CanteenRefreshScheduler _scheduler;
-  String? _handledBalanceLaunchToken;
 
   @override
   void initState() {
@@ -61,29 +57,6 @@ class _CanteenScreenState extends ConsumerState<CanteenScreen>
     _scheduler = CanteenRefreshScheduler(onRefresh: _refresh);
     WidgetsBinding.instance.addObserver(this);
     _scheduler.start();
-    _scheduleExternalBalanceRead();
-  }
-
-  @override
-  void didUpdateWidget(CanteenScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.externalBalanceLaunchToken !=
-        oldWidget.externalBalanceLaunchToken) {
-      _scheduleExternalBalanceRead();
-    }
-  }
-
-  void _scheduleExternalBalanceRead() {
-    final String? token = widget.externalBalanceLaunchToken;
-    if (token == null || token == _handledBalanceLaunchToken) return;
-    _handledBalanceLaunchToken = token;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      showCanteenBalanceSheet(
-        context,
-        origin: CanteenBalanceReadOrigin.externalTag,
-      );
-    });
   }
 
   @override
@@ -140,11 +113,6 @@ class _CanteenScreenState extends ConsumerState<CanteenScreen>
       eyebrow: ModuleCategory.campus.label(l10n),
       title: menu?.displayName ?? selectedCanteenName ?? l10n.navCanteen,
       actions: <Widget>[
-        IconButton(
-          tooltip: l10n.canteenBalanceAction,
-          onPressed: () => showCanteenBalanceSheet(context),
-          icon: const Icon(AppIcons.currency_euro),
-        ),
         // Always reachable, even before a canteen has loaded: favourites are
         // not scoped to one canteen and outlive the picker's own state.
         IconButton(
@@ -162,7 +130,14 @@ class _CanteenScreenState extends ConsumerState<CanteenScreen>
           _FilterAction(slug: slug),
         ],
       ],
-      controls: slug == null ? null : _DayNavigator(),
+      controls: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          const _CardBalanceLine(),
+          if (slug != null) _DayNavigator(),
+        ],
+      ),
       body: switch (canteens) {
         AsyncLoading<Loaded<List<Canteen>>>() when !canteens.hasValue =>
           const LoadingView(),
@@ -440,6 +415,48 @@ class _MenuContent extends ConsumerWidget {
 /// The date is set in the display face and the arrows are plain controls beside
 /// it: the day is the loudest thing under the masthead because it is what the
 /// whole screen is about.
+/// The way to the canteen card's balance, right below the canteen's name:
+/// a line of its own with the NFC sign, opening the card reader.
+class _CardBalanceLine extends StatelessWidget {
+  const _CardBalanceLine();
+
+  @override
+  Widget build(BuildContext context) {
+    final AppLocalizations l10n = context.l10n;
+    final AppColors colors = context.colors;
+    final AppMetrics metrics = context.metrics;
+    return Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: metrics.screenPadding - AppSpacing.sm,
+      ),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton.icon(
+          onPressed: () => showCanteenCardSheet(context),
+          style: TextButton.styleFrom(
+            minimumSize: const Size(0, AppSizes.minTouchTarget),
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+            foregroundColor: colors.textPrimary,
+          ),
+          icon: Icon(AppIcons.nfc, color: colors.primary),
+          label: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Flexible(child: Text(l10n.canteenCardTitle)),
+              const SizedBox(width: AppSpacing.xs),
+              Icon(
+                AppIcons.chevron_right,
+                size: AppSizes.iconSmall,
+                color: colors.textSecondary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _DayNavigator extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -461,14 +478,17 @@ class _DayNavigator extends ConsumerWidget {
           // The stepper is unbounded: a reader who walked a fortnight forward
           // had exactly as many taps back. The calendar has had a "today"
           // action all along; this screen had none.
-          if (_isAwayFromToday(date))
-            IconButton(
-              tooltip: l10n.canteenTodayAction,
-              onPressed: () => ref
-                  .read(selectedMenuDayProvider.notifier)
-                  .select(DateTime.now()),
-              icon: const Icon(AppIcons.today_outlined),
-            ),
+          // Always in its place, so the date does not jump sideways
+          // between today and every other day; on today it rests.
+          IconButton(
+            tooltip: l10n.canteenTodayAction,
+            onPressed: _isAwayFromToday(date)
+                ? () => ref
+                      .read(selectedMenuDayProvider.notifier)
+                      .select(DateTime.now())
+                : null,
+            icon: const Icon(AppIcons.today_outlined),
+          ),
           IconButton(
             tooltip: l10n.canteenPreviousDay,
             onPressed: () =>
@@ -482,14 +502,18 @@ class _DayNavigator extends ConsumerWidget {
                 AppDateFormats.weekdayDate(date, locale),
               ),
               excludeSemantics: true,
+              // One line on a phone; the year is said only when it is not
+              // this one, and always to a screen reader.
               child: Text(
-                AppDateFormats.weekdayDate(date, locale),
+                date.year == DateTime.now().year
+                    ? AppDateFormats.weekdayDayMonth(date, locale)
+                    : AppDateFormats.weekdayDate(date, locale),
                 textAlign: TextAlign.center,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(
                   context,
-                ).textTheme.headlineSmall?.copyWith(color: colors.textPrimary),
+                ).textTheme.titleLarge?.copyWith(color: colors.textPrimary),
               ),
             ),
           ),

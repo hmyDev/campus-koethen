@@ -6,23 +6,22 @@ Campus Köthen App · `AGPL-3.0-only`
 
 ## 1. Werkzeuge
 
-| Werkzeug         | Erwartet                | Prüfen                              |
-| ---------------- | ----------------------- | ----------------------------------- |
-| Node.js          | 24.21.0 LTS             | `pnpm node:check`                   |
-| pnpm             | >= 10                   | `corepack enable && pnpm --version` |
-| Docker + Compose | Docker 29.x, Compose v5 | `docker compose version`            |
-| Flutter          | stable                  | `flutter doctor -v`                 |
+| Werkzeug         | Erwartet                | Prüfen                   |
+| ---------------- | ----------------------- | ------------------------ |
+| Node.js          | 26.14.0                 | `pnpm node:check`        |
+| pnpm             | 11.29.0                 | `pnpm --version`         |
+| Docker + Compose | Docker 29.x, Compose v5 | `docker compose version` |
+| Flutter          | stable                  | `flutter doctor -v`      |
 
-Node 24 ist gewählt, weil es die aktuelle LTS-Linie ist und Strapi 5.56 offiziell
-`node >=20.0.0 <=26.x.x` unterstützt. Die exakte Version steht in `.node-version` und `.nvmrc`;
-CI und beide Dockerfiles verwenden denselben Patchstand. `package.json` begrenzt die unterstützte
-Hauptversion zusätzlich auf 24.x. Ein abweichender lokaler Patchstand bricht die Installation
-früh mit einer verständlichen Meldung ab.
+Node.js 26.14.0 wird für lokale Entwicklung, CI und beide Dockerfiles verwendet.
+Die Version steht in `.node-version` und `.nvmrc`; die Vorprüfung stellt sicher,
+dass die installierte Patchversion übereinstimmt. pnpm 11.29.0 wird explizit
+installiert, da Node.js 26 kein Corepack mitliefert.
 
 ## 2. Erststart
 
 ```bash
-corepack enable
+npm install --global pnpm@11.29.0
 pnpm install --frozen-lockfile
 ```
 

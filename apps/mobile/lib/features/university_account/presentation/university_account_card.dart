@@ -6,17 +6,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_dimensions.dart';
 import '../../../core/theme/app_icons.dart';
+import '../../../core/theme/app_metrics.dart';
 import '../../../l10n/l10n.dart';
 import '../../settings/application/sign_out_everywhere_controller.dart';
 import '../../settings/domain/direct_service.dart';
 import '../../settings/presentation/sign_out_everywhere_tile.dart';
-import '../../hsa_ki/application/hsa_ki_providers.dart';
-import '../../hsa_ki/presentation/hsa_ki_connect_flow.dart';
 import '../../nextcloud/application/nextcloud_account_controller.dart';
 import '../../nextcloud/domain/nextcloud_account.dart';
 import '../application/university_account_controller.dart';
 import '../application/university_service_connector.dart';
+import '../domain/university_identity.dart';
 import 'university_account_setup_sheet.dart';
+import 'university_password_dialog.dart';
 
 /// Settings card for the optional locally retained university identity and its
 /// deliberately separate service connections.
@@ -35,6 +36,31 @@ class _UniversityAccountCardState extends ConsumerState<UniversityAccountCard> {
   /// Services that were linked to the previous account and wait for the
   /// user's explicit `+` after an account change.
   final Set<DirectService> _awaitingConsent = <DirectService>{};
+
+  Future<void> _showPasswordUpdate() async {
+    final result = await showDialog<UniversityPasswordUpdateResult>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const UniversityPasswordDialog(),
+    );
+    if (!mounted || result == null) return;
+    final l10n = context.l10n;
+    setState(() {
+      for (final service in result.updated) {
+        _errors.remove(service);
+      }
+      for (final service in result.failed) {
+        _errors[service] = l10n.universityAccountPasswordServicesFailed(
+          universityServiceLabel(l10n, service),
+        );
+      }
+    });
+    if (result.isComplete) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.universityAccountPasswordSaved)),
+      );
+    }
+  }
 
   Future<void> _showSetup({
     DirectService initialService = DirectService.mail,
@@ -69,10 +95,6 @@ class _UniversityAccountCardState extends ConsumerState<UniversityAccountCard> {
       await _toggleNextcloud(connected: connected);
       return;
     }
-    if (service == DirectService.hsaKi && !connected) {
-      await _connectHsaKi();
-      return;
-    }
     if (!connected && !hasIdentity) {
       await _showSetup(initialService: service);
       return;
@@ -94,37 +116,16 @@ class _UniversityAccountCardState extends ConsumerState<UniversityAccountCard> {
       }
     } catch (error) {
       if (!mounted) return;
+      if (!connected &&
+          error is UniversityAccountFailure &&
+          error.kind == UniversityAccountFailureKind.invalidIdentity) {
+        await _showSetup(initialService: service);
+        return;
+      }
       setState(() {
         _errors[service] = connected
             ? context.l10n.universityAccountDisconnectFailed
             : universityAccountErrorMessage(context.l10n, service, error);
-      });
-    } finally {
-      if (mounted) setState(() => _busy.remove(service));
-    }
-  }
-
-  /// HSA-GPT's `+` on this card always opens its own dedicated consent screen
-  /// first — see `AGENTS.md` §2. The first-run wizard uses the same flow
-  /// (`OnboardingUniversityServicesStep`). Disconnecting needs no special
-  /// case and falls through to the generic path above.
-  Future<void> _connectHsaKi() async {
-    const DirectService service = DirectService.hsaKi;
-    setState(() {
-      _busy.add(service);
-      _errors.remove(service);
-      _awaitingConsent.remove(service);
-    });
-    try {
-      await connectHsaKiWithOnboarding(context, ref);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _errors[service] = universityAccountErrorMessage(
-          context.l10n,
-          service,
-          error,
-        );
       });
     } finally {
       if (mounted) setState(() => _busy.remove(service));
@@ -176,97 +177,88 @@ class _UniversityAccountCardState extends ConsumerState<UniversityAccountCard> {
     final AsyncValue<NextcloudAccount?> nextcloudAccount = ref.watch(
       nextcloudAccountControllerProvider,
     );
-    // While HSA-GPT is switched off, `+` would only mint an unusable token;
-    // an existing connection still shows its row so `−` stays reachable.
-    final bool hsaKiUnavailable = ref.watch(
-      hsaKiTemporarilyUnavailableProvider,
-    );
 
+    // Everything inside the card, the service rows included, starts on the
+    // card's own inset, so its icons and labels form one column.
+    final double inset = context.metrics.cardPadding;
     return Card(
-      margin: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.md,
+      margin: EdgeInsets.symmetric(
+        horizontal: context.metrics.screenPadding,
         vertical: AppSpacing.xs,
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.md,
-                AppSpacing.sm,
-                AppSpacing.md,
-                AppSpacing.xs,
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  const Padding(
-                    padding: EdgeInsets.only(top: AppSpacing.xs),
-                    child: Icon(AppIcons.account_circle_outlined),
-                  ),
-                  const SizedBox(width: AppSpacing.sm),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          l10n.universityAccountTitle,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: AppSpacing.xs),
-                        Text(
-                          hasIdentity
-                              ? l10n.universityAccountStoredFor(
-                                  identity!.identifier!,
-                                )
-                              : l10n.universityAccountNotStored,
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (account.isLoading)
+        child: ListTileTheme.merge(
+          contentPadding: EdgeInsets.symmetric(horizontal: inset),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  inset,
+                  AppSpacing.sm,
+                  inset,
+                  AppSpacing.xs,
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
                     const Padding(
-                      padding: EdgeInsets.all(AppSpacing.sm),
-                      child: SizedBox.square(
-                        dimension: AppSizes.icon,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                      padding: EdgeInsets.only(top: AppSpacing.xs),
+                      child: Icon(AppIcons.account_circle_outlined),
+                    ),
+                    // The gap a ListTile leaves after its leading icon.
+                    const SizedBox(width: AppSpacing.lg),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            l10n.universityAccountTitle,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: AppSpacing.xs),
+                          Text(
+                            hasIdentity
+                                ? l10n.universityAccountStored
+                                : l10n.universityAccountNotStored,
+                          ),
+                        ],
                       ),
                     ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-              child: Text(
-                l10n.universityAccountIntro,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-            if (account.hasError)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppSpacing.md,
-                  AppSpacing.sm,
-                  AppSpacing.md,
-                  0,
+                    if (account.isLoading)
+                      const Padding(
+                        padding: EdgeInsets.all(AppSpacing.sm),
+                        child: SizedBox.square(
+                          dimension: AppSizes.icon,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                  ],
                 ),
-                child: Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    l10n.universityAccountSecureStorageError,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.error,
+              ),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: inset),
+                child: Text(
+                  l10n.universityAccountIntro,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+              if (account.hasError)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(inset, AppSpacing.sm, inset, 0),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      l10n.universityAccountSecureStorageError,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            const SizedBox(height: AppSpacing.sm),
-            for (final DirectService service in DirectService.values)
-              if (service != DirectService.hsaKi ||
-                  !hsaKiUnavailable ||
-                  connected.contains(service))
+              const SizedBox(height: AppSpacing.sm),
+              for (final DirectService service in DirectService.values)
                 _UniversityServiceRow(
                   service: service,
                   connected: connected.contains(service),
@@ -301,28 +293,55 @@ class _UniversityAccountCardState extends ConsumerState<UniversityAccountCard> {
                           hasIdentity: hasIdentity,
                         ),
                 ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton.icon(
-                  onPressed: accountUnavailable ? null : _showSetup,
-                  icon: Icon(
-                    hasIdentity
-                        ? AppIcons.edit_outlined
-                        : AppIcons.add_circle_outline,
-                  ),
-                  label: Text(
-                    hasIdentity
-                        ? l10n.universityAccountUpdate
-                        : l10n.universityAccountAdd,
+              Padding(
+                // A text button pads its icon by `sm`; this puts the icon on the
+                // same line as the service icons above.
+                padding: EdgeInsets.symmetric(
+                  horizontal: inset - AppSpacing.sm,
+                ),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed:
+                        _busy.isEmpty &&
+                            !accountUnavailable &&
+                            connected.any(
+                              (service) => service.usesUniversityIdentity,
+                            )
+                        ? _showPasswordUpdate
+                        : null,
+                    icon: const Icon(AppIcons.password_outlined),
+                    label: Text(l10n.universityAccountChangePassword),
                   ),
                 ),
               ),
-            ),
-            const Divider(),
-            const SignOutEverywhereTile(),
-          ],
+              Padding(
+                // A text button pads its icon by `sm`; this puts the icon on the
+                // same line as the service icons above.
+                padding: EdgeInsets.symmetric(
+                  horizontal: inset - AppSpacing.sm,
+                ),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed: accountUnavailable ? null : _showSetup,
+                    icon: Icon(
+                      hasIdentity
+                          ? AppIcons.edit_outlined
+                          : AppIcons.add_circle_outline,
+                    ),
+                    label: Text(
+                      hasIdentity
+                          ? l10n.universityAccountUpdate
+                          : l10n.universityAccountAdd,
+                    ),
+                  ),
+                ),
+              ),
+              const Divider(),
+              const SignOutEverywhereTile(),
+            ],
+          ),
         ),
       ),
     );
@@ -358,7 +377,6 @@ class _UniversityServiceRow extends StatelessWidget {
       DirectService.moodle => AppIcons.school_outlined,
       DirectService.grades => AppIcons.grade_outlined,
       DirectService.nextcloud => AppIcons.cloud_outlined,
-      DirectService.hsaKi => AppIcons.message_2,
     };
     final String actionLabel = connected
         ? l10n.universityAccountDisconnectService(label)

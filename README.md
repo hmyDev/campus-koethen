@@ -3,7 +3,7 @@
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
 Monorepo für die **Campus Köthen** App — News, Kalender, Mensapläne, Kontakte sowie direkt
-angebundene persönliche Dienste (Studenten-E-Mail, Notenspiegel, Moodle, Nextcloud) für den Campus Köthen.
+angebundene persönliche Dienste (Studenten-E-Mail, Notenspiegel, Moodle, Nextcloud, Community-Gruppen über Nextcloud Talk) für den Campus Köthen.
 
 ---
 
@@ -27,28 +27,29 @@ Dieses Projekt verwendet **keine** Logos, Wappen, Markenassets oder Designsystem
 
 ## Umfang des MVP
 
-| Enthalten                                                                                                                                                                      | Nicht enthalten                                            |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
-| News als endloser Inline-Feed, Kanäle frei wählbar                                                                                                                             | Nutzerkonten für die App selbst                            |
-| Quellenübergreifender Kalender (Tag/Woche/Liste)                                                                                                                               | Push-Nachrichten von einem Server                          |
-| Gruppenstundenplan (WebUntis, serverseitig schaltbar)                                                                                                                          | Persönlicher WebUntis-Login                                |
-| Öffentliche Google-Kalender (öffentlicher ICS-Feed)                                                                                                                            | Nicht freigegebene reale Gebäudepläne                      |
-| Mensapläne und lokaler NFC-Guthabencheck (Android/iOS)                                                                                                                         | Analytics, Tracking, Crash-Reporting                       |
-| Kontakte und Kontaktbereiche                                                                                                                                                   | Redis, SMTP                                                |
-| Studenten-E-Mail (IMAP/SMTP und optional lesender Exchange-Kalender, direkt vom Gerät)                                                                                         | Automatisches Deployment                                   |
-| Notenspiegel HISinOne, zusätzlich nur lesend: Bescheinigungen, Personen-/Kontaktdaten, Studiengangsübersicht (direkt vom Gerät); HIS-QIS ist in der App vorübergehend gesperrt | Globale Volltextsuche                                      |
-| Moodle: Kurse, Materialien, Aufgaben, Ankündigungen                                                                                                                            | Schreibzugriffe auf Moodle                                 |
-| Nextcloud-Dateiexplorer: Browser-Login, Ordner, Download, Upload, Löschen und nur lesbare öffentliche Freigabelinks                                                            | Umbenennen, Verschieben oder Hintergrund-Sync in Nextcloud |
-| Optionaler zentraler Hochschulzugang, nur lokal                                                                                                                                | Gemeinsame SSO-Sitzung oder App-Konto                      |
-| Lokale Aufgabenliste (rein auf dem Gerät)                                                                                                                                      | Serverseitige Synchronisierung der Aufgaben                |
-| Anträge & Feedback (direkt an das Gremiensystem)                                                                                                                               | Serverseitige Ablage von Anträgen                          |
-| Lageplan: Demo- und schematische Pläne, Raumsuche                                                                                                                              | Indoor-Navigation, Wegberechnung, Live-Position            |
-| Räume mit Kontaktbezug und Deep-Link in den Plan                                                                                                                               | Raumbelegung und Buchung                                   |
-| Lokale Einstellungen (Sprache, Theme, Abos)                                                                                                                                    | Mehrere Mail- oder Moodle-Konten                           |
-| Lokale Erinnerungen, rein auf dem Gerät geplant                                                                                                                                |                                                            |
-| Offline-/Cache-Verhalten                                                                                                                                                       |                                                            |
-| About, vollständiges Impressum und Datenschutz                                                                                                                                 |                                                            |
-| Deutsch und Englisch                                                                                                                                                           |                                                            |
+| Enthalten                                                                                                                                        | Nicht enthalten                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| News als endloser Inline-Feed, Kanäle frei wählbar                                                                                               | Nutzerkonten für die App selbst                            |
+| Quellenübergreifender Kalender (Tag/Woche/Liste)                                                                                                 | Push-Nachrichten von einem Server                          |
+| Gruppenstundenplan (WebUntis, serverseitig schaltbar)                                                                                            | Persönlicher WebUntis-Login                                |
+| Öffentliche Google-Kalender (öffentlicher ICS-Feed)                                                                                              | Nicht freigegebene reale Gebäudepläne                      |
+| Mensapläne und lokaler NFC-Guthabencheck (Android/iOS)                                                                                           | Analytics, Tracking, Crash-Reporting                       |
+| Kontakte und Kontaktbereiche                                                                                                                     | Redis, SMTP                                                |
+| Studenten-E-Mail (IMAP/SMTP und optional lesender Exchange-Kalender, direkt vom Gerät)                                                           | Automatisches Deployment                                   |
+| Notenspiegel HISinOne und HIS-QIS, zusätzlich auf HISinOne: Bescheinigungen, Personen-/Kontaktdaten und Studiengangsübersicht (direkt vom Gerät) | Globale Volltextsuche                                      |
+| Moodle: Kurse, Materialien, Aufgaben, Ankündigungen                                                                                              | Schreibzugriffe auf Moodle                                 |
+| Nextcloud-Dateiexplorer: Browser-Login, Ordner, Download, Upload, Löschen und nur lesbare öffentliche Freigabelinks                              | Umbenennen, Verschieben oder Hintergrund-Sync in Nextcloud |
+| Community-Gruppen über Nextcloud Talk: Verzeichnis, Beitritt, Chat, eigene Gruppen, Abschnitte als Talk-Schlagworte, optionale lokale Hinweise   | Anrufe/Video in der App, Push über APNs/FCM                |
+| Optionaler zentraler Hochschulzugang, nur lokal                                                                                                  | Gemeinsame SSO-Sitzung oder App-Konto                      |
+| Lokale Aufgabenliste (rein auf dem Gerät)                                                                                                        | Serverseitige Synchronisierung der Aufgaben                |
+| Anträge & Feedback (direkt an das Gremiensystem)                                                                                                 | Serverseitige Ablage von Anträgen                          |
+| Lageplan: Demo- und schematische Pläne, Raumsuche                                                                                                | Indoor-Navigation, Wegberechnung, Live-Position            |
+| Räume mit Kontaktbezug und Deep-Link in den Plan                                                                                                 | Raumbelegung und Buchung                                   |
+| Lokale Einstellungen (Sprache, Theme, Abos)                                                                                                      | Mehrere Mail- oder Moodle-Konten                           |
+| Lokale Erinnerungen, rein auf dem Gerät geplant                                                                                                  |                                                            |
+| Offline-/Cache-Verhalten                                                                                                                         |                                                            |
+| About, vollständiges Impressum und Datenschutz                                                                                                   |                                                            |
+| Deutsch und Englisch                                                                                                                             |                                                            |
 
 Details: [docs/product/mvp.md](docs/product/mvp.md)
 
@@ -79,22 +80,20 @@ Flutter ──/v1──► Campus API (NestJS) ──► campus_app_* (PostgreSQ
 ```text
                  ┌──► mail.hs-anhalt.de           IMAPS 993 / SMTP 587 + STARTTLS / EWS (lesend)
 Flutter ─────────┼──► sscportal.ssc.hs-anhalt.de  HISinOne-Notenspiegel (neueres Portal);
-                 │       Bescheinigungs-Druck-Buttons (Notenübersicht + Studienservice) per
+                 │       Bescheinigungs-Druck-Buttons der Notenübersicht per
                  │       Formular-POST, Abruf eng begrenzt auf
                  │       `/qisserver/rds?state=docdownload`, das per Redirect
                  │       weiter zu untrust-sscportal.ssc.hs-anhalt.de führt
                  ├──► moodle.hs-anhalt.de         Moodle-Webservice (Lesen und bewusste Forenantworten)
-                 ├──► cloud.hs-anhalt.de          Nextcloud Login Flow / OCS / WebDAV
+                 ├──► cloud.hs-anhalt.de          Nextcloud Login Flow / OCS / WebDAV · Talk
                  └──► REQUESTS_BASE_URL           Feedback und bestehende Vorgänge (HTTPS)
 ```
 
-Die App richtet neue Notenverbindungen ausschließlich über HISinOne ein. Bereits gespeicherte
-HIS-QIS-Verbindungen bleiben in der App gesperrt und können dort nur gelöscht werden; der
-Zugriff auf das Bestandsportal erfolgt bei Bedarf im Browser (`docs/grades.md`).
+Vorhandene HIS-QIS-Verbindungen bleiben nutzbar. Neue Verbindungen ermitteln das passende Portal bei der Einrichtung.
 
 Damit erhalten weder Campus API, Strapi noch Worker jemals Zugangsdaten oder persönliche Inhalte.
 Zugangsdaten liegen ausschließlich im Keychain/Keystore, zwischengespeicherte Inhalte nur
-verschlüsselt auf dem Gerät. Dies sind **genau fünf** ausdrücklich beschlossene Ausnahmen — keine
+verschlüsselt auf dem Gerät. Dies sind **genau sechs** ausdrücklich beschlossene Ausnahmen — keine
 allgemeine Erlaubnis für beliebige Direktzugriffe (siehe [AGENTS.md](AGENTS.md) §2).
 
 Der optionale zentrale Hochschulzugang speichert genau eine Kennung (Benutzername oder vollständige
@@ -123,15 +122,13 @@ Harte Systemgrenzen:
 
 - Flutter spricht für alle öffentlichen und redaktionellen Daten **ausschließlich** mit der versionierten Campus API unter `/v1` — niemals direkt mit Strapi, meine-mensa.de, WebUntis oder dem Google-ICS-Feed.
 - Das Backend liest Strapi **ausschließlich** über dessen REST-API mit einem serverseitigen Read-only-Token — niemals direkt aus Strapi-Tabellen.
-- Für Mail, Noten, Moodle, Nextcloud sowie Anträge und Feedback gibt es **keinen** Backend-Proxy, **keine** serverseitige Speicherung und **keinen** Analytics-/Logging-Umweg. Das gilt auch für den optionalen zentralen Hochschulzugang.
+- Für Mail, Noten, Moodle, Nextcloud, Talk sowie Anträge und Feedback gibt es **keinen** Backend-Proxy, **keine** serverseitige Speicherung und **keinen** Analytics-/Logging-Umweg. Das gilt auch für den optionalen zentralen Hochschulzugang.
 - Der Kalender führt Stundenplan, Events (Event-Beiträge und öffentliche Kalender der ausgewählten
   Channels), Moodle-Deadlines und nach ausdrücklichem
   Opt-in persönliche Exchange-Termine **ausschließlich lokal auf dem Gerät** zusammen.
 - Akademische Hinweise bleiben ebenfalls lokal: Moodle-Fristen können mit wählbarem Vorlauf
   vorausgeplant werden, neue Noten werden erst nach einem erfolgreichen Abruf neutral gemeldet und
   Stundenplanänderungen nach dem nächsten erfolgreichen Laden im Stundenplan angezeigt.
-- Immatrikulationsbescheinigung und Leistungsübersicht können ausdrücklich in einer
-  verschlüsselten, kontogebundenen Offline-Dokumenten-Wallet gespeichert werden.
 - CMS und operative Daten nutzen **getrennte Datenbanken und Rollen**.
 - Umgebungsunterschiede entstehen ausschließlich durch Environment/Secrets, nicht durch Quellcode.
 
@@ -170,6 +167,7 @@ docs/                          Produkt-, Architektur- und Betriebsdokumentation
 | [grades.md](docs/grades.md)                                       | Notenspiegel HIS-QIS **und** HISinOne (direkt vom Gerät)        |
 | [moodle.md](docs/moodle.md)                                       | Moodle-Integration und quellenübergreifender Kalender           |
 | [nextcloud.md](docs/nextcloud.md)                                 | Nextcloud Login Flow v2 und lesender WebDAV-Dateiexplorer       |
+| [community-groups.md](docs/community-groups.md)                   | Community-Gruppen über Nextcloud Talk (direkt vom Gerät)        |
 | [requests.md](docs/requests.md)                                   | Feedback direkt und Link zum Finanzantragsportal                |
 | [local-development.md](docs/local-development.md)                 | Lokaler Stack, Schritt für Schritt                              |
 | [content-editor-guide.md](docs/content-editor-guide.md)           | Handbuch für die Redaktion in Strapi                            |
@@ -178,18 +176,18 @@ docs/                          Produkt-, Architektur- und Betriebsdokumentation
 
 ## Voraussetzungen
 
-| Werkzeug         | Version                                             |
-| ---------------- | --------------------------------------------------- |
-| Node.js          | 24.21.0 LTS (Strapi 5.56.0 unterstützt `>=20 <=26`) |
-| pnpm             | >= 10 (hier: 11.15.1, via Corepack)                 |
-| Docker + Compose | Docker 29.x, Compose v5                             |
-| Flutter          | stable channel                                      |
-| PostgreSQL       | 16 (über Compose)                                   |
+| Werkzeug         | Version                                        |
+| ---------------- | ---------------------------------------------- |
+| Node.js          | 26.14.0 (Strapi 5.65.0 unterstützt Node.js 26) |
+| pnpm             | 11.29.0                                        |
+| Docker + Compose | Docker 29.x, Compose v5                        |
+| Flutter          | stable channel                                 |
+| PostgreSQL       | 16 (über Compose)                              |
 
 ## Schnellstart (lokal)
 
 ```bash
-corepack enable
+npm install --global pnpm@11.29.0
 pnpm install --frozen-lockfile
 
 # Lokale Datenbanken starten (CMS-DB + App-DB, getrennte Rollen)

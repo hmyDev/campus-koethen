@@ -5,11 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/documents/app_document.dart';
 import '../data/nextcloud_dav_gateway.dart';
-import '../data/nextcloud_public_link_sharer.dart';
 import '../data/nextcloud_upload_picker.dart';
 import '../data/secure_nextcloud_credential_store.dart';
 import '../data/secure_nextcloud_favourite_store.dart';
 import '../domain/nextcloud_account.dart';
+import '../domain/nextcloud_contact_image.dart';
 import '../domain/nextcloud_entry.dart';
 import '../domain/nextcloud_failure.dart';
 import '../domain/nextcloud_favourite_store.dart';
@@ -29,20 +29,21 @@ final Provider<NextcloudFavouriteStore> nextcloudFavouriteStoreProvider =
       (Ref ref) => SecureNextcloudFavouriteStore(),
     );
 
-final Provider<NextcloudGateway> nextcloudGatewayProvider =
-    Provider<NextcloudGateway>(
-      (Ref ref) =>
-          NextcloudDavGateway(profile: ref.watch(nextcloudProfileProvider)),
-    );
+final _nextcloudDavGatewayProvider = Provider<NextcloudDavGateway>(
+  (ref) => NextcloudDavGateway(profile: ref.watch(nextcloudProfileProvider)),
+);
+
+final nextcloudGatewayProvider = Provider<NextcloudGateway>(
+  (ref) => ref.watch(_nextcloudDavGatewayProvider),
+);
+
+final nextcloudContactImagesProvider = Provider<NextcloudContactImages>(
+  (ref) => ref.watch(_nextcloudDavGatewayProvider),
+);
 
 final Provider<NextcloudUploadPicker> nextcloudUploadPickerProvider =
     Provider<NextcloudUploadPicker>(
       (Ref ref) => const SystemNextcloudUploadPicker(),
-    );
-
-final Provider<NextcloudPublicLinkSharer> nextcloudPublicLinkSharerProvider =
-    Provider<NextcloudPublicLinkSharer>(
-      (Ref ref) => const SystemNextcloudPublicLinkSharer(),
     );
 
 class NextcloudSessionGeneration extends Notifier<int> {
@@ -124,15 +125,6 @@ class NextcloudFileService {
     final (int generation, NextcloudCredential credential) = await _session();
     await _ref.read(nextcloudGatewayProvider).deleteEntry(credential, entry);
     _ensureCurrent(generation);
-  }
-
-  Future<Uri> createPublicShare(NextcloudEntry entry) async {
-    final (int generation, NextcloudCredential credential) = await _session();
-    final Uri result = await _ref
-        .read(nextcloudGatewayProvider)
-        .createPublicShare(credential, entry);
-    _ensureCurrent(generation);
-    return result;
   }
 
   Future<(int, NextcloudCredential)> _session() async {

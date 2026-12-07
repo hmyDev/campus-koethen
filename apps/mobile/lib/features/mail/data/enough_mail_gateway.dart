@@ -15,7 +15,9 @@ import '../domain/mail_failure.dart';
 import '../domain/mail_folder.dart';
 import '../domain/mail_gateway.dart';
 import '../domain/mail_message.dart' as model;
+import '../domain/mail_notification_check.dart';
 import 'html_to_text.dart';
+import 'mime_content_id.dart';
 import 'package:html/parser.dart' as html_parser;
 import '../domain/mail_image_source.dart';
 import 'mail_mime_builder.dart';
@@ -278,6 +280,60 @@ class EnoughMailGateway implements MailGateway {
     if (remaining <= Duration.zero) throw TimeoutException('mail verification');
     return remaining;
   }
+
+  /// Checks a bounded UID range in the read-only inbox. No message content or
+  /// flags are fetched, and a new arrival during the search belongs to the
+  /// next snapshot.
+  Future<MailNotificationChanges> fetchInboxChanges(
+    domain.MailCredentials credentials,
+    MailNotificationCursor? previous,
+  ) => _guard(
+    () => _withImap(credentials, (ImapClient client) async {
+      final Mailbox inbox = await client.examineMailbox(
+        Mailbox(
+          encodedName: kInboxPath,
+          encodedPath: kInboxPath,
+          flags: <MailboxFlag>[MailboxFlag.inbox],
+          pathSeparator: '/',
+        ),
+      );
+      final int? validity = inbox.uidValidity;
+      final int? next = inbox.uidNext;
+      const int maxUid = 0xffffffff;
+      if (validity == null ||
+          validity < 1 ||
+          validity > maxUid ||
+          next == null ||
+          next < 1 ||
+          next > maxUid) {
+        throw const MailFailure(MailFailureKind.protocol);
+      }
+      final MailNotificationCursor cursor = (
+        uidValidity: validity,
+        lastUid: next - 1,
+      );
+      List<int> newUids = const <int>[];
+      if (previous != null &&
+          previous.uidValidity == validity &&
+          previous.lastUid < cursor.lastUid &&
+          inbox.messagesExists > 0) {
+        final int firstUid = previous.lastUid + 1;
+        final SearchImapResult search = await client.uidSearchMessages(
+          searchCriteria: 'UID $firstUid:${cursor.lastUid}',
+          responseTimeout: _commandTimeout,
+        );
+        final MessageSequence? matches = search.matchingSequence;
+        if (matches == null || search.isPartial) {
+          throw const MailFailure(MailFailureKind.protocol);
+        }
+        newUids = matches.toList();
+        if (newUids.any((int uid) => uid < firstUid || uid > cursor.lastUid)) {
+          throw const MailFailure(MailFailureKind.protocol);
+        }
+      }
+      return MailNotificationChanges(cursor: cursor, newUids: newUids);
+    }, operationTimeout: const Duration(seconds: 18)),
+  );
 
   @override
   Future<MailHeaderPage> fetchHeaders(
@@ -1102,7 +1158,11 @@ class EnoughMailGateway implements MailGateway {
       to: _addresses([...?m.to, ...?m.cc, ...?m.bcc]),
       date: m.decodeDate(),
       isSeen: m.isSeen,
-      hasAttachments: _attachmentParts(m).isNotEmpty,
+      // A picture the HTML embeds (a signature logo, a banner) is part of the
+      // text, not a file: alone it does not earn the paperclip.
+      hasAttachments: _attachmentParts(
+        m,
+      ).any((_MimeLeaf leaf) => !leaf.isEmbeddedResource),
     );
   }
 
@@ -1127,6 +1187,7 @@ class EnoughMailGateway implements MailGateway {
     final String body = (plain != null && plain.trim().isNotEmpty)
         ? normalizeMailBody(plain)
         : htmlToPlainText(html);
+    final Map<String, Uint8List> inlineImages = _inlineImages(m, html);
     return model.MailMessageDetail(
       id: (m.uid ?? m.sequenceId ?? 0).toString(),
       subject: m.decodeSubject() ?? '',
@@ -1140,8 +1201,12 @@ class EnoughMailGateway implements MailGateway {
       date: m.decodeDate(),
       body: body,
       html: html,
-      inlineImages: _inlineImages(m, html),
-      attachments: _attachmentsOf(m, includeAttachmentBytes),
+      inlineImages: inlineImages,
+      attachments: _attachmentsOf(
+        m,
+        includeAttachmentBytes,
+        shownInline: inlineImages.keys.toSet(),
+      ),
     );
   }
 
@@ -1152,7 +1217,7 @@ class EnoughMailGateway implements MailGateway {
     for (final image in html_parser.parse(html).querySelectorAll('img')) {
       final String? id = mailImageContentId(image.attributes['src']);
       if (id == null || images.containsKey(id)) continue;
-      final MimePart? part = message.getPartWithContentId(id);
+      final MimePart? part = findMimePartByContentId(message, id);
       if (!isSupportedMailImage(part?.mediaType.text)) continue;
       final Uint8List? bytes = part?.decodeContentBinary();
       if (bytes == null || bytes.isEmpty || bytes.length > remainingBytes) {
@@ -1168,20 +1233,35 @@ class EnoughMailGateway implements MailGateway {
   /// message (no extra fetch, no network, no file written): images always (for
   /// the inline preview) and — when [includeFiles] — other types too, so a
   /// downloaded attachment is available offline.
-  List<model.MailAttachment> _attachmentsOf(MimeMessage m, bool includeFiles) {
-    return _attachmentParts(m).map((_MimeLeaf leaf) {
-      final ContentInfo info = leaf.info;
-      final String type = info.mediaType?.text ?? 'application/octet-stream';
-      final Uint8List? bytes = (info.isImage || includeFiles)
-          ? (leaf.isRoot ? m : m.getPart(info.fetchId))?.decodeContentBinary()
-          : null;
-      return model.MailAttachment(
-        filename: info.fileName ?? info.fetchId,
-        mediaType: type,
-        sizeBytes: info.size ?? bytes?.length,
-        bytes: bytes,
-      );
-    }).toList();
+  ///
+  /// Parts whose `Content-ID` is in [shownInline] are already drawn inside the
+  /// HTML text and are therefore not listed a second time as a file.
+  List<model.MailAttachment> _attachmentsOf(
+    MimeMessage m,
+    bool includeFiles, {
+    Set<String> shownInline = const <String>{},
+  }) {
+    return _attachmentParts(m)
+        .where(
+          (_MimeLeaf leaf) =>
+              !shownInline.contains(normalizeContentId(leaf.info.cid)),
+        )
+        .map((_MimeLeaf leaf) {
+          final ContentInfo info = leaf.info;
+          final String type =
+              info.mediaType?.text ?? 'application/octet-stream';
+          final Uint8List? bytes = (info.isImage || includeFiles)
+              ? (leaf.isRoot ? m : m.getPart(info.fetchId))
+                    ?.decodeContentBinary()
+              : null;
+          return model.MailAttachment(
+            filename: info.fileName ?? info.fetchId,
+            mediaType: type,
+            sizeBytes: info.size ?? bytes?.length,
+            bytes: bytes,
+          );
+        })
+        .toList();
   }
 
   /// Every part of [m] the app offers as an attachment, in message order.
@@ -1240,6 +1320,7 @@ class EnoughMailGateway implements MailGateway {
     BodyPart part,
     List<_MimeLeaf> leaves, {
     required bool isRoot,
+    bool inRelated = false,
   }) {
     final MediaType? media = part.contentType?.mediaType;
     final List<BodyPart>? children = part.parts;
@@ -1248,7 +1329,12 @@ class EnoughMailGateway implements MailGateway {
             children.isNotEmpty &&
             !(media?.isMessage ?? false))) {
       for (final BodyPart child in children ?? const <BodyPart>[]) {
-        _collectStructureLeaves(child, leaves, isRoot: false);
+        _collectStructureLeaves(
+          child,
+          leaves,
+          isRoot: false,
+          inRelated: media?.sub == MediaSubtype.multipartRelated,
+        );
       }
       return;
     }
@@ -1259,6 +1345,7 @@ class EnoughMailGateway implements MailGateway {
           ..contentDisposition = part.contentDisposition
           ..cid = part.cid,
         isRoot: isRoot,
+        inRelated: inRelated,
       ),
     );
   }
@@ -1266,8 +1353,9 @@ class EnoughMailGateway implements MailGateway {
   static void _collectMimeLeaves(
     MimePart part,
     String? fetchId,
-    List<_MimeLeaf> leaves,
-  ) {
+    List<_MimeLeaf> leaves, {
+    bool inRelated = false,
+  }) {
     final MediaType media = part.mediaType;
     final List<MimePart>? children = part.parts;
     if (media.isMultipart ||
@@ -1278,6 +1366,7 @@ class EnoughMailGateway implements MailGateway {
           parts[i],
           fetchId == null ? '${i + 1}' : '$fetchId.${i + 1}',
           leaves,
+          inRelated: media.sub == MediaSubtype.multipartRelated,
         );
       }
       return;
@@ -1286,8 +1375,10 @@ class EnoughMailGateway implements MailGateway {
       _MimeLeaf(
         ContentInfo(fetchId ?? '1')
           ..contentType = part.getHeaderContentType()
-          ..contentDisposition = part.getHeaderContentDisposition(),
+          ..contentDisposition = part.getHeaderContentDisposition()
+          ..cid = part.getHeaderValue('content-id'),
         isRoot: fetchId == null,
+        inRelated: inRelated,
       ),
     );
   }
@@ -1383,9 +1474,22 @@ class EnoughMailGateway implements MailGateway {
 
 /// One leaf of a message's MIME tree, described by its [ContentInfo].
 class _MimeLeaf {
-  _MimeLeaf(this.info, {required this.isRoot});
+  _MimeLeaf(this.info, {required this.isRoot, this.inRelated = false});
 
   final ContentInfo info;
+
+  /// The part sits directly in a `multipart/related` container: a resource
+  /// of the HTML next to it rather than a file of its own.
+  final bool inRelated;
+
+  /// A picture the HTML body embeds by `cid:` — Outlook's signature logos
+  /// are the everyday case. Only these leave the attachment marker alone; an
+  /// image without a Content-ID, or one sent as `attachment`, stays a file.
+  bool get isEmbeddedResource =>
+      inRelated &&
+      !isExplicitAttachment &&
+      (info.mediaType?.isImage ?? false) &&
+      normalizeContentId(info.cid) != null;
 
   /// The whole message is this single part (no multipart container), so its
   /// content is the message's own body rather than a numbered sub-part.

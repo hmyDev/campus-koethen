@@ -1,0 +1,186 @@
+// Campus Köthen App · AGPL-3.0-only
+// Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+
+import 'package:campus_koethen/features/community/application/community_providers.dart';
+import 'package:campus_koethen/features/community/application/talk_account_controller.dart';
+import 'package:campus_koethen/features/community/domain/talk_failure.dart';
+import 'package:campus_koethen/features/nextcloud/application/nextcloud_account_controller.dart';
+import 'package:campus_koethen/features/nextcloud/application/nextcloud_providers.dart';
+import 'package:campus_koethen/features/nextcloud/domain/nextcloud_account.dart';
+import 'package:campus_koethen/features/nextcloud/domain/nextcloud_failure.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../support/fake_nextcloud.dart';
+import '../../support/fake_talk.dart';
+
+class _Launcher implements NextcloudLoginLauncher {
+  _Launcher(this.result);
+  final bool result;
+  final List<Uri> opened = <Uri>[];
+  @override
+  Future<bool> open(Uri uri) async {
+    opened.add(uri);
+    return result;
+  }
+}
+
+void main() {
+  late InMemoryNextcloudCredentialStore talkStore;
+  late InMemoryNextcloudCredentialStore filesStore;
+  late FakeNextcloudGateway gateway;
+  late InMemoryTalkLocalStore local;
+  late InMemoryTalkPhotoStore photos;
+  late _Launcher launcher;
+
+  setUp(() {
+    talkStore = InMemoryNextcloudCredentialStore();
+    filesStore = InMemoryNextcloudCredentialStore();
+    gateway = FakeNextcloudGateway()..loginCredential = demoTalkCredential;
+    local = InMemoryTalkLocalStore();
+    photos = InMemoryTalkPhotoStore();
+    launcher = _Launcher(true);
+  });
+
+  ProviderContainer container() {
+    final ProviderContainer c = ProviderContainer(
+      overrides: [
+        talkCredentialStoreProvider.overrideWithValue(talkStore),
+        talkLoginGatewayProvider.overrideWithValue(gateway),
+        talkLocalStoreProvider.overrideWithValue(local),
+        talkPhotoStoreProvider.overrideWithValue(photos),
+        nextcloudCredentialStoreProvider.overrideWithValue(filesStore),
+        nextcloudLoginLauncherProvider.overrideWithValue(launcher),
+      ],
+    );
+    addTearDown(c.dispose);
+    return c;
+  }
+
+  test('login opens the browser and stores only in the Talk store', () async {
+    final ProviderContainer c = container();
+    expect(await c.read(talkAccountControllerProvider.future), isNull);
+    await c.read(talkAccountControllerProvider.notifier).connect();
+    expect(launcher.opened.single.host, 'cloud.hs-anhalt.de');
+    expect(talkStore.value, demoTalkCredential);
+    expect(filesStore.value, isNull);
+    final NextcloudAccount? account = c
+        .read(talkAccountControllerProvider)
+        .value;
+    expect(account?.userId, 'demo-user');
+    expect(c.read(talkSessionGenerationProvider), 1);
+  });
+
+  test(
+    'after a storage read failure, retry reads again without login',
+    () async {
+      talkStore.failingReads = 1;
+      final ProviderContainer c = container();
+      await expectLater(
+        c.read(talkAccountControllerProvider.future),
+        throwsA(const TalkFailure(TalkFailureKind.secureStorageUnavailable)),
+      );
+      final TalkAccountController controller = c.read(
+        talkAccountControllerProvider.notifier,
+      );
+      expect(controller.retryReadsStorage, isTrue);
+
+      await controller.retry();
+
+      expect(c.read(talkAccountControllerProvider).hasError, isFalse);
+      expect(c.read(talkAccountControllerProvider).value, isNull);
+      expect(launcher.opened, isEmpty);
+    },
+  );
+
+  test('after a failed login, retry signs in again', () async {
+    launcher = _Launcher(false);
+    final ProviderContainer c = container();
+    await c.read(talkAccountControllerProvider.future);
+    final TalkAccountController controller = c.read(
+      talkAccountControllerProvider.notifier,
+    );
+    await controller.connect();
+    expect(controller.retryReadsStorage, isFalse);
+
+    await controller.retry();
+
+    expect(launcher.opened, hasLength(2));
+  });
+
+  test('a browser that does not open is a classified failure', () async {
+    launcher = _Launcher(false);
+    final ProviderContainer c = container();
+    await c.read(talkAccountControllerProvider.future);
+    await c.read(talkAccountControllerProvider.notifier).connect();
+    final Object? error = c.read(talkAccountControllerProvider).error;
+    expect(error, const TalkFailure(TalkFailureKind.browserLaunchFailed));
+    expect(talkStore.value, isNull);
+  });
+
+  test('canceling keeps the previous state', () async {
+    gateway.loginCredential = null;
+    final ProviderContainer c = container();
+    await c.read(talkAccountControllerProvider.future);
+    final TalkAccountController controller = c.read(
+      talkAccountControllerProvider.notifier,
+    );
+    final Future<void> pending = controller.connect();
+    controller.cancelPendingLogin();
+    await pending;
+    expect(c.read(talkAccountControllerProvider).value, isNull);
+    expect(talkStore.value, isNull);
+  });
+
+  test('logout revokes, wipes the local data and the credential', () async {
+    talkStore.value = demoTalkCredential;
+    local.rooms = <Never>[];
+    final ProviderContainer c = container();
+    await c.read(talkAccountControllerProvider.future);
+    await c.read(talkAccountControllerProvider.notifier).disconnect();
+    expect(gateway.revokeCalls, 1);
+    expect(local.wipes, 1);
+    expect(photos.wipes, 1);
+    expect(talkStore.value, isNull);
+    expect(c.read(talkAccountControllerProvider).value, isNull);
+  });
+
+  test('a photo wipe that cannot confirm is reported', () async {
+    talkStore.value = demoTalkCredential;
+    photos.failWipe = true;
+    final ProviderContainer c = container();
+    await c.read(talkAccountControllerProvider.future);
+    await expectLater(
+      c.read(talkAccountControllerProvider.notifier).disconnect(),
+      throwsA(
+        isA<TalkFailure>().having(
+          (TalkFailure f) => f.kind,
+          'kind',
+          TalkFailureKind.cacheUnavailable,
+        ),
+      ),
+    );
+    expect(talkStore.value, isNull);
+  });
+
+  test('logout wipes locally even when the server is unreachable', () async {
+    talkStore.value = demoTalkCredential;
+    gateway.revokeError = const NextcloudFailure(
+      NextcloudFailureKind.networkUnavailable,
+    );
+    final ProviderContainer c = container();
+    await c.read(talkAccountControllerProvider.future);
+    await c.read(talkAccountControllerProvider.notifier).disconnect();
+    expect(local.wipes, 1);
+    expect(talkStore.clears, 1);
+  });
+
+  test('logout of Talk leaves the file explorer login alone', () async {
+    talkStore.value = demoTalkCredential;
+    filesStore.value = demoTalkCredential;
+    final ProviderContainer c = container();
+    await c.read(talkAccountControllerProvider.future);
+    await c.read(talkAccountControllerProvider.notifier).disconnect();
+    expect(filesStore.value, isNotNull);
+  });
+}

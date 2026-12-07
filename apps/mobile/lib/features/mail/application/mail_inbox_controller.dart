@@ -15,6 +15,7 @@ import '../domain/mail_message.dart';
 import 'mail_account_controller.dart';
 import 'mail_folders.dart';
 import 'mail_providers.dart';
+import 'mail_search_controller.dart';
 import 'mail_sync_controller.dart';
 
 const int kInboxLimit = MailCachePolicy.defaultWindowHeaders;
@@ -384,6 +385,9 @@ class MailInboxController extends AsyncNotifier<List<MailMessageHeader>> {
     }
 
     if (message.mailboxPath == kInboxPath) {
+      // Before the cache write: a sync already under way must not merge the
+      // message back from its answer.
+      ref.read(mailRemovedInboxMessagesProvider.notifier).add(message.id);
       await ref.read(mailCacheStoreProvider).removeMessage(message.id);
       if (!accountController.isSessionCurrent(generation)) {
         throw const MailFailure(MailFailureKind.sessionClosed);
@@ -397,6 +401,9 @@ class MailInboxController extends AsyncNotifier<List<MailMessageHeader>> {
             .toList(growable: false),
       );
     }
+    ref
+        .read(mailSearchControllerProvider.notifier)
+        .forget(message.mailboxPath, message.id);
     ref.invalidate(mailMessageProvider(message));
   }
 }
@@ -409,6 +416,16 @@ mailInboxControllerProvider =
       // to the user as an error they can retry, not spin in exponential backoff.
       retry: (_, _) => null,
     );
+
+/// Preview lines of the cached INBOX messages by id, re-read whenever the
+/// cache changes. Only the INBOX is cached, and ids are per-mailbox UIDs, so
+/// other folders must not use these.
+final FutureProvider<Map<String, String>> mailPreviewsProvider =
+    FutureProvider<Map<String, String>>((Ref ref) async {
+      ref.watch(mailSessionGenerationProvider);
+      ref.watch(mailCacheRevisionProvider);
+      return ref.read(mailCacheStoreProvider).readPreviews();
+    });
 
 /// Identifies one message: its mailbox path and its per-mailbox id (UID).
 typedef MailMessageRef = ({String mailboxPath, String id});

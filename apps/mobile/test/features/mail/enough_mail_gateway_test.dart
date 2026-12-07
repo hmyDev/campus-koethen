@@ -8,6 +8,7 @@ import 'package:campus_koethen/features/mail/domain/mail_failure.dart';
 import 'package:campus_koethen/features/mail/domain/mail_folder.dart';
 import 'package:campus_koethen/features/mail/domain/mail_message.dart';
 import 'package:campus_koethen/features/mail/domain/mail_gateway.dart';
+import 'package:campus_koethen/features/mail/domain/mail_notification_check.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/fake_imap_server.dart';
@@ -51,6 +52,47 @@ void main() {
 
   tearDown(() async {
     await server.close();
+  });
+
+  test('checks only new UIDs in a read-only inbox snapshot', () async {
+    server = await FakeImapServer.start((String tag, String command) {
+      if (command.startsWith('EXAMINE ')) {
+        return <String>[
+          '* 5 EXISTS',
+          '* OK [UIDVALIDITY 5] Validity',
+          '* OK [UIDNEXT 11] Next UID',
+          '$tag OK [READ-ONLY] EXAMINE completed',
+        ];
+      }
+      if (command == 'UID SEARCH UID 8:10') {
+        return <String>['* SEARCH 8 10', '$tag OK SEARCH completed'];
+      }
+      return <String>['$tag OK done'];
+    });
+    final EnoughMailGateway gateway = EnoughMailGateway(
+      _LoopbackMailProfile(server.port),
+    );
+
+    final MailNotificationChanges initial = await gateway.fetchInboxChanges(
+      _credentials,
+      null,
+    );
+    expect(initial.cursor, (uidValidity: 5, lastUid: 10));
+    expect(initial.newUids, isEmpty);
+    expect(
+      server.receivedCommands.where((String c) => c.contains('SEARCH')),
+      isEmpty,
+    );
+
+    final MailNotificationChanges changes = await gateway.fetchInboxChanges(
+      _credentials,
+      (uidValidity: 5, lastUid: 7),
+    );
+    expect(changes.newUids, <int>[8, 10]);
+    expect(
+      server.receivedCommands.where((String c) => c.contains('FETCH')),
+      isEmpty,
+    );
   });
 
   group('EnoughMailGateway.fetchHeaders', () {

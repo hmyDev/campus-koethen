@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:campus_koethen/core/documents/document_viewer_screen.dart';
 import 'package:campus_koethen/core/links/safe_link_launcher.dart';
+import 'package:campus_koethen/core/prefs/mail_list_density.dart';
 import 'package:campus_koethen/core/prefs/settings_controller.dart';
 import 'package:campus_koethen/features/mail/application/mail_inbox_controller.dart';
 import 'package:campus_koethen/features/mail/application/mail_providers.dart';
@@ -37,6 +38,7 @@ import "package:campus_koethen/core/theme/app_icons.dart";
 
 import '../../support/fake_mail.dart';
 import '../../support/pump_app.dart';
+import '../../support/layout_audit.dart';
 
 const MailCredentials _creds = MailCredentials(
   emailAddress: 'stud@hs-anhalt.de',
@@ -219,6 +221,7 @@ void main() {
 
       expect(find.text('Verbindung prüfen und anmelden'), findsOneWidget);
       expect(find.text('E-Mail-Adresse'), findsOneWidget);
+      expectFieldsSpaced(tester);
     });
 
     testWidgets('offers automatic attachment downloads during mail setup', (
@@ -740,7 +743,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(identityStore.writes, 1);
-        expect(identityStore.value?.identifier, 'stud@hs-anhalt.de');
+        expect(identityStore.value?.email, 'stud@hs-anhalt.de');
         expect(identityStore.value?.password, 'pw');
       },
     );
@@ -779,10 +782,7 @@ void main() {
         const MailSetupScreen(),
         overrides: _mail(FakeMailGateway(), InMemoryMailCredentialStore()),
         universityIdentityStore: _MemoryIdentityStore()
-          ..value = const UniversityIdentity(
-            identifier: 'stud',
-            password: 'pw',
-          ),
+          ..value = const UniversityIdentity(username: 'stud', password: 'pw'),
       );
       await tester.pumpAndSettle();
 
@@ -822,9 +822,151 @@ void main() {
       expect(store.clears, greaterThanOrEqualTo(1));
       expect(find.text('Verbindung prüfen und anmelden'), findsOneWidget);
     });
+
+    testWidgets('the list preview is chosen right in the inbox menu', (
+      WidgetTester tester,
+    ) async {
+      _tallSurface(tester);
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final container = await pumpScreen(
+        tester,
+        const MailScreen(),
+        overrides: _mail(FakeMailGateway(), store),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.pumpAndSettle();
+      expect(find.text('Vorschau in der Mail-Liste'), findsOneWidget);
+      final Finder standard = find.widgetWithText(
+        CheckedPopupMenuItem<String>,
+        'Standard',
+      );
+      expect(
+        tester.widget<CheckedPopupMenuItem<String>>(standard).checked,
+        isTrue,
+      );
+      await tester.tap(find.text('Kompakt'));
+      await tester.pumpAndSettle();
+
+      expect(
+        container.read(settingsProvider).mailListDensity,
+        MailListDensity.compact,
+      );
+    });
+
+    testWidgets('the password hint in the mailbox settings starts flush with '
+        'the fields', (WidgetTester tester) async {
+      _tallSurface(tester);
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      await pumpScreen(
+        tester,
+        const MailScreen(),
+        overrides: _mail(FakeMailGateway(), store),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Postfach-Einstellungen'));
+      await tester.pumpAndSettle();
+
+      final Finder hint = find.text(
+        'Nur ausfüllen, wenn sich dein Hochschulpasswort geändert hat.',
+      );
+      expect(hint, findsOneWidget);
+      final Finder fields = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      expect(
+        tester.getTopLeft(hint).dx,
+        tester.getTopLeft(fields.last).dx,
+        reason: 'the hint begins at the same edge as the fields',
+      );
+    });
   });
 
   group('message detail', () {
+    testWidgets('shows sender, a compact recipient line and details on '
+        'request, and offers reply all only for group mails', (
+      WidgetTester tester,
+    ) async {
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final gateway = FakeMailGateway(
+        detail: MailMessageDetail(
+          id: '1',
+          subject: 'Demo Gruppe',
+          from: const MailAddress(
+            email: 'demo@hs-anhalt.de',
+            name: 'Demo Person',
+          ),
+          to: const <MailAddress>[
+            MailAddress(email: 'stud@hs-anhalt.de'),
+            MailAddress(email: 'demo2@hs-anhalt.de', name: 'Demo Zwei'),
+            MailAddress(email: 'demo3@hs-anhalt.de', name: 'Demo Drei'),
+          ],
+          cc: const <MailAddress>[
+            MailAddress(email: 'demo4@hs-anhalt.de', name: 'Demo Vier'),
+          ],
+          date: DateTime(2026, 6, 1, 8),
+          body: 'Demo Text',
+        ),
+      );
+      await pumpScreen(
+        tester,
+        const MailMessageScreen(id: '1'),
+        overrides: _mail(gateway, store),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Demo Person'), findsOneWidget);
+      expect(find.text('demo@hs-anhalt.de'), findsOneWidget);
+      expect(find.text('An mich, Demo Zwei +2'), findsOneWidget);
+      expect(find.text('Antworten'), findsOneWidget);
+      expect(find.text('Allen antworten'), findsOneWidget);
+      expect(find.text('Cc'), findsNothing);
+
+      await tester.tap(find.text('An mich, Demo Zwei +2'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Cc'), findsOneWidget);
+      expect(find.text('Demo Vier <demo4@hs-anhalt.de>'), findsOneWidget);
+      expect(find.text('Datum'), findsOneWidget);
+    });
+
+    testWidgets('hides reply all when it would reach nobody else', (
+      WidgetTester tester,
+    ) async {
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final gateway = FakeMailGateway(
+        detail: const MailMessageDetail(
+          id: '1',
+          subject: 'Demo',
+          from: MailAddress(email: 'demo@hs-anhalt.de'),
+          to: <MailAddress>[MailAddress(email: 'stud@hs-anhalt.de')],
+          date: null,
+          body: 'Demo Text\n\nAm 01.06.2026 um 08:00 schrieb Demo:\n> Demo alt',
+        ),
+      );
+      await pumpScreen(
+        tester,
+        const MailMessageScreen(id: '1'),
+        overrides: _mail(gateway, store),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Antworten'), findsOneWidget);
+      expect(find.text('Allen antworten'), findsNothing);
+      // Forwarding is always offered, as an icon beside the answers.
+      expect(find.byTooltip('Weiterleiten'), findsOneWidget);
+      // Quoted history of a plain-text reply is collapsed too.
+      expect(find.textContaining('Demo alt'), findsNothing);
+      await tester.tap(find.text('Verlauf anzeigen'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Demo alt'), findsOneWidget);
+    });
+
     testWidgets('deletes only after confirmation', (WidgetTester tester) async {
       final store = InMemoryMailCredentialStore()..write(_creds);
       final gateway = FakeMailGateway(
@@ -892,7 +1034,7 @@ void main() {
       expect(find.text('Dies ist der Nachrichtentext.'), findsOneWidget);
       expect(find.byIcon(AppIcons.image_not_supported_outlined), findsNothing);
       expect(gateway.markedSeen, contains('1'));
-      // Attachments are listed; the image previews inline automatically.
+      // Attachments are listed as rows; the image shows as a small thumbnail.
       expect(find.text('Anhänge'), findsOneWidget);
       expect(find.text('bericht.pdf'), findsOneWidget);
       expect(find.text('bild.png'), findsOneWidget);
@@ -1123,6 +1265,48 @@ void main() {
       expect(titleText.overflow, TextOverflow.ellipsis);
       expect(find.byTooltip(longName), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('shows the first words of cached messages, only in the inbox', (
+      WidgetTester tester,
+    ) async {
+      _tallSurface(tester);
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final MemoryMailCache cache = MemoryMailCache(now: _testClock);
+      await cache.saveHeaders(<MailMessageHeader>[_header()]);
+      await cache.saveMessage(
+        MailMessageDetail(
+          id: '1',
+          subject: 'Hallo Welt',
+          from: const MailAddress(email: 'alice@hs-anhalt.de', name: 'Alice'),
+          to: const <MailAddress>[],
+          date: DateTime.utc(2026, 7, 20, 9, 30),
+          body: 'Demo Vorschau\nzweite Zeile\n\n> zitiert',
+        ),
+      );
+      final gateway = FakeMailGateway(
+        inbox: <MailMessageHeader>[_header()],
+        folders: const <MailFolder>[
+          MailFolder.inbox(),
+          MailFolder(path: 'Sent', name: 'Sent', role: MailFolderRole.sent),
+        ],
+      );
+      await pumpScreen(
+        tester,
+        const MailScreen(),
+        overrides: _mail(gateway, store, cache: cache),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Demo Vorschau zweite Zeile'), findsOneWidget);
+
+      // Another folder's id "1" is a different message there.
+      await tester.tap(find.byIcon(AppIcons.folder_outlined));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gesendet'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Demo Vorschau zweite Zeile'), findsNothing);
     });
 
     testWidgets('folder picker lists mailboxes and switches the selection', (
@@ -1478,6 +1662,139 @@ void main() {
 
       expect(gateway.sent.single.to, <String>['alice@hs-anhalt.de']);
       expect(gateway.sent.single.cc, <String>['bob@hs-anhalt.de']);
+    });
+
+    testWidgets('shows the answered message below the text, as in the '
+        'message view, and quotes it only on sending', (
+      WidgetTester tester,
+    ) async {
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final gateway = FakeMailGateway();
+      await pumpScreen(
+        tester,
+        MailComposeScreen(
+          draft: ComposeDraft.reply(
+            MailMessageDetail(
+              id: '9',
+              subject: 'Demo-Rundmail',
+              from: const MailAddress(email: 'alice@hs-anhalt.de'),
+              to: const <MailAddress>[],
+              date: null,
+              body: 'Demo-Einladung\nZweite Zeile',
+              html: '<body><p>Demo-Einladung</p><p>Zweite Zeile</p></body>',
+            ),
+            attribution: 'Am Demo-Tag schrieb Alice:',
+          ),
+        ),
+        overrides: _mail(gateway, store),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Antworten'), findsWidgets);
+      expect(find.text('Am Demo-Tag schrieb Alice:'), findsOneWidget);
+      expect(find.textContaining('Demo-Einladung'), findsWidgets);
+      expect(find.textContaining('> '), findsNothing);
+      final TextFormField body = tester.widget<TextFormField>(
+        find.byType(TextFormField).last,
+      );
+      expect(body.controller?.text, isEmpty);
+
+      await tester.enterText(find.byType(TextFormField).last, 'Danke!');
+      await tester.tap(find.byIcon(AppIcons.send_outlined));
+      await tester.pumpAndSettle();
+
+      final OutgoingMessage sent = gateway.sent.single;
+      expect(sent.text, startsWith('Danke!\n\nAm Demo-Tag schrieb Alice:'));
+      expect(sent.text, contains('> Demo-Einladung'));
+      expect(sent.html, contains('<blockquote type="cite"'));
+      expect(sent.html, contains('<p>Demo-Einladung</p>'));
+    });
+  });
+
+  group('forwarding', () {
+    MailMessageDetail original({Uint8List? bytes}) => MailMessageDetail(
+      id: '9',
+      subject: 'Demo-Rundmail',
+      from: const MailAddress(email: 'alice@hs-anhalt.de'),
+      to: const <MailAddress>[],
+      date: null,
+      body: 'Demo-Einladung',
+      attachments: <MailAttachment>[
+        MailAttachment(
+          filename: 'demo-plan.pdf',
+          mediaType: 'application/pdf',
+          sizeBytes: 3,
+          bytes: bytes,
+        ),
+      ],
+    );
+
+    testWidgets('lists the original attachments and sends them, fetching '
+        'their bytes from the server', (WidgetTester tester) async {
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final gateway = FakeMailGateway(
+        detailsById: <String, MailMessageDetail>{
+          '9': original(bytes: Uint8List.fromList(<int>[1, 2, 3])),
+        },
+      );
+      await pumpScreen(
+        tester,
+        MailComposeScreen(
+          draft: ComposeDraft.forward(
+            original(),
+            header: '---------- Weitergeleitete Nachricht ----------',
+            source: (mailboxPath: 'INBOX', id: '9'),
+          ),
+        ),
+        overrides: _mail(gateway, store),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Weiterleiten'), findsWidgets);
+      expect(find.text('demo-plan.pdf'), findsOneWidget);
+      expect(find.text('WG: Demo-Rundmail'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextFormField).at(0), 'x@y.de');
+      await tester.enterText(find.byType(TextFormField).last, 'Zur Info');
+      await tester.tap(find.byIcon(AppIcons.send_outlined));
+      await tester.pumpAndSettle();
+
+      final OutgoingMessage sent = gateway.sent.single;
+      expect(gateway.lastIncludeAttachmentBytes, isTrue);
+      expect(sent.attachments.single.filename, 'demo-plan.pdf');
+      expect(sent.attachments.single.bytes, <int>[1, 2, 3]);
+      expect(sent.text, startsWith('Zur Info\n\n---------- Weitergeleitete'));
+      expect(sent.text, contains('Demo-Einladung'));
+      expect(sent.text, isNot(contains('> Demo-Einladung')));
+    });
+
+    testWidgets('sends no attachment the writer removed', (
+      WidgetTester tester,
+    ) async {
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final gateway = FakeMailGateway();
+      await pumpScreen(
+        tester,
+        MailComposeScreen(
+          draft: ComposeDraft.forward(
+            original(bytes: Uint8List.fromList(<int>[1, 2, 3])),
+            header: 'Kopf',
+            source: (mailboxPath: 'INBOX', id: '9'),
+          ),
+        ),
+        overrides: _mail(gateway, store),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Anhang entfernen'));
+      await tester.pumpAndSettle();
+      expect(find.text('demo-plan.pdf'), findsNothing);
+
+      await tester.enterText(find.byType(TextFormField).at(0), 'x@y.de');
+      await tester.tap(find.byIcon(AppIcons.send_outlined));
+      await tester.pumpAndSettle();
+
+      expect(gateway.sent.single.attachments, isEmpty);
     });
   });
 

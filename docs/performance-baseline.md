@@ -489,7 +489,7 @@ docker exec campus-perf-pg psql -U postgres -d campus_app_perf -c \
 node scripts/perf/strapi-stub.mjs --port 4599 &
 NODE_ENV=production DATABASE_URL="$PERF_DATABASE_URL" STRAPI_BASE_URL=http://127.0.0.1:4599 \
   STRAPI_API_TOKEN=<beliebig, nur "gesetzt" zählt> WEBUNTIS_ENABLED=true \
-  PORT=3099 HOST=127.0.0.1 LOG_LEVEL=warn \
+  PORT=3099 HOST=127.0.0.1 \
   node apps/backend/dist/main.js &
 
 # 5. Latenz

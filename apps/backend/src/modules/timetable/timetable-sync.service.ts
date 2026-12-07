@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { ENV } from '../../config/app-config.module';
 import { Env } from '../../config/env.schema';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -70,8 +70,6 @@ interface NormalizedEntry {
 
 @Injectable()
 export class TimetableSyncService {
-  private readonly logger = new Logger(TimetableSyncService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly client: WebUntisClient,
@@ -102,11 +100,6 @@ export class TimetableSyncService {
         errorMessage: error instanceof Error ? error.message.slice(0, 300) : 'unknown error',
       },
     });
-
-    // Deliberately no delete anywhere on this path.
-    if (status === 'failed') {
-      this.logger.warn(`Timetable ${kind} sync failed (${code}); existing data kept`);
-    }
 
     return {
       kind,
@@ -290,7 +283,6 @@ export class TimetableSyncService {
             errorMessage: 'empty catalogue; existing groups kept',
           },
         });
-        this.logger.warn('Timetable catalogue came back empty; existing groups kept');
         return {
           kind: 'groups',
           status: 'empty',
@@ -451,10 +443,6 @@ export class TimetableSyncService {
           recordsRemoved: retired.count,
         },
       });
-
-      this.logger.log(
-        `Timetable groups: ${seen.length} upserted, ${retired.count} retired, ${received - seen.length} rejected`,
-      );
 
       return {
         kind: 'groups',
@@ -782,11 +770,6 @@ export class TimetableSyncService {
       }
       // A class confirmed for one semester but not for another is not confirmed.
       for (const externalId of unconfirmedGroupIds) confirmedRanges.delete(externalId);
-      if (unconfirmedGroupIds.size > 0) {
-        this.logger.warn(
-          `Timetable entries ${from}..${to}: ${unconfirmedGroupIds.size} class(es) unconfirmed; their stored plan kept`,
-        );
-      }
 
       const { entries, rejected, unreadable } = this.normalize(days);
       const received = days.reduce((sum, day) => sum + day.gridEntries.length, 0);
@@ -810,7 +793,6 @@ export class TimetableSyncService {
             errorMessage: 'empty window; existing entries kept',
           },
         });
-        this.logger.warn(`Timetable entries ${from}..${to} came back empty; existing data kept`);
         return {
           kind: 'entries',
           status: 'empty',
@@ -1042,7 +1024,7 @@ export class TimetableSyncService {
       try {
         await this.reconcileGroupCatalogue(rangeStart, rangeEnd);
       } catch {
-        this.logger.warn('Timetable catalogue duplicate reconciliation failed; visibility kept');
+        // Retry catalogue reconciliation after the next successful import.
       }
 
       await this.prisma.timetableSyncRun.update({
@@ -1067,10 +1049,6 @@ export class TimetableSyncService {
             : {}),
         },
       });
-
-      this.logger.log(
-        `Timetable entries ${from}..${to}: ${entries.size} written across ${groupExternalIds.size} group(s), ${rejected} rejected, ${removed} withdrawn`,
-      );
 
       return {
         kind: 'entries',

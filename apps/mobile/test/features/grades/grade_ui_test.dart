@@ -23,6 +23,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/fake_grades.dart';
 import '../../support/pump_app.dart';
+import '../../support/layout_audit.dart';
 
 class _MemoryIdentityStore implements UniversityIdentityStore {
   UniversityIdentity? value;
@@ -148,10 +149,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Anmelden und Noten laden'), findsOneWidget);
     expect(find.text('Benutzername'), findsOneWidget);
+    expectFieldsSpaced(tester);
   });
 
   testWidgets(
-    'a stored HIS-QIS account is blocked without reading its cache or syncing',
+    'a stored HIS-QIS account opens its cached grades without a new login',
     (WidgetTester tester) async {
       _tall(tester);
       final FakeGradesGateway gateway = FakeGradesGateway(
@@ -161,6 +163,8 @@ void main() {
         ..write(_creds);
       final InMemoryGradeCacheStore cache = InMemoryGradeCacheStore();
       await cache.writeReport(sampleReport('Alte HIS-QIS-Note'));
+      await cache.writeLastSuccessfulSync(_t0);
+      await cache.writeLastAttemptedSync(_t0);
       final InMemoryGradePortalStore portalStore = InMemoryGradePortalStore()
         ..write(GradePortal.hisQisLegacy);
 
@@ -176,13 +180,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('HIS-QIS ist vorübergehend gesperrt'), findsOneWidget);
-      expect(find.text('Alte HIS-QIS-Note'), findsNothing);
+      expect(find.text('Alte HIS-QIS-Note'), findsOneWidget);
       expect(gateway.fetchCalls, 0);
-
-      await tester.tap(find.text('Noten-Verbindung und lokale Noten löschen'));
-      await tester.pumpAndSettle();
-      expect(find.text('Wirklich löschen?'), findsOneWidget);
     },
   );
 
@@ -242,6 +241,28 @@ void main() {
     expect(launcher.opened, <String>[
       'https://sscportal.ssc.hs-anhalt.de/qisserver/rds?state=user&type=0',
     ]);
+  });
+
+  testWidgets('prefills only a saved portal username', (tester) async {
+    _tall(tester);
+    final identityStore = _MemoryIdentityStore()
+      ..value = const UniversityIdentity(
+        email: 'student@hs-anhalt.de',
+        password: 'stored-test-password',
+      );
+    await pumpScreen(
+      tester,
+      const GradesScreen(),
+      overrides: _grades(
+        gateway: FakeGradesGateway(),
+        store: InMemoryGradeCredentialStore(),
+        cache: InMemoryGradeCacheStore(),
+      ),
+      universityIdentityStore: identityStore,
+    );
+    await tester.pumpAndSettle();
+    final username = find.widgetWithText(TextFormField, 'Benutzername');
+    expect(tester.widget<TextFormField>(username).controller?.text, isEmpty);
   });
 
   testWidgets('setup signs in and reveals the overview', (
@@ -461,7 +482,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(identityStore.writes, 1);
-        expect(identityStore.value?.identifier, 'testuser');
+        expect(identityStore.value?.username, 'testuser');
         expect(identityStore.value?.password, 'test-pw');
       },
     );
@@ -479,10 +500,7 @@ void main() {
           cache: InMemoryGradeCacheStore(),
         ),
         universityIdentityStore: _MemoryIdentityStore()
-          ..value = const UniversityIdentity(
-            identifier: 'stud',
-            password: 'pw',
-          ),
+          ..value = const UniversityIdentity(username: 'stud', password: 'pw'),
       );
       await tester.pumpAndSettle();
 

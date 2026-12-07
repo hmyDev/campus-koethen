@@ -623,7 +623,10 @@ describe('PublicCalendarSyncService lifecycle', () => {
     });
 
     it('keeps the conditional fast path while the window has barely moved', async () => {
+      // Noon UTC: one hour later is still the same UTC day. Starting from the wall clock
+      // would cross midnight between 23:00 and 24:00 UTC and trigger the daily full pass.
       const first = new Date();
+      first.setUTCHours(12, 0, 0, 0);
       strapi.de = [strapiEntry()];
       await sync.syncCatalog();
       google.feeds.set(ID_A, { body: weeklySeriesFeed(), etag: '"v1"' });
@@ -638,7 +641,7 @@ describe('PublicCalendarSyncService lifecycle', () => {
     });
   });
 
-  describe('retention of past occurrences (one year)', () => {
+  describe('retention of past occurrences', () => {
     function pastEvent(id: string, endedDaysAgo: number, now: Date): Row {
       const end = new Date(now.getTime() - endedDaysAgo * 86_400_000);
       return {
@@ -659,7 +662,7 @@ describe('PublicCalendarSyncService lifecycle', () => {
       };
     }
 
-    it('drops occurrences that ended more than a year ago on every event run', async () => {
+    it('preserves occurrences outside the import window', async () => {
       await seedReady();
       const now = new Date();
       store.events.push(
@@ -672,30 +675,9 @@ describe('PublicCalendarSyncService lifecycle', () => {
       await sync.syncEvents();
 
       const titles = store.eventsOf(SLUG).map((row) => row['title']);
-      expect(titles).not.toContain('vor-400-tagen');
-      expect(titles).not.toContain('vor-367-tagen');
-      expect(titles).toEqual(expect.arrayContaining(['vor-300-tagen', 'vor-40-tagen']));
-    });
-
-    it('keeps the year boundary to the calendar year, not 365 days', async () => {
-      await seedReady();
-      // Only the two occurrences below count; the seeded one is dated today.
-      store.events = [];
-      const now = new Date('2028-03-01T12:00:00.000Z'); // 2028 is a leap year
-      store.events.push(
-        // Ended 2027-03-01T11:00Z: a year and an hour ago — removed.
-        {
-          ...pastEvent('ein-jahr-und-eine-stunde', 0, now),
-          endsAt: new Date('2027-03-01T11:00:00.000Z'),
-        },
-        // Ended 2027-03-01T13:00Z: 366 days minus an hour ago, inside the year — kept.
-        { ...pastEvent('knapp-ein-jahr', 0, now), endsAt: new Date('2027-03-01T13:00:00.000Z') },
+      expect(titles).toEqual(
+        expect.arrayContaining(['vor-400-tagen', 'vor-367-tagen', 'vor-300-tagen', 'vor-40-tagen']),
       );
-
-      expect(await sync.pruneExpiredEvents(now)).toBe(1);
-      const titles = store.eventsOf(SLUG).map((row) => row['title']);
-      expect(titles).toContain('knapp-ein-jahr');
-      expect(titles).not.toContain('ein-jahr-und-eine-stunde');
     });
   });
 

@@ -33,23 +33,12 @@ class GradeAccountState {
       'GradeAccountState(signedIn: $isSignedIn, portal: ${activePortal?.name})';
 }
 
-/// The order setup tries the portals in — see `docs/grades.md` "Portalwahl".
-/// HISinOne is the only portal enabled by default. HIS-QIS is a legacy HTML
-/// integration and receives no credentials while it is switched off; the
-/// developer option appends it again ([gradeSetupPortalOrder]).
+/// The order setup tries the two separately scoped portals.
 const List<GradePortal> kGradePortalTryOrder = <GradePortal>[
   GradePortal.hisInOne,
+  GradePortal.hisQisLegacy,
 ];
-const int kMaxSetupLoginAttempts = 1;
-
-/// The portals setup tries on this installation, in order: HISinOne, then
-/// HIS-QIS once the developer option switched it back on. One login attempt
-/// per portal, never more.
-List<GradePortal> gradeSetupPortalOrder({required bool legacyQisAvailable}) =>
-    <GradePortal>[
-      ...kGradePortalTryOrder,
-      if (legacyQisAvailable) GradePortal.hisQisLegacy,
-    ];
+const int kMaxSetupLoginAttempts = 2;
 
 /// Owns setup, portal selection and removal of the exam-portal account.
 ///
@@ -63,74 +52,22 @@ class GradeAccountController extends AsyncNotifier<GradeAccountState> {
   SessionGuard<({String username, GradePortal portal})> get _sessions =>
       ref.read(gradeSessionGuardProvider);
 
-  Future<void> _wipeLinkedPersonalData() async {
-    Object? failure;
-    for (final GradeLinkedPersonalDataWiper wipe in ref.read(
-      gradeLinkedPersonalDataWipersProvider,
-    )) {
-      try {
-        await wipe();
-      } catch (error) {
-        failure ??= error;
-      }
-    }
-    if (failure != null) {
-      throw const GradeFailure(GradeFailureKind.cacheUnavailable);
-    }
-  }
-
-  bool _unavailable(GradePortal portal) =>
-      ref.read(gradePortalUnavailableProvider(portal));
-
-  GradesGateway _gatewayFor(GradePortal portal) {
-    if (_unavailable(portal)) {
-      throw const GradeFailure(GradeFailureKind.temporarilyUnavailable);
-    }
-    return portal == GradePortal.hisInOne
-        ? ref.read(hisInOneGatewayProvider)
-        : ref.read(legacyQisGatewayProvider);
-  }
+  GradesGateway _gatewayFor(GradePortal portal) =>
+      portal == GradePortal.hisInOne
+      ? ref.read(hisInOneGatewayProvider)
+      : ref.read(legacyQisGatewayProvider);
 
   @override
   Future<GradeAccountState> build() async {
     final GradeCredentials? stored = await _store.read();
     if (stored == null) {
       await _sessions.invalidateAndWait();
-      // Best-effort catch-up for a `deleteEverything()` that was interrupted
-      // (app killed) after clearing grades' own store but before reaching
-      // this step — never lets a stumbling wipe turn an ordinary signed-out
-      // read into an error. Every screen that gates on THIS provider,
-      // including the HISinOne student-service screen, would otherwise show
-      // a failure for a problem that has nothing to do with it.
-      try {
-        await _wipeLinkedPersonalData();
-      } catch (_) {}
       return const GradeAccountState();
     }
     final GradePortal portal =
-        await _portalStore.read() ?? await _adoptStandardPortal();
-    // Watched: the developer option switches a stored HIS-QIS account on
-    // without an app restart.
-    if (!ref.watch(gradePortalUnavailableProvider(portal))) {
-      _sessions.activate((username: stored.username, portal: portal));
-    }
+        await _portalStore.read() ?? GradePortal.hisQisLegacy;
+    _sessions.activate((username: stored.username, portal: portal));
     return GradeAccountState(username: stored.username, activePortal: portal);
-  }
-
-  /// HISinOne is the standard portal. An account without a confirmed stored
-  /// choice (set up before the portal choice existed) moves to it once.
-  ///
-  /// Like [switchPortal], the cached report of the previous portal is dropped
-  /// FIRST, so its grades never appear under HISinOne's name and the first
-  /// HISinOne sync has no foreign baseline to announce as new grades. A failed
-  /// clear is fatal, so the next start tries again; a failed write of the
-  /// choice only means the move repeats on the next start.
-  Future<GradePortal> _adoptStandardPortal() async {
-    await _cache.clear();
-    try {
-      await _portalStore.write(GradePortal.hisInOne);
-    } catch (_) {}
-    return GradePortal.hisInOne;
   }
 
   /// Reads the stored credentials for a portal call, or throws if signed out.
@@ -143,7 +80,7 @@ class GradeAccountController extends AsyncNotifier<GradeAccountState> {
   }
 
   /// Sets up the account. Students do not know which portal their programme
-  /// uses, so setup tries the enabled portals of [gradeSetupPortalOrder] and
+  /// uses, so setup tries the enabled portals of [kGradePortalTryOrder] and
   /// keeps the FIRST that both logs in AND returns a non-empty Notenspiegel.
   /// A portal that logs in but returns an empty report is remembered and the
   /// next portal is tried; if every portal is empty, the first one that logged
@@ -151,8 +88,7 @@ class GradeAccountController extends AsyncNotifier<GradeAccountState> {
   ///
   /// One login attempt per enabled portal, never more. A failure specific to
   /// ONE portal lets the next portal be tried; a failure of the DEVICE side
-  /// aborts immediately. While HIS-QIS is switched off, nothing falls back to
-  /// it: the student's credentials never reach the disabled legacy host.
+  /// aborts immediately.
   ///
   /// Verifies before persisting: wrong credentials are never written. Returns
   /// the fetched report. Throws [GradeFailure] on any problem.
@@ -169,14 +105,11 @@ class GradeAccountController extends AsyncNotifier<GradeAccountState> {
       password: password,
     );
 
-    final List<GradePortal> order = gradeSetupPortalOrder(
-      legacyQisAvailable: !_unavailable(GradePortal.hisQisLegacy),
-    );
     GradePortal? emptyButLoggedInPortal;
     GradeReport? emptyButLoggedInReport;
     GradeFailure? lastPortalFailure;
 
-    for (final GradePortal portal in order) {
+    for (final GradePortal portal in kGradePortalTryOrder) {
       try {
         final GradeReport report = await _gatewayFor(
           portal,
@@ -233,7 +166,6 @@ class GradeAccountController extends AsyncNotifier<GradeAccountState> {
       // account. Otherwise a failed write could leave account B paired with
       // account A's last successful report on disk.
       await _cache.clear();
-      await _wipeLinkedPersonalData();
       await _store.write(credentials);
       try {
         await _portalStore.write(portal);
@@ -329,9 +261,6 @@ class GradeAccountController extends AsyncNotifier<GradeAccountState> {
   /// were current) and leaves it to the caller to trigger a fresh sync (e.g.
   /// `gradesControllerProvider.notifier.refresh()`).
   Future<void> switchPortal(GradePortal target) async {
-    if (_unavailable(target)) {
-      throw const GradeFailure(GradeFailureKind.temporarilyUnavailable);
-    }
     final GradeAccountState current = state.value ?? const GradeAccountState();
     if (!current.isSignedIn) return;
     final String username = current.username!;
@@ -346,13 +275,7 @@ class GradeAccountController extends AsyncNotifier<GradeAccountState> {
     // the confusion `docs/grades.md` rules out.
     try {
       await _cache.clear();
-      await _wipeLinkedPersonalData();
     } catch (_) {
-      // The switch is abandoned before the portal choice moved, so the
-      // account is still exactly what it was. Re-activate its session —
-      // otherwise every later refresh silently did nothing — and republish
-      // the unchanged state so linked features (student service, wallet)
-      // rebuild and re-activate the guards the wipe already invalidated.
       if (previous != null) {
         _sessions.activate((username: username, portal: previous));
       }
@@ -409,13 +332,6 @@ class GradeAccountController extends AsyncNotifier<GradeAccountState> {
     }
     try {
       await _cache.clear();
-    } catch (error) {
-      failure ??= error is GradeFailure
-          ? error
-          : const GradeFailure(GradeFailureKind.cacheUnavailable);
-    }
-    try {
-      await _wipeLinkedPersonalData();
     } catch (error) {
       failure ??= error is GradeFailure
           ? error

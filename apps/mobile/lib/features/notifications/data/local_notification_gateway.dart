@@ -3,14 +3,16 @@
 
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, kIsWeb, visibleForTesting;
 import 'package:app_settings/app_settings.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart'
     as fln;
 
 import '../domain/notification_category.dart';
 import '../domain/notification_gateway.dart';
 import '../domain/immediate_notification.dart';
+import '../domain/notification_payload.dart';
 import '../domain/notification_permission.dart';
 import '../domain/notification_request.dart' show NotificationVisibility;
 import '../domain/planned_notification.dart';
@@ -70,8 +72,7 @@ class LocalNotificationGateway implements NotificationGateway {
             onNotificationTapped(response.payload),
       );
       _initialized = true;
-    } catch (error) {
-      _report('initialize', error);
+    } on Object {
       rethrow;
     }
   }
@@ -96,8 +97,8 @@ class LocalNotificationGateway implements NotificationGateway {
             importance: fln.Importance.defaultImportance,
           ),
         );
-      } catch (error) {
-        _report('createNotificationChannel', error);
+      } on Object {
+        // Channel discovery can continue when a platform rejects one channel.
       }
     }
   }
@@ -129,8 +130,7 @@ class LocalNotificationGateway implements NotificationGateway {
             : NotificationPermissionStatus.denied;
       }
       return NotificationPermissionStatus.notApplicable;
-    } catch (error) {
-      _report('permissionStatus', error);
+    } on Object {
       // A platform-channel failure is not evidence that delivery is allowed.
       // Fail closed until the next lifecycle refresh can read the real state.
       return NotificationPermissionStatus.denied;
@@ -160,8 +160,7 @@ class LocalNotificationGateway implements NotificationGateway {
             : NotificationPermissionStatus.denied;
       }
       return NotificationPermissionStatus.notApplicable;
-    } catch (error) {
-      _report('requestPermission', error);
+    } on Object {
       // Never turn an exception into a successful opt-in. `denied` keeps the
       // plan empty and gives the reader the existing system-settings recovery.
       return NotificationPermissionStatus.denied;
@@ -179,10 +178,78 @@ class LocalNotificationGateway implements NotificationGateway {
       // and pending requests that have not fired yet.
       await _plugin.cancelAllPendingNotifications();
       return true;
-    } catch (error) {
-      _report('cancelAllPendingNotifications', error);
+    } on Object {
       return false;
     }
+  }
+
+  /// Displays a Talk message hint (N7) without involving the scheduled plan.
+  /// [title] and [body] are already reduced to what may appear on a lock
+  /// screen; for a sensitive conversation they are the generic texts.
+  Future<void> showTalkMessage({
+    required int id,
+    required String title,
+    required String body,
+    required String token,
+  }) async {
+    const NotificationCategory category = NotificationCategory.talkMessage;
+    final NotificationChannelSpec? channel = _channels[category];
+    await _plugin.show(
+      id: id,
+      title: title,
+      body: body,
+      payload: NotificationPayload(
+        category: category,
+        target: token,
+      ).toStorage(),
+      notificationDetails: fln.NotificationDetails(
+        android: fln.AndroidNotificationDetails(
+          category.channelId,
+          channel?.name ?? category.channelId,
+          channelDescription: channel?.description,
+          icon: androidSmallIcon,
+          visibility: fln.NotificationVisibility.private,
+        ),
+        iOS: const fln.DarwinNotificationDetails(
+          presentAlert: true,
+          presentBanner: true,
+          presentList: true,
+          presentSound: true,
+          presentBadge: false,
+        ),
+      ),
+    );
+  }
+
+  /// Displays a generic mail alert without involving the scheduled plan.
+  Future<void> showNewMail({required int id, required String title}) async {
+    const NotificationCategory category = NotificationCategory.newMail;
+    final NotificationChannelSpec? channel = _channels[category];
+    await _plugin.show(
+      id: id,
+      title: title,
+      payload: const NotificationPayload(
+        category: category,
+        target: 'inbox',
+      ).toStorage(),
+      notificationDetails: fln.NotificationDetails(
+        android: fln.AndroidNotificationDetails(
+          category.channelId,
+          channel?.name ?? category.channelId,
+          channelDescription: channel?.description,
+          icon: androidSmallIcon,
+          onlyAlertOnce: true,
+          visibility: fln.NotificationVisibility.private,
+        ),
+        iOS: const fln.DarwinNotificationDetails(
+          presentAlert: true,
+          presentBanner: true,
+          presentList: true,
+          presentSound: true,
+          presentBadge: false,
+        ),
+      ),
+    );
   }
 
   @override
@@ -215,8 +282,7 @@ class LocalNotificationGateway implements NotificationGateway {
           notification.visibility,
         ),
       );
-    } catch (error) {
-      _report('show', error);
+    } on Object {
       rethrow;
     }
   }
@@ -227,8 +293,7 @@ class LocalNotificationGateway implements NotificationGateway {
       final List<fln.PendingNotificationRequest> pending = await _plugin
           .pendingNotificationRequests();
       return pending.length;
-    } catch (error) {
-      _report('pendingNotificationRequests', error);
+    } on Object {
       return 0;
     }
   }
@@ -242,8 +307,7 @@ class LocalNotificationGateway implements NotificationGateway {
           .getNotificationAppLaunchDetails();
       if (details == null || !details.didNotificationLaunchApp) return null;
       return details.notificationResponse?.payload;
-    } catch (error) {
-      _report('getNotificationAppLaunchDetails', error);
+    } on Object {
       return null;
     }
   }
@@ -266,8 +330,7 @@ class LocalNotificationGateway implements NotificationGateway {
           if (byId[category.channelId]?.importance == fln.Importance.none)
             category,
       };
-    } catch (error) {
-      _report('getNotificationChannels', error);
+    } on Object {
       return const <NotificationCategory>{};
     }
   }
@@ -276,8 +339,8 @@ class LocalNotificationGateway implements NotificationGateway {
   Future<void> openSystemNotificationSettings() async {
     try {
       await AppSettings.openAppSettings(type: AppSettingsType.notification);
-    } catch (error) {
-      _report('openAppSettings', error);
+    } on Object {
+      // Some platforms provide no settings entry point.
     }
   }
 
@@ -345,16 +408,5 @@ class LocalNotificationGateway implements NotificationGateway {
         .resolvePlatformSpecificImplementation<
           fln.IOSFlutterLocalNotificationsPlugin
         >();
-  }
-
-  /// One line, in debug builds only, naming the failed operation and the error
-  /// type. Never the payload, never a title, never a key — a notification body
-  /// can carry a dish name or an event title, and a log is not the place for
-  /// either (ADR-0001 § 10).
-  void _report(String operation, Object error) {
-    assert(() {
-      debugPrint('notifications: $operation failed (${error.runtimeType})');
-      return true;
-    }());
   }
 }

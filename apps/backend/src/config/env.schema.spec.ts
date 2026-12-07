@@ -14,7 +14,6 @@ describe('validateEnv', () => {
     expect(env.CANTEEN_STALE_AFTER_MINUTES).toBe(240);
     expect(env.WORKER_TIME_ZONE).toBe('UTC');
     expect(env.USER_TEST_DATA_ENABLED).toBe(false);
-    expect(env.LOG_LEVEL).toBe('info');
     expect(env.PUBLIC_CALENDAR_LOOKAHEAD_DAYS).toBe(400);
     expect(env.PUBLIC_CALENDAR_API_MAX_RANGE_DAYS).toBe(400);
     expect(env.PUBLIC_CALENDAR_MAX_OCCURRENCES_PER_EVENT).toBe(2000);
@@ -173,6 +172,57 @@ describe('validateEnv', () => {
     ).toBe(100_000);
     // Not a limit anyone should be able to switch off by widening it.
     expect(() => validateEnv({ ...BASE, CANTEEN_MAX_RESPONSE_BYTES: '1000' })).toThrow();
+  });
+
+  describe('Hochschulsport (anny)', () => {
+    it('applies the documented defaults from docs/sports.md §7', () => {
+      const env = validateEnv({ ...BASE });
+      expect(env.SPORTS_ENABLED).toBe(true);
+      expect(env.SPORTS_SYNC_CRON).toBe('0 */6 * * *');
+      expect(env.SPORTS_SYNC_ON_BOOT).toBe(true);
+      expect(env.SPORTS_SOURCE_BASE_URL).toBe('https://b.anny.co/api/v1');
+      expect(env.SPORTS_ORGANIZATION_SLUG).toBe('hochschulsport');
+      expect(env.SPORTS_BOOKING_BASE_URL).toBe('https://anny.co/b/book');
+      expect(env.SPORTS_HTTP_TIMEOUT_MS).toBe(15_000);
+      expect(env.SPORTS_RETRY_ATTEMPTS).toBe(2);
+      expect(env.SPORTS_REQUEST_SPACING_MS).toBe(500);
+      expect(env.SPORTS_MAX_RESPONSE_BYTES).toBe(2_000_000);
+      expect(env.SPORTS_STALE_AFTER_MINUTES).toBe(1440);
+    });
+
+    it('sends a neutral User-Agent without person or project data', () => {
+      const agent = validateEnv({ ...BASE }).SPORTS_USER_AGENT;
+      expect(agent.length).toBeGreaterThan(0);
+      expect(agent).not.toMatch(/https?:|@|campus|k(ö|oe|o)then|python-urllib/i);
+    });
+
+    it('requires HTTPS for the source and the booking links', () => {
+      expect(() =>
+        validateEnv({ ...BASE, SPORTS_SOURCE_BASE_URL: 'http://b.anny.co/api/v1' }),
+      ).toThrow(/SPORTS_SOURCE_BASE_URL/);
+      expect(() =>
+        validateEnv({ ...BASE, SPORTS_BOOKING_BASE_URL: 'http://anny.co/b/book' }),
+      ).toThrow(/SPORTS_BOOKING_BASE_URL/);
+    });
+
+    it('only accepts a plain organisation slug', () => {
+      expect(() => validateEnv({ ...BASE, SPORTS_ORGANIZATION_SLUG: '../admin' })).toThrow(
+        /SPORTS_ORGANIZATION_SLUG/,
+      );
+    });
+
+    it('can be switched off', () => {
+      expect(validateEnv({ ...BASE, SPORTS_ENABLED: 'false' }).SPORTS_ENABLED).toBe(false);
+    });
+
+    it('bounds the response size and the request spacing', () => {
+      expect(() => validateEnv({ ...BASE, SPORTS_MAX_RESPONSE_BYTES: '100' })).toThrow(
+        /SPORTS_MAX_RESPONSE_BYTES/,
+      );
+      expect(() => validateEnv({ ...BASE, SPORTS_REQUEST_SPACING_MS: '-1' })).toThrow(
+        /SPORTS_REQUEST_SPACING_MS/,
+      );
+    });
   });
 
   describe('DOCS_ENABLED', () => {

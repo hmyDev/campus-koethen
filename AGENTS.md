@@ -30,7 +30,8 @@ Diese Datei ist für automatisierte und menschliche Beiträge gleichermaßen ver
 ## 2. Systemgrenzen — Architekturverstöße sind Blocker
 
 1. Öffentliche, redaktionelle und allgemeine Campusdaten laufen **ausschließlich** über die
-   Campus API unter `/v1`. Kein direkter Zugriff auf Strapi oder `meine-mensa.de` aus der App.
+   Campus API unter `/v1`. Kein direkter Zugriff auf Strapi, `meine-mensa.de` oder `anny.co` aus
+   der App; Links auf anny im Browser zu öffnen bleibt erlaubt.
 
    **Eng begrenzte, ausdrücklich beschlossene Ausnahme (nur diese):** Persönliche, besonders
    sensible Dienste dürfen aus Datenschutzgründen **direkt** vom Gerät an den jeweiligen
@@ -45,47 +46,22 @@ Diese Datei ist für automatisierte und menschliche Beiträge gleichermaßen ver
      Bodies, Teilnehmerlisten, Schreiboperationen oder Redirects. Termine bleiben im regulären
      Betrieb flüchtig im Arbeitsspeicher und werden ausschließlich lokal mit den anderen
      Kalenderquellen vereinigt. Sie dürfen weder in den persistenten Homescreen-Widget-Payload
-     noch in geplante Betriebssystem-Benachrichtigungen gelangen. Nur ein vom Nutzer bewusst
-     ausgelöster ICS-Export darf die aktuell geladenen Termine an ein vom Nutzer gewähltes Ziel
-     übergeben;
+     noch in geplante Betriebssystem-Benachrichtigungen gelangen. Der Kalender bietet keinen
+     ICS-Export und kein Teilen der zusammengeführten Termine;
    - der **Notenspiegel** → direkt und **nur** zu genau dem Host des Portals, auf dem das
      jeweilige Konto eingerichtet wurde. Die Hochschule Anhalt betreibt zwei Prüfungsportale
      parallel; jedes hat seine EIGENE, getrennte Host-Allowlist (kein gemeinsamer Pool):
      `https://service.ssc.hs-anhalt.de` (HIS-QIS, Bestandsportal) und
      `https://sscportal.ssc.hs-anhalt.de` (HISinOne, neueres Portal und Standard). Welches Portal
      ein Konto nutzt, wird bei der Einrichtung einmalig ermittelt (`docs/grades.md`
-     „Portalwahl", HISinOne zuerst) und lokal gespeichert; ein Konto ohne gespeicherte Wahl
-     wechselt einmalig auf HISinOne.
-     Dieselbe HISinOne-Verbindung (für Login, Seiten und Formularaktionen **ausschließlich**
-     `https://sscportal.ssc.hs-anhalt.de`, **nicht** das HIS-QIS-Bestandsportal) erweitert um
-     konkret benannte, ausschließlich
-     **lesende** Funktionen auf der Seite „Studienservice" (ein Formular, Tab-Wechsel per
-     Voll-POST): Bescheinigungsübersicht, Personendaten und Kontaktdaten, Studiengangsübersicht
-     sowie die nur über die Zahlungsübersicht ableitbaren Status-Hinweise (Hörerstatus unter
-     Personendaten; ein Rückmeldestatus existiert nicht als eigenes Feld, nur indirekt über
-     offene/keine offenen Zahlungen); zusätzlich um den Abruf der auf der Notenübersichtsseite
-     selbst angebotenen drei festen Bescheinigungen (Leistungsübersicht bestandener Leistungen
-     auf Deutsch und Englisch, Übersicht fehlender Leistungen) über deren eigene Druck-Buttons —
-     eine normale volle Formularabgabe, kein AJAX-Auftrag, kein Polling. Diese Funktionen nutzen
-     dieselben, bereits für den Notenspiegel hinterlegten Zugangsdaten wieder — kein zweiter
-     Login, kein separater `+`/`−`-Dienst. Der erzeugte Bescheinigungsabruf — ob aus dem
-     Studienservice-Auftrag oder aus einem Notenübersicht-Druck-Button — ist zweistufig: zuerst
-     ausschließlich per `GET` an `https://sscportal.ssc.hs-anhalt.de/qisserver/rds` mit exakt
-     `state=docdownload`, danach folgt ein serverseitiger Redirect auf denselben Pfad und
-     Zustand, aber auf die **separate** Origin `https://untrust-sscportal.ssc.hs-anhalt.de`
-     (bestätigt 2026-10-04 durch einen echten `Location`-Header eines abgeschlossenen Auftrags,
-     zusätzlich durch den `Content-Security-Policy`-Header des Portals selbst belegt, der genau
-     diesen Host unter `child-src` listet). Ziel und Einweg-Token für beide Stufen müssen aus der
-     jeweils aktuellen AJAX-Antwort beziehungsweise dem Formular-Redirect stammen, und diese enge
-     Pfad-/Parameter-Prüfung auf genau diesen zwei Hosts ist **keine** gemeinsame oder allgemeine
-     Allowlist.
-     Erlaubte Formularaktionen sind nur Login, Studienservice-Tabwechsel, Start und Polling der
-     vom Nutzer gewählten Studienservice-Bescheinigung, sowie das Absenden genau eines der drei
-     festen Bescheinigungs-Buttons auf der Notenübersichtsseite. **Ausdrücklich ausgeschlossen**
-     bleibt jede Änderung
-     des Hochschul-Datensatzes: keine Prüfungsanmeldung, keine Adressänderung und kein Antrag.
-     Eine unbekannte oder unerwartete Seitenstruktur erhält einen klassifizierten Fehler und wird
-     **nie** geraten geparst;
+     „Portalwahl", HISinOne zuerst) und lokal gespeichert. Altkonten ohne gespeicherte Wahl
+     verwenden weiterhin HIS-QIS.
+     Notenübersicht und ihre bis zu drei festen PDF-Druck-Buttons bleiben auf HISinOne verfügbar.
+     Der PDF-Abruf beginnt ausschließlich auf dem Portal unter `/qisserver/rds?state=docdownload`
+     und darf von dort auf denselben Pfad und Zustand auf der separaten Origin
+     `https://untrust-sscportal.ssc.hs-anhalt.de` weitergeleitet werden. Der Downloadpfad hat
+     eine eigene geordnete Allowlist. Eine unbekannte Portalstruktur liefert einen
+     klassifizierten Fehler. Änderungen am Hochschul-Datensatz sind ausgeschlossen;
    - die **Moodle-Integration** (Kurse, Materialien, Aufgaben, Ankündigungen, Deadlines) →
      direkt und **nur** zu `https://moodle.hs-anhalt.de`. Kein Moodle-Token, keine Kurs-,
      Aufgaben-, Abgabe-, Ankündigungs- oder Deadline-Daten dürfen ein Campus-Köthen-Backend
@@ -103,13 +79,25 @@ Diese Datei ist für automatisierte und menschliche Beiträge gleichermaßen ver
      SharedPreferences oder einem Campus-Backend gespeichert. Erlaubt sind nur Login Flow v2,
      die OCS-Abfrage des eigenen Benutzerprofils, der Widerruf des eigenen App-Passworts sowie
      WebDAV-Aufrufe unter `/remote.php/dav/files/{eigene Nutzer-ID}`. Schreibzugriffe sind eng
-     begrenzt auf bewusst ausgelöste Uploads (Dateipicker oder der bestätigte, unverschlüsselte
-     Export einer Datei aus der Offline-Dokumentenablage) ohne stilles Überschreiben und bestätigtes Löschen;
-     ein Ordner-DELETE muss ausdrücklich auf die rekursive Wirkung hinweisen. Nach separater
-     Bestätigung darf die OCS-Share-API einen nur lesbaren öffentlichen Link (`shareType=3`,
-     `permissions=1`) erzeugen. Der Link bleibt flüchtig, wird nie geloggt oder persistiert und
-     darf nur an das OS-Share-Sheet übergeben werden. Keine Umbenennungen, Verschiebungen,
-     Hintergrundmutationen oder frei konfigurierbaren Nextcloud-Server. `−` versucht den
+     begrenzt auf bewusst ausgelöste Uploads über den Dateipicker ohne stilles Überschreiben
+     und bestätigtes Löschen;
+     ein Ordner-DELETE muss ausdrücklich auf die rekursive Wirkung hinweisen. Der Dateiexplorer
+     erzeugt ausdrücklich **keine** Freigaben, insbesondere keine öffentlichen Links. Keine
+     Umbenennungen, Verschiebungen,
+     Hintergrundmutationen oder frei konfigurierbaren Nextcloud-Server. Für **„Kontaktkarten“**
+     darf der Dateizugang nach separater Bestätigung eine verkleinerte Kopie ohne Kamerametadaten
+     im eigenen Unterordner `/ZZ-Campus App/Freigegebene Bilder` anlegen und einen öffentlichen
+     Nur-Lese-Link mit bestätigtem Ablaufdatum drei Kalendertage später erzeugen (die einzige
+     OCS-Share-Nutzung). Für ältere Kopien gilt der aufgezeichnete Pfad
+     `/Campus Koethen Kontaktbilder` beziehungsweise `/.Campus App/Freigegebene Bilder` bei
+     Widerruf und Löschung. Ausschließlich dieser Link
+     darf in den QR-Code. Empfänger dürfen das Bild nach einem bewussten Tipp anonym über die
+     erlaubten öffentlichen Pfade derselben Origin laden und Link und Bild geschützt mit der
+     Kontaktkarte speichern. Die App speichert die nötigen Angaben für Widerruf und Löschung
+     geschützt und kontogebunden. Sie darf nur die hierfür angelegten Kopien nach bestätigtem
+     Widerruf oder beim App-Start nach Ablauf beziehungsweise nach einem fehlgeschlagenen Vorgang
+     entfernen. Campus-Backend, Strapi, Telemetrie und Protokolle erhalten weder Bild noch Link.
+     `−` versucht den
      serverseitigen Widerruf und löscht die lokale Berechtigung auch dann verifiziert, wenn der
      Server nicht erreichbar ist. Details: [`docs/nextcloud.md`](docs/nextcloud.md).
    - **Feedback** → direkt an die öffentliche API des Gremiensystems des Studierendenrats.
@@ -122,61 +110,55 @@ Diese Datei ist für automatisierte und menschliche Beiträge gleichermaßen ver
      bewusste Aktion öffnet einen zuvor gegen die konfigurierte Origin geprüften Statuslink
      im Browser. Quittungs- und Dokumentlinks werden gleich behandelt. Der native Statusabruf
      sendet den Link als JSON-Body eines `POST`. Details: [`docs/requests.md`](docs/requests.md).
-   - der **HSA-GPT-Chat** (HAWKI, der KI-Dienst der Hochschule Anhalt) → direkt und **nur** zu
-     `https://ki.hs-anhalt.de`. Anmeldung erfolgt mit denselben, bereits hinterlegten
-     Hochschulzugangsdaten über HAWKIs Web-Login (`GET /login`, `POST /req/login`, danach
-     `/logout`; zwischen Login und Logout zusätzlich genau ein `GET /profile` ausschließlich als
-     Quelle des nach dem Login erneuerten CSRF-Tokens und der von HAWKI 2.4 in genau dieser Seite
-     eingebetteten Modellliste `modelsList` samt Standardmodell); das Passwort wird dabei einmalig verwendet, um über HAWKIs eigene
-     Profilfunktion (`POST /req/profile/create-token`) ein persönliches, jederzeit über
-     `POST /req/profile/revoke-token` widerrufbares Sanctum-API-Token zu erzeugen. Gespeichert wird
-     ausschließlich dieses Token und die dabei gelesene, nicht geheime Modellliste (Modell-ID,
-     Bezeichnung, aktiv; nur im Keychain/Keystore neben dem Token, aktualisiert nur durch erneutes
-     Verbinden), **niemals** das Passwort. Fehlt die Modellliste und auch die Modell-Route, wird
-     **keine** Modell-ID geraten, sondern ein klassifizierter Fehler mit Hinweis auf erneutes
-     Verbinden angezeigt. Jede weitere Aktion — Modell-Liste
-     (`GET /api/hawki/v1/ai-models`, bevorzugt, sobald der Server sie anbietet) und Chat-Anfrage (`POST /api/ai-req`; HAWKI registriert diese
-     Route ohne `/hawki/v1`-Präfix, am 2026-10-06 gegen die Live-Instanz bestätigt) — läuft
-     ausschließlich mit diesem Bearer-Token gegen HAWKIs eigene, zustandslose externe API; der
-     Chatverlauf besteht nur im Arbeitsspeicher der App, solange die Ansicht offen ist, und wird
-     nie an ein Campus-Köthen-Backend gesendet oder dort gespeichert. Kein Zugriff auf HAWKIs
-     interne SSE-Streaming-Route, kein E2EE-/Passkey-Schema dieses Diensts, keine Prompt- oder
-     Antwortinhalte in Logs. Das im Quellbaum liegende Modul
-     `apps/mobile/lib/features/hsa_ki/crypto/` (HAWKIs E2EE-Schema, mit Tests) ist von keinem
-     Produktionscode importiert und wird nicht angebunden, solange diese Regel gilt. HSA-GPT ist
-     derzeit in „Mehr“ vorübergehend deaktiviert: Die Modellübernahme aus `/profile` ist auf einem
-     echten Gerät bestätigt (2026-12-02), aber HAWKI 2.4.0 auf `ki.hs-anhalt.de` beantwortet jedes
-     `POST /api/ai-req` serverseitig mit einem Fehler (der Controller reicht nur `model` und
-     `messages` weiter, die Provider-Konverter lesen `payload.stream` ungeprüft). Freigabe erst nach
-     einem Update der Instanz auf HAWKI ≥ 2.5 oder einem entsprechenden Patch durch die Hochschule. Zehn schnelle Taps auf den ausgegrauten Eintrag schalten HSA-GPT auf einem einzelnen Gerät zum Testen frei. HSA-GPT bekommt einen eigenen, expliziten Zustimmungsbildschirm
-     statt einer Checkbox im allgemeinen Ersteinrichtungs-Assistenten, da die Verbindung direkt vom Gerät
-     erfolgt und die Antworten HAWKIs eigene sind, nicht die von Campus Köthen.
+   - **Nextcloud Talk (Chats: Community-Gruppen und Direktchats mit Personen)** → direkt und
+     **nur** zur exakten Origin `https://cloud.hs-anhalt.de`. Anmeldung ausschließlich über Nextcloud Login Flow v2 im
+     Systembrowser, mit eigenem, vom Dateiexplorer getrennten App-Passwort; das zentrale
+     Hochschulpasswort erhält die App nie. App-Passwort und `loginName` liegen ausschließlich im
+     gerätegebundenen Keychain/Keystore (im Hintergrund lesbar, `first_unlock_this_device`).
+     Erlaubt sind Login Flow v2, `cloud/user`, `cloud/capabilities`, der Widerruf des eigenen
+     App-Passworts, die Talk-Endpunkte unter `/ocs/v2.php/apps/spreed/api/{v1,v4}`, die
+     Personensuche `core/autocomplete/get`, die Notifications-API
+     `/ocs/v2.php/apps/notifications/api/v2/notifications` sowie für bewusst gesendete Dateien
+     ein WebDAV-Upload unter `/remote.php/dav/files/{eigene Nutzer-ID}/Talk` und die Freigabe in
+     die Unterhaltung (`shareType=10`). Für den **eigenen Status** sind zusätzlich genau die
+     Pfade der Nextcloud-App `user_status` unter `/ocs/v2.php/apps/user_status/api/v1/`
+     erlaubt: `user_status` (lesen), `user_status/status`, `user_status/message`,
+     `user_status/message/custom`, `user_status/message/predefined` und `predefined_statuses`;
+     nie die Statusliste aller Personen oder der Status einer bestimmten anderen Person. Den
+     Status der Person in einem Direktchat liefert ausschließlich Talks Raumliste
+     (`includeStatus=true`). Status bleiben nur im Arbeitsspeicher und gelangen nicht in den
+     Cache. Keine Redirects mit Zugangsdaten. Die Abschnitte der
+     Chatliste sind Talks eigene Schlagworte (`…/api/v4/tags`, `…/api/v4/room/{token}/tags`) und
+     liegen beim Konto auf der Instanz. Chat-Inhalte, Unterhaltungslisten und Schlagworte liegen
+     auf dem Gerät nur im verschlüsselten `hive_ce`-Cache.
+     **Kein Talk-Inhalt, keine Mitgliedschaft, keine Talk-Kennung außer dem redaktionellen
+     `joinUrl` und keine Talk-Zugangsdaten erreichen ein Campus-Köthen-Backend oder Strapi.**
+     Benachrichtigungen entstehen nur nach ausdrücklichem Opt-in durch einen lokalen
+     Hintergrundabruf ohne Push-Dienst (ADR-0001, Nachtrag vom 05.12.2026). `−` widerruft das
+     App-Passwort serverseitig und löscht die lokalen Daten der Talk-Integration. Für
+     **„Kontaktkarten“** darf die eigene vom aktuell verbundenen Talk-Konto gelieferte Nutzer-ID
+     freiwillig im QR-Code stehen. Empfänger dürfen sie als unbestätigtes Kontaktfeld geschützt
+     auf dem Gerät speichern. Ausschließlich ein bewusst ausgelöster Direktchat über
+     `startDirectChat(userId)` sendet sie an die feste Hochschul-Nextcloud. Scannen und
+     Speichern lösen keinen Chat und keine Nachricht aus. Details:
+     [`docs/community-groups.md`](docs/community-groups.md).
+     Für diese Ausnahmen gilt: **kein** Backend-Proxy, **keine** serverseitige Speicherung, **kein**
+     Analytics-/Logging-Umweg. Zugangsdaten nur im Keychain/Keystore, sensible Inhalte nur
+     verschlüsselt lokal. Dies ist **keine** allgemeine Erlaubnis für beliebige direkte
+     Drittanbieterzugriffe — jede weitere Ausnahme muss hier ausdrücklich ergänzt werden.
 
-   Für diese Ausnahmen gilt: **kein** Backend-Proxy, **keine** serverseitige Speicherung, **kein**
-   Analytics-/Logging-Umweg. Zugangsdaten nur im Keychain/Keystore, sensible Inhalte nur
-   verschlüsselt lokal. Dies ist **keine** allgemeine Erlaubnis für beliebige direkte
-   Drittanbieterzugriffe — jede weitere Ausnahme muss hier ausdrücklich ergänzt werden.
-
-   Die optionale zentrale `UniversityIdentity` ist ausschließlich eine **lokale Eingabehilfe** für
-   Mail, Moodle, Noten und HSA-GPT — **keine** gemeinsame SSO-Sitzung und kein App-/Backend-Konto.
-   Nextcloud verwendet unabhängig davon ausschließlich den Browser-basierten Login Flow v2. Die
-   Identität enthält genau **eine Kennung** (Benutzername oder vollständige Mailadresse) und ein
-   Passwort, wird erst nach ausdrücklicher Bestätigung und erfolgreicher Prüfung durch mindestens
-   einen Dienst gespeichert und liegt nur im gerätegebundenen Keychain/Keystore. Ein reiner
-   Benutzername wird ausschließlich für Mail zu `<Kennung>@hs-anhalt.de` ergänzt; eine eingegebene
-   Mailadresse bleibt unverändert, Moodle, Noten und HSA-GPT erhalten die Kennung unverändert. Das
-   frühere Drei-Feld-Schema wird
-   beim Erkennen vollständig verworfen, nie still migriert. `+` erzeugt nach bewusster Nutzeraktion
-   ausschließlich die dienstbezogene Session beziehungsweise Credential-Kopie; `−` wischt nur
-   diesen Dienst und seinen
-   Cache, nicht die zentrale Identität. Ein Kontowechsel (andere Kennung) verbindet ausschließlich
-   den Dienst, mit dem das neue Konto geprüft wurde; jeder zuvor verknüpfte Dienst wird getrennt
-   und erst nach erneutem `+` des Nutzers mit dem neuen Konto verbunden, HSA-GPT nur über seinen
-   Zustimmungsbildschirm. Eine reine Passwortänderung derselben Kennung erhält die bestehenden
-   Verknüpfungen und verbindet sie mit dem neuen Passwort neu. „Hochschulzugang vollständig löschen“ trennt alle Dienste
-   über deren kanonische Wipes und löscht die zentrale Identität **zuletzt**; bei einem Teilfehler
-   bleibt sie für den sichtbaren, wiederholbaren Retry erhalten. Kein Wert daraus darf in
-   `SharedPreferences`, Hive, öffentlichen Riverpod-State, Campus API, Logs oder Telemetrie gelangen.
+   Die optionale zentrale `UniversityIdentity` ist eine lokale Eingabehilfe für E-Mail,
+   Moodle und Noten. Hochschul-E-Mail-Adresse, Benutzername und Passwort liegen nach
+   bestätigter Speicherung und erfolgreicher Prüfung durch mindestens einen Dienst im
+   gerätegebundenen Keychain/Keystore. E-Mail verwendet die Adresse, Moodle und Noten
+   verwenden den Benutzernamen. Vorhandene Zugangsdaten mit nur einem Identifikator behalten
+   genau dieses Feld. Nextcloud verwendet unabhängig davon den Browser-basierten Login
+   Flow v2. `+` verbindet einen einzelnen Dienst, `−` löscht nur dessen Zugang und Cache.
+   Eine Passwortänderung derselben Identität verbindet ihre vorhandenen Dienste neu. Bei einem
+   Kontowechsel erfordern diese Dienste eine erneute ausdrückliche Verbindung. Beim
+   vollständigen Löschen werden zuerst die Dienste und zuletzt die zentrale Identität gelöscht.
+   Zugangsdaten gehören nicht in SharedPreferences, Hive, öffentlichen Riverpod-State,
+   Campus API, Logs oder Telemetrie.
 
    **Öffentliche Google-Kalender** sind dagegen **öffentliche** Campusdaten und laufen bewusst über
    den **öffentlichen** Backend-Pfad: Der Campus-Worker liest die in Strapi gepflegte öffentliche
@@ -207,10 +189,7 @@ Diese Datei ist für automatisierte und menschliche Beiträge gleichermaßen ver
    Read-only-Token. Kein direkter Zugriff auf Strapi-Tabellen, keine gemeinsame Prisma-Verbindung.
 3. Redaktionelle Inhalte leben in Strapi. Importierte Mensadaten und Sync-Zustände leben in der
    operativen PostgreSQL-Datenbank. Getrennte Datenbanken, getrennte Rollen.
-4. Die Strapi-Adresse kommt aus `STRAPI_BASE_URL`. Einzige Ausnahme im Quellcode: Fehlt die
-   Variable ganz, setzt das Env-Schema des Backends den lokalen Entwicklungswert
-   `http://127.0.0.1:1337`. Alle Compose-Umgebungen (lokal, Test, Produktion) setzen
-   `STRAPI_BASE_URL` beziehungsweise `BACKEND_STRAPI_BASE_URL` explizit.
+4. Die Strapi-Adresse wird über `STRAPI_BASE_URL` konfiguriert.
 5. DEV und PROD unterscheiden sich **nur** durch Environment/Secrets, nie durch Quellcode.
 6. Strapi stellt **keine** unauthentifizierte Content-API bereit. Das Plugin `users-permissions`
    ist bewusst nicht installiert; dadurch existiert keine versehentlich freischaltbare Public
@@ -223,7 +202,7 @@ Diese Datei ist für automatisierte und menschliche Beiträge gleichermaßen ver
 - **Niemals** reale Tokens, Passwörter, SSH-Schlüssel oder private Kontaktdaten in Code, Tests,
   Fixtures, Images, Commits, CI-Logs oder Dokumentation.
 - `.env` ist ignoriert; gepflegt wird ausschließlich `.env.example` mit Platzhaltern.
-- Strukturierte JSON-Logs ohne Secrets und ohne personenbezogene Debug-Dumps.
+- App, Campus API, Worker und Strapi erzeugen keine Anwendungs-, Zugriffs- oder Sync-Metrik-Logs. Strapi-Telemetrie und Docker-Logpersistenz bleiben deaktiviert.
 - CORS kommt aus dem Environment. Keine Wildcard in Produktionskonfiguration.
 - PostgreSQL wird nie öffentlich gebunden.
 - Container laufen als **non-root**.
@@ -264,13 +243,13 @@ Diese Datei ist für automatisierte und menschliche Beiträge gleichermaßen ver
 ## 7. Technische Standards
 
 - TypeScript **strict**. Kein `any` ohne begründeten, kommentierten Ausnahmefall.
-- Node.js 24.x, repositoryweit exakt über `.node-version` und `.nvmrc` gepinnt. pnpm-Workspace
+- Node.js 26.x, repositoryweit exakt über `.node-version` und `.nvmrc` gepinnt. pnpm-Workspace
   mit Lockfile; `--frozen-lockfile` in CI.
 - Öffentliche DTOs leaken **keine** Strapi-Internas (`data`, `attributes`, `documentId`,
   `populate`-Metadaten) und keine internen Fremd-IDs wie WebUntis-IDs, `location_id` oder eine
-  Google-Kalender-ID als eigenständiges Feld. Bewusste, in `docs/api.md` dokumentierte Ausnahme:
-  Mensa-Gerichte tragen als `id` die Gericht-ID und als `counterId` die Ausgabestellen-ID von
-  meine-mensa. Die App behandelt `id` als undurchsichtige Zeichenkette und nutzt `counterId` nicht.
+  Google-Kalender-ID als eigenständiges Feld. Einzige Ausnahme mit Talk-Kennung ist, analog zur
+  `googleOpenUrl`, das redaktionelle Feld `joinUrl` (`https://cloud.hs-anhalt.de/call/<token>`)
+  der Community-Kennzeichnungen unter `/v1/community/group-flags`.
 - Query-Parameter werden validiert und begrenzt (insbesondere `pageSize` und Datumsbereiche).
 - Flutter: Riverpod, go_router, dio, `hive_ce` für den Inhaltscache.
   `SharedPreferences` **nur** für kleine skalare Einstellungen — kein JSON-Großspeicher.

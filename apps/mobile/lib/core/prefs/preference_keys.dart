@@ -68,6 +68,10 @@ abstract final class PreferenceKeys {
   /// use, absent/`0` otherwise. Stored as an int flag.
   static const String mailDownloadAttachments = 'mail.downloadAttachments.v1';
 
+  /// How much of each mail the message list shows: `compact`, `standard` or
+  /// `comfortable`; absent means `standard`.
+  static const String mailListDensity = 'mail.listDensity.v1';
+
   /// Current schema version of the channel subscription store.
   static const int channelStoreCurrentVersion = 1;
 
@@ -76,10 +80,6 @@ abstract final class PreferenceKeys {
   /// subscriptions this is a content filter the reader dips in and out of,
   /// not a standing preference, so there is no seen-slugs ledger.
   static const String newsTagFilterSelected = 'news.tags.filter.selected.v1';
-
-  /// The news feed's sort order: `newest` (server order, default) or
-  /// `chronological` (event posts by start, then the rest). A scalar.
-  static const String newsFeedSort = 'news.feed.sort.v1';
 
   // --- Personalisation (mobile-first redesign) -----------------------------
 
@@ -155,10 +155,6 @@ abstract final class PreferenceKeys {
   /// Current schema version of the event source filter store.
   static const int eventSourceStoreCurrentVersion = 1;
 
-  /// The event overview's sort order (`EventSortOrder.storageValue`):
-  /// `chronological` (default when absent or unknown) or `newestFirst`.
-  static const String eventSortOrder = 'events.sort.v1';
-
   /// `1` while the "Meine gemerkten Events" calendar switch is on. Off by
   /// default — it is an optional, opt-in source, not one of the three
   /// classic calendar sources every install starts with.
@@ -215,6 +211,12 @@ abstract final class PreferenceKeys {
   static const String notificationCategoriesDisabled =
       'notifications.categories.off.v1';
 
+  /// The off-by-default categories (N7 `talk.message`) the reader switched
+  /// ON, as category storage values. An on-set, unlike
+  /// [notificationCategoriesDisabled], because these must start switched off.
+  static const String notificationCategoriesEnabledOptIn =
+      'notifications.categories.on.v1';
+
   /// Default lead for public/saved event reminders, in minutes.
   static const String notificationEventReminderMinutes =
       'notifications.eventReminder.minutes.v1';
@@ -223,12 +225,6 @@ abstract final class PreferenceKeys {
   /// `-1` means no reminder for that event.
   static const String notificationEventReminderOverrides =
       'notifications.eventReminder.overrides.v1';
-
-  /// Bounded `styleKey=ARGB` overrides for calendar content colours.
-  /// `1` after the developer option on the disabled HSA-GPT entry (ten quick
-  /// taps) switched the module on for this installation. A tester's own
-  /// switch, never set by the app.
-  static const String hsaKiDeveloperUnlock = 'dev.hsaKi.unlocked.v1';
 
   /// `1` after the developer option in the grades area (ten quick taps)
   /// switched the legacy HIS-QIS portal back on for this installation. A
@@ -273,4 +269,43 @@ abstract final class PreferenceKeys {
   /// sources (news, calendars, timetable); throttles them to about hourly.
   static const String backgroundPublicRefreshedAt =
       'background.publicRefresh.at.v1';
+
+  // --- Chats (Nextcloud Talk) -----------------------------------------------
+
+  /// Order of the chat list: `activity`, `name` or `unread`.
+  static const String chatsSort = 'chats.sort.v1';
+
+  /// `0` when favourites are no longer kept on top. Absent means on.
+  static const String chatsFavoritesFirst = 'chats.favoritesFirst.v1';
+
+  /// Order of the saved contact cards: `newest`, `oldest`, `name` or
+  /// `name-desc`.
+  static const String contactsSort = 'contacts.sort.v1';
+
+  /// Retired: `1` while archived chats were shown in the list. They now have
+  /// a screen of their own; the key is only kept so a reset still clears a
+  /// value an older version stored.
+  static const String chatsShowArchived = 'chats.showArchived.v1';
+
+  /// How tightly the chat list is set: `comfortable`, `standard`, `compact`.
+  static const String chatsListDensity = 'chats.listDensity.v1';
+
+  /// How tightly messages in a chat are set, same values.
+  static const String chatsMessageDensity = 'chats.messageDensity.v1';
+
+  /// The colour of all chats: `app` or an accent family.
+  static const String chatsColour = 'chats.colour.v1';
+
+  /// The wallpaper of all chats: `none`, `preset:<id>` or `custom:<id>`
+  /// (a random file id, never a chat).
+  static const String chatsWallpaper = 'chats.wallpaper.v1';
+
+  /// The blocks of the Start page, in order (`shortcuts`, `today`, …).
+  static const String startBlocks = 'start.blocks.v1';
+
+  /// The areas the shortcuts on the Start page open, as module ids.
+  static const String startShortcuts = 'start.shortcuts.v1';
+
+  /// Which counts "Ungelesen & Aufgaben" shows: mail, chats, todos.
+  static const String startCounts = 'start.counts.v1';
 }

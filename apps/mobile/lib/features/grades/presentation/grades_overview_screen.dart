@@ -7,11 +7,11 @@ import "package:campus_koethen/core/theme/app_icons.dart";
 
 import '../../../core/documents/app_document.dart';
 import '../../../core/documents/document_viewer_screen.dart';
-import '../../document_wallet/domain/wallet_document.dart';
-import '../../document_wallet/presentation/wallet_save_action.dart';
 import '../../../core/links/safe_link_launcher.dart';
 import '../../../core/locale/formatters.dart';
 import '../../../core/theme/app_dimensions.dart';
+import '../../../core/theme/app_metrics.dart';
+import '../../../core/widgets/list_row_divider.dart';
 import '../../../core/widgets/state_views.dart';
 import '../../../core/widgets/status_banner.dart';
 import '../../../l10n/l10n.dart';
@@ -237,18 +237,12 @@ class _GradesOverviewScreenState extends ConsumerState<GradesOverviewScreen> {
             }
           },
           itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-            if (activePortal != null &&
-                !ref.read(gradePortalUnavailableProvider(activePortal)))
+            if (activePortal != null)
               PopupMenuItem<String>(
                 value: 'openPortal',
                 child: Text(l10n.gradesOpenPortalLink),
               ),
-            // Only while both portals are on: by default HIS-QIS is switched
-            // off, so there is nothing to switch to.
-            if (activePortal != null &&
-                !ref.read(
-                  gradePortalUnavailableProvider(_otherPortal(activePortal)),
-                ))
+            if (activePortal != null)
               PopupMenuItem<String>(
                 value: 'switchPortal',
                 child: Text(l10n.gradesSwitchPortalAction),
@@ -326,10 +320,10 @@ class _GradesOverviewScreenState extends ConsumerState<GradesOverviewScreen> {
         if (projection.hasAverage) _AverageTile(average: projection.average!),
         if (view.error != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
+            padding: EdgeInsets.fromLTRB(
+              context.metrics.screenPadding,
               0,
-              AppSpacing.lg,
+              context.metrics.screenPadding,
               AppSpacing.sm,
             ),
             child: StatusBanner(
@@ -369,10 +363,10 @@ class _GradesOverviewScreenState extends ConsumerState<GradesOverviewScreen> {
         itemBuilder: (BuildContext context, int index) => switch (rows[index]) {
           _StaticRow(:final Widget child) => child,
           _ModuleHeadingRow(:final String title) => Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
+            padding: EdgeInsets.fromLTRB(
+              context.metrics.screenPadding,
               AppSpacing.md,
-              AppSpacing.lg,
+              context.metrics.screenPadding,
               AppSpacing.xs,
             ),
             child: Text(title, style: Theme.of(context).textTheme.titleSmall),
@@ -384,7 +378,7 @@ class _GradesOverviewScreenState extends ConsumerState<GradesOverviewScreen> {
                 entry: entry,
                 onTap: () => showGradeDetailSheet(context, entry),
               ),
-              const Divider(height: 1),
+              const ListRowDivider(),
             ],
           ),
         },
@@ -469,10 +463,10 @@ class _Header extends StatelessWidget {
             AppDateFormats.dateTime(view.lastSuccessfulSync!, locale),
           );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
+      padding: EdgeInsets.fromLTRB(
+        context.metrics.screenPadding,
         AppSpacing.md,
-        AppSpacing.lg,
+        context.metrics.screenPadding,
         AppSpacing.sm,
       ),
       child: Column(
@@ -508,10 +502,10 @@ class _ExamReportsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final AppLocalizations l10n = context.l10n;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
+      padding: EdgeInsets.fromLTRB(
+        context.metrics.screenPadding,
         0,
-        AppSpacing.lg,
+        context.metrics.screenPadding,
         AppSpacing.md,
       ),
       child: Column(
@@ -547,7 +541,6 @@ class _ExamReportRowState extends ConsumerState<_ExamReportRow> {
   String? _error;
 
   Future<void> _generate() async {
-    final NavigatorState navigator = Navigator.of(context);
     setState(() {
       _busy = true;
       _error = null;
@@ -566,21 +559,7 @@ class _ExamReportRowState extends ConsumerState<_ExamReportRow> {
             bytes: bytes,
             sizeBytes: bytes.length,
           );
-          final WalletDocumentKind? walletKind = walletKindForExamReportLabel(
-            widget.offer.label,
-          );
-          await navigator.push(
-            MaterialPageRoute<void>(
-              builder: (BuildContext _) => DocumentViewerScreen(
-                document: document,
-                actions: walletKind == null
-                    ? const <Widget>[]
-                    : <Widget>[
-                        WalletSaveAction(kind: walletKind, document: document),
-                      ],
-              ),
-            ),
-          );
+          await openDocumentViewer(context, document);
         case ExamReportTooLarge():
           setState(() => _error = l10n.gradeExamReportErrorTooLarge);
         case ExamReportUnavailable(:final reason):

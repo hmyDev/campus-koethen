@@ -355,6 +355,12 @@ List<DateTime> monthWeekStarts(DateTime day) {
   return starts;
 }
 
+ExchangeCalendarQuery exchangeCalendarQueryForWeeks(List<DateTime> weeks) =>
+    ExchangeCalendarQuery(
+      from: weeks.first,
+      to: TimetableWeek.shift(weeks.last, TimetableWeek.lengthInDays - 1),
+    );
+
 /// Inclusive date bounds for the rolling calendar list.
 @immutable
 class CalendarDateWindow {
@@ -490,10 +496,7 @@ final _calendarMonthDataProvider = Provider.family<CalendarData, DateTime>((
     publicCalendarEntries: publicEnabled
         ? ref.watch(calendarEventMonthEntriesProvider(anchor))
         : _noPublicEntries,
-    exchangeWindow: CalendarDateWindow(
-      from: weeks.first,
-      to: TimetableWeek.shift(weeks.last, TimetableWeek.lengthInDays - 1),
-    ),
+    exchangeQuery: exchangeCalendarQueryForWeeks(weeks),
   );
 }, isAutoDispose: true);
 
@@ -542,119 +545,12 @@ final _calendarListDataProvider = Provider.family<CalendarData, DateTime>((
         ? ref.watch(calendarEventListEntriesProvider(today))
         : _noPublicEntries,
     windowFrom: today,
-    exchangeWindow: listWindow,
-  );
-}, isAutoDispose: true);
-
-/// A one-shot export view over every enabled source and its complete known
-/// range. Backend sources use their advertised absolute bounds (including
-/// history) instead of the list view's rolling "from today" window. Personal
-/// Exchange has no advertised retention contract, so its explicit export
-/// window is one year back through two years ahead.
-final Provider<CalendarData>
-calendarExportDataProvider = Provider<CalendarData>((Ref ref) {
-  final DateTime today = calendarDayKey(ref.watch(calendarClockProvider).now());
-  final Set<CalendarSource> enabled = ref.watch(calendarEnabledSourcesProvider);
-  final String? groupId = ref.watch(selectedTimetableGroupIdProvider);
-  final bool timetableEnabled = enabled.contains(CalendarSource.timetable);
-  final AsyncValue<Loaded<TimetableStatus>>? timetableStatus =
-      !timetableEnabled || groupId == null
-      ? null
-      : ref.watch(timetableStatusProvider);
-
-  final List<CalendarDateWindow> timetableRanges;
-  bool timetableFeatureDisabled = false;
-  if (!timetableEnabled || groupId == null) {
-    timetableRanges = const <CalendarDateWindow>[];
-  } else if (timetableStatus?.value case final Loaded<TimetableStatus> status) {
-    timetableFeatureDisabled = !status.value.featureEnabled;
-    timetableRanges = timetableFeatureDisabled
-        ? const <CalendarDateWindow>[]
-        : splitCalendarWindow(
-            _absoluteOrFallbackWindow(
-              today,
-              status.value.coveredFrom,
-              status.value.coveredTo,
-            ),
-            42,
-          );
-  } else if (timetableStatus?.hasError ?? false) {
-    // The compact status endpoint normally supplies the absolute sync bounds.
-    // If it is unavailable, still try the documented rolling fallback instead
-    // of silently exporting no timetable at all. The error remains visible in
-    // CalendarData so the caller can label the result as partial.
-    timetableRanges = splitCalendarWindow(
-      _absoluteOrFallbackWindow(today, null, null),
-      42,
-    );
-  } else {
-    timetableRanges = const <CalendarDateWindow>[];
-  }
-
-  final AsyncValue<Loaded<List<CalendarEntry>>> publicEntries;
-  if (!enabled.contains(CalendarSource.publicCalendar)) {
-    publicEntries = _noPublicEntries;
-  } else {
-    final AsyncValue<Loaded<List<PublicCalendar>>> catalogue = ref.watch(
-      publicCalendarsCatalogProvider,
-    );
-    final Loaded<List<PublicCalendar>>? loaded = catalogue.value;
-    if (loaded != null) {
-      publicEntries = ref.watch(
-        calendarEventRangeEntriesProvider(
-          _absoluteOrFallbackWindow(today, loaded.meta.from, loaded.meta.to),
-        ),
-      );
-    } else if (catalogue.hasError) {
-      publicEntries = AsyncError<Loaded<List<CalendarEntry>>>(
-        catalogue.error!,
-        catalogue.stackTrace ?? StackTrace.current,
-      );
-    } else {
-      publicEntries = const AsyncLoading<Loaded<List<CalendarEntry>>>();
-    }
-  }
-
-  return _buildCalendarData(
-    ref,
-    timetableWeekStarts: const <DateTime>[],
-    timetableRanges: timetableRanges,
-    timetableMetadataLoading:
-        timetableEnabled &&
-        groupId != null &&
-        (timetableStatus?.isLoading ?? false),
-    timetableMetadataError:
-        timetableEnabled &&
-        groupId != null &&
-        (timetableStatus?.hasError ?? false),
-    timetableFeatureDisabled: timetableFeatureDisabled,
-    publicCalendarEntries: publicEntries,
-    exchangeWindow: CalendarDateWindow(
-      from: DateTime(today.year - 1, today.month, today.day),
-      to: DateTime(today.year + 2, today.month, today.day),
+    exchangeQuery: ExchangeCalendarQuery(
+      from: listWindow.from,
+      to: listWindow.to,
     ),
   );
 }, isAutoDispose: true);
-
-CalendarDateWindow _absoluteOrFallbackWindow(
-  DateTime today,
-  String? availableFrom,
-  String? availableTo,
-) {
-  final DateTime? from = _metadataDay(availableFrom);
-  final DateTime? to = _metadataDay(availableTo);
-  if (from != null && to != null && !to.isBefore(from)) {
-    return CalendarDateWindow(from: from, to: to);
-  }
-  return CalendarDateWindow(from: today, to: TimetableWeek.shift(today, 119));
-}
-
-DateTime? _metadataDay(String? value) {
-  final DateTime? parsed = value == null ? null : DateTime.tryParse(value);
-  return parsed == null
-      ? null
-      : DateTime(parsed.year, parsed.month, parsed.day);
-}
 
 CalendarData _buildCalendarData(
   Ref ref, {
@@ -662,10 +558,8 @@ CalendarData _buildCalendarData(
   required AsyncValue<Loaded<List<CalendarEntry>>> publicCalendarEntries,
   List<CalendarDateWindow>? timetableRanges,
   bool timetableMetadataLoading = false,
-  bool timetableMetadataError = false,
-  bool timetableFeatureDisabled = false,
   DateTime? windowFrom,
-  CalendarDateWindow? exchangeWindow,
+  required ExchangeCalendarQuery exchangeQuery,
 }) {
   final Set<CalendarSource> enabled = ref.watch(calendarEnabledSourcesProvider);
   final TimetableLessonInfoFilter lessonInfoFilter = ref.watch(
@@ -678,7 +572,7 @@ CalendarData _buildCalendarData(
   // --- Source 1: timetable (Campus API), one week provider per visible week.
   final List<CalendarEntry> timetableEntries = <CalendarEntry>[];
   bool timetableLoading = timetableMetadataLoading;
-  bool timetableError = timetableMetadataError;
+  bool timetableError = false;
   bool needsGroup = false;
   CalendarTimetableState timetableState = CalendarTimetableState.hidden;
   if (enabled.contains(CalendarSource.timetable)) {
@@ -706,13 +600,8 @@ CalendarData _buildCalendarData(
         needsGroup = true;
         timetableState = CalendarTimetableState.needsGroup;
       }
-    } else if (timetableFeatureDisabled) {
-      timetableLoading = false;
-      timetableState = CalendarTimetableState.disabled;
     } else {
-      timetableState = timetableMetadataError
-          ? CalendarTimetableState.unavailable
-          : timetableMetadataLoading
+      timetableState = timetableMetadataLoading
           ? CalendarTimetableState.loading
           : CalendarTimetableState.ready;
       void takeLoaded(Loaded<Timetable> loaded, String groupId) {
@@ -930,11 +819,9 @@ CalendarData _buildCalendarData(
   final List<CalendarEntry> exchangeEntries = <CalendarEntry>[];
   bool exchangeLoading = false;
   bool exchangeError = false;
-  if (exchangeEnabled && exchangeConnected && exchangeWindow != null) {
+  if (exchangeEnabled && exchangeConnected) {
     final AsyncValue<List<ExchangeCalendarEvent>> exchange = ref.watch(
-      exchangeCalendarEventsProvider(
-        ExchangeCalendarQuery(from: exchangeWindow.from, to: exchangeWindow.to),
-      ),
+      exchangeCalendarEventsProvider(exchangeQuery),
     );
     exchange.when(
       data: (List<ExchangeCalendarEvent> events) {

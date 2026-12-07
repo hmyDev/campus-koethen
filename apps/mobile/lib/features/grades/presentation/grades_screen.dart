@@ -8,12 +8,9 @@ import "package:campus_koethen/core/theme/app_icons.dart";
 import '../../../core/widgets/state_views.dart';
 import '../../../l10n/l10n.dart';
 import '../application/grade_account_controller.dart';
-import '../application/grades_providers.dart';
-import '../domain/grade_portal.dart';
 import 'grade_messages.dart';
 import 'grade_setup_screen.dart';
 import 'grades_overview_screen.dart';
-import 'legacy_qis_unavailable_screen.dart';
 
 /// Entry point of the grades area at `/more/grades`.
 ///
@@ -50,10 +47,6 @@ class GradesScreen extends ConsumerWidget {
         ),
       ),
       data: (GradeAccountState state) {
-        final GradePortal? portal = state.activePortal;
-        final bool legacyQisIsBlocked =
-            portal != null && ref.watch(gradePortalUnavailableProvider(portal));
-        if (legacyQisIsBlocked) return const LegacyQisUnavailableScreen();
         return state.isSignedIn
             ? const GradesOverviewScreen()
             : const GradeSetupScreen();

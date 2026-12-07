@@ -353,7 +353,7 @@ ohne Gerät prüfbar ist (§ 3); die Matrix unten steht weiterhin offen.
 
 ## 5. Grenzen, die bleiben
 
-1. **Ohne Hintergrund-Abgleich muss die App gelegentlich geöffnet werden.** Neu geplant wird dann nur, wenn die App läuft. Mit dem Abgleich (§ 6) geschieht das etwa alle 10 bis 15 Minuten, sofern das Betriebssystem den Lauf zulässt.
+1. **Die App plant Termine aus dem letzten bekannten Stand.** Aktualisierte Quellen gehen beim nächsten Abruf in die Planung ein. Der optionale Mail-Job hat eine eigene Zustellung.
 2. **Änderungen nach der Planung schlagen erst mit dem nächsten Abruf durch.** Keine Echtzeitgarantie.
 3. **Eine bereits zugestellte Benachrichtigung ist nicht zurückholbar.**
 4. **Verpasste Zeitpunkte werden nicht nachgeholt.** Eine Erinnerung an gestern ist Lärm.
@@ -368,31 +368,46 @@ ohne Gerät prüfbar ist (§ 3); die Matrix unten steht weiterhin offen.
     Ein auf Deutsch favorisiertes Gericht passt deshalb nicht auf den englischen Speiseplan;
     Gerichtsnamen werden nicht maschinell übersetzt (AGENTS.md § 6).
 
-## 6. Hintergrund-Abgleich (ADR-0002)
+## 6. E-Mail-Abgleich im Hintergrund
 
-Seit [ADR-0002](adr/0002-hintergrund-abgleich.md) ruft die App periodisch im Hintergrund E-Mail,
-Moodle und öffentliche Quellen ab und plant alle lokalen Erinnerungen neu. Es gibt weiterhin keinen
-Push-Server.
+Android JobScheduler und iOS BGAppRefreshTask prüfen optional direkt beim
+Mailserver auf neue E-Mails. Betriebssystem und Energiespareinstellungen
+bestimmen den tatsächlichen Ausführungszeitpunkt. Der Hinweis ist neutral und
+führt zum Posteingang. Er enthält weder Absender noch Betreff, Vorschau oder
+Nachrichtenkennung. Der Abgleich verwendet einen lokalen verschlüsselten
+IMAP-Zählerstand, um doppelte Meldungen zu vermeiden.
 
-| Punkt         | Wert                                                                                                                                                                                                  |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Takt          | Android WorkManager, Periode 15 Minuten mit 5 Minuten Flex-Fenster: Beginn 10 bis 15 Minuten nach dem vorigen Lauf. iOS: `BGAppRefreshTask`, frühester Beginn 10 Minuten, im Alltag deutlich seltener |
-| Schalter      | „Im Hintergrund aktualisieren“ in den Benachrichtigungseinstellungen, standardmäßig an. Der Job ist nur registriert, wenn E-Mail oder Moodle verbunden oder Benachrichtigungen eingeschaltet sind     |
-| Schritte      | `mail` → `moodle` → `public` (höchstens etwa stündlich) → `plan`. Ein fehlgeschlagener Schritt stoppt die anderen nicht; nach 8 Minuten endet der Lauf                                                |
-| E-Mail        | eine neue Nachricht: Absender und Betreff nur lokal, gekürzt, Android-Sichtbarkeit „private“; mehrere: nur die Anzahl. Ein abgelehntes Passwort sperrt weitere Anmeldungen, bis neu angemeldet wird   |
-| Zwei Prozesse | Lebt die App im selben Prozess, führt **sie** den Lauf aus (`ForegroundBridge`). Sonst öffnet der Lauf die verschlüsselten Caches selbst und schließt sie wieder                                      |
-| Nicht erlaubt | Exchange-Termine in Benachrichtigungen oder Widget, Nachrichtentext, Logs mit Inhalten                                                                                                                |
+Andere Quellen werden beim Öffnen, bei expliziter Aktualisierung oder im
+Vordergrund abgeglichen. Die lokale Vorschauplanung kann bereits geplante
+Erinnerungen durch das Betriebssystem zustellen lassen. Exchange-Termine
+werden weder in Widgets angezeigt noch für Erinnerungen verwendet.
 
-### Manuelle Geräteabnahme
+## 7. Generischer Hintergrundabruf (Nachtrag zu ADR-0001 vom 05.12.2026)
 
-Die Automatiktests prüfen die Logik. Das Verhalten des Betriebssystems prüft nur ein Gerät:
+Neben dem Mailjob gibt es einen zweiten nativen Läufer, der nicht an einen Dienst gebunden ist:
 
-1. `flutter test integration_test/background_sync_device_check_test.dart -d DEVICE` — der komplette
-   Lauf ohne Fenster läuft durch (Stand 16. Oktober 2026: auf dem Android-Emulator, API 36, grün).
-2. Android: Mail verbinden, App aus der Übersicht wischen, eine Testmail an das Konto senden. Innerhalb
-   von etwa 15 Minuten erscheint der Hinweis; mit Energiesparmodus später.
-3. iOS: dasselbe, mit Geduld. Ein Lauf kann Stunden dauern; Xcode „Simulate Background Fetch“ löst
-   ihn sofort aus.
-4. Schalter ausschalten: kein weiterer Lauf (Android: `adb shell dumpsys jobscheduler` zeigt keinen
-   Job `dev.erikengler.campuskoethen.background-sync`).
-5. Falsches Mailpasswort: nach der ersten Ablehnung keine weitere Anmeldung durch Hintergrundläufe.
+| Plattform | Mechanismus                                             | Kennung                                                          |
+| --------- | ------------------------------------------------------- | ---------------------------------------------------------------- |
+| Android   | `JobScheduler`, periodisch 15 min, Netz erforderlich    | `BackgroundRefreshJobService`, Job-ID `0x42475246`               |
+| iOS       | `BGAppRefreshTask`, frühester Start nach 15 min         | `$(PRODUCT_BUNDLE_IDENTIFIER).background-refresh`                |
+| Dart      | Einstiegspunkt `backgroundRefreshEntryPoint` (headless) | Kanal `campus_koethen/background_refresh`, Aufgabenregistrierung |
+
+- Der Läufer startet eine headless Flutter-Engine und führt nacheinander alle **registrierten
+  Aufgaben** aus (`lib/core/background/background_refresh_tasks.dart`). Heute ist das nur
+  `talk.notifications`. Mail und Moodle können sich später registrieren; ihre Anbindung gehört
+  nicht zu diesem Nachtrag.
+- Der Job ist nur eingeplant, solange mindestens eine Aufgabe aktiv ist (Talk: angemeldet **und**
+  Schalter „Benachrichtigungen für Gruppen-Chats“ an **und** globales Opt-in erteilt).
+- Laufzeitgrenze 27 s wie beim Mailjob; danach wird der Lauf beendet und beim nächsten Termin neu
+  versucht.
+- N7 `talk.message` (Kanal `talk_channel`, Präfix `n7`) ist eine sofortige Meldung ohne Planer.
+  Titel und Text sind Betreff und Nachricht der von Nextcloud gelieferten Talk-Benachrichtigung. Ist
+  die Unterhaltung in Talk als sensibel markiert oder unbekannt, erscheint nur ein allgemeiner Text.
+  Der erste Lauf nach dem Einschalten merkt sich nur die vorhandenen Kennungen (keine Hinweise);
+  danach höchstens fünf Hinweise pro Lauf.
+  Bereits gemeldete Benachrichtigungskennungen merkt sich die App verschlüsselt lokal (höchstens
+  500).
+- Die tatsächliche Verzögerung bestimmt das Betriebssystem: Android meist 15 bis 60 Minuten, im
+  Energiesparmodus länger; iOS ohne festes Intervall und nach dem Wegwischen im App-Umschalter
+  gar nicht. Die Einstellung sagt das offen und empfiehlt für sofortige Hinweise die offizielle
+  Talk-App.

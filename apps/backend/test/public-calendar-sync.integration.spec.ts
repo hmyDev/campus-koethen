@@ -390,7 +390,7 @@ describe('PublicCalendarSyncService (integration)', () => {
       expect(await prisma.publicCalendarEvent.count()).toBe(1);
     });
 
-    it('keeps past occurrences for one year after they ended, then removes them', async () => {
+    it('keeps past occurrences outside the import window', async () => {
       await seedReadyCalendar();
       const calendar = await prisma.publicCalendar.findUniqueOrThrow({
         where: { slug: 'beispielkalender-a' },
@@ -416,7 +416,7 @@ describe('PublicCalendarSyncService (integration)', () => {
       const keys = (await prisma.publicCalendarEvent.findMany({ select: { occurrenceKey: true } }))
         .map((row) => row.occurrenceKey)
         .sort();
-      expect(keys).not.toContain('vor-400-tagen');
+      expect(keys).toContain('vor-400-tagen');
       expect(keys).toContain('vor-300-tagen');
     });
   });

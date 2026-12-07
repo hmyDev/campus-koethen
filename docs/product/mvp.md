@@ -50,7 +50,7 @@ Studierende am Campus Köthen erhalten in einer App:
 3. **Mensapläne** beider Köthener Mensen mit fester Filtertaxonomie für Ernährungsweise und
    Allergene.
 4. **Kontakte** zu Anlaufstellen, funktional statt personenzentriert.
-5. **Persönliche Dienste** — Studentenpostfach, Notenspiegel, Moodle und Nextcloud — jeweils direkt vom Gerät
+5. **Persönliche Dienste** — Studentenpostfach, Notenspiegel, Moodle, Nextcloud und Community-Gruppen über Nextcloud Talk — jeweils direkt vom Gerät
    zum offiziellen Anbieter, ohne dass ein Server dieses Projekts beteiligt ist.
 
 Die App funktioniert **ohne Nutzerkonto bei diesem Projekt**. Alle Präferenzen bleiben auf dem
@@ -67,6 +67,17 @@ damit die App das Hochschulpasswort nie erhält und nur ein widerrufbares App-Pa
 ## 3. Umfang
 
 ### 3.1 Enthalten
+
+**Start**
+
+- Eine konfigurierbare Übersicht „Start" ist bei Neuinstallationen der erste Tab
+  (Standardleiste **Start · News · Chats · E-Mail · Mehr**). Ihre vier Bausteine — Shortcuts in
+  bis zu acht Bereiche, „Heute", „Mensa heute", „Ungelesen & Aufgaben" — lassen sich aus- und
+  einblenden und umsortieren; in „Ungelesen & Aufgaben" sind E-Mail, Chats und Aufgaben einzeln
+  wählbar, die gewählten Shortcuts lassen sich am Griff in eine neue Reihenfolge ziehen. Sie liest nur, was die Bereiche selbst schon halten.
+- Jeder Bereich lässt sich in die Navigationsleiste legen, auch Kontaktkarten und Einstellungen;
+  „Über die App" steht im Block „Rechtliches" am Ende von „Mehr". Bestehende Installationen
+  behalten ihre Leiste, „Start" erscheint für sie unter „Mehr".
 
 **Öffentliche Inhalte über die Campus API**
 
@@ -91,6 +102,9 @@ damit die App das Hochschulpasswort nie erhält und nur ein widerrufbares App-Pa
 - **Öffentliche Google-Kalender** über deren öffentlichen ICS-Feed, redaktionell in Strapi
   gepflegt — vollständig umgesetzt, aber über `PUBLIC_CALENDAR_ENABLED` **standardmäßig
   deaktiviert**; ohne Google API Key, ohne OAuth, ohne Anbindung persönlicher Google-Konten
+- **Hochschulsport**: Kursübersicht der drei Standorte mit nötiger Karte, Zielgruppe und Link zur
+  Buchung auf anny. Der Worker liest die öffentliche Liste von anny, die App liest sie über die
+  Campus API; gebucht wird ausschließlich auf anny im Browser ([sports.md](../sports.md))
 
 **Quellenübergreifender Kalender**
 
@@ -117,23 +131,24 @@ damit die App das Hochschulpasswort nie erhält und nur ein widerrufbares App-Pa
   Server-Ordner, serverseitige Suche über IMAP SEARCH, Anhänge anzeigen und in der App öffnen,
   optional lesender Exchange-Standardkalender ohne persistenten Termincache,
   Verfassen, Antworten und Allen antworten — reiner Text
-- **Notenspiegel** (HISinOne; HIS-QIS nativ gesperrt): Notenübersicht mit Detailansicht,
-  verschlüsselter lokaler Cache, 24-Stunden-Regel mit manueller Übersteuerung. Ein bestehendes
-  HIS-QIS-Konto kann nur gelöscht oder bewusst im Browser geöffnet werden. Auf HISinOne zusätzlich **nur
-  lesend**: die drei festen Bescheinigungs-Druck-Buttons direkt auf der Notenübersichtsseite
-  (volle Formularabgabe, kein AJAX) sowie eine Seite „Studienservice" mit mehreren per Voll-POST
-  gewechselten Tabs: Bescheinigungsübersicht, Personendaten (inkl. Hörerstatus) und Kontaktdaten,
-  Studiengangsübersicht, sowie ein aus den Zahlungen abgeleiteter Rückmeldehinweis — dieselben
-  Zugangsdaten, kein zweiter Login. Bescheinigungen werden — aus beiden Quellen — zweistufig
-  abgerufen: zuerst `sscportal.ssc.hs-anhalt.de/qisserver/rds?state=docdownload`, das per
-  Redirect weiter auf die separate Origin `untrust-sscportal.ssc.hs-anhalt.de` desselben
-  Pfads/Zustands führt; keine Prüfungsanmeldung, keine Adressänderung, keine sonstige Mutation
+- **Notenspiegel** (HISinOne und HIS-QIS): Notenübersicht mit Detailansicht,
+  verschlüsselter lokaler Cache, 24-Stunden-Regel mit manueller Übersteuerung. HISinOne bietet
+  bis zu drei feste Bescheinigungs-Druck-Buttons auf der Notenübersichtsseite. Die PDF-Abfrage
+  verwendet die Formularabgabe des Portals und den Downloadpfad
+  `sscportal.ssc.hs-anhalt.de/qisserver/rds?state=docdownload`. Dieser leitet auf denselben Pfad
+  und Zustand unter `untrust-sscportal.ssc.hs-anhalt.de` weiter. Die App ändert keine Portaldaten.
 - **Moodle**: Kurse, Materialien, Aufgaben mit Abgabestatus, Ankündigungen und Deadlines —
   **ausschließlich lesend**, verschlüsselter lokaler Cache, 24-Stunden-Regel; optional eine
   datensparsame lokale Fristerinnerung mit wählbarem Vorlauf
 - **Nextcloud-Dateiexplorer** (`cloud.hs-anhalt.de`): Login Flow v2 im Systembrowser, Ordnernavigation
   und bewusstes Laden von Dateien bis 25 MiB über WebDAV — **ausschließlich lesend**, ohne
   persistenten Datei- oder Metadatencache. Das App-Passwort liegt nur im Keychain/Keystore.
+- **Chats und Community-Gruppen** über Nextcloud Talk (`cloud.hs-anhalt.de`, eigenes App-Passwort
+  per Login Flow v2): Verzeichnis offener Gruppen mit Standort- und Kategoriefilter, Empfehlungen
+  der Studierendenschaft, Beitritt, Direktchats mit Personen, Chatliste mit Reitern, Suche, Filter
+  und einklappbaren Abschnitten (Talk-Schlagworte, auch in Talk im Browser sichtbar), Chat, eigene Gruppen mit
+  Gruppenregeln und zweitem Moderator, Tags bearbeiten, Melden über das Feedback-Formular und
+  optionale lokale Hinweise ohne Push-Dienst ([community-groups.md](../community-groups.md))
 - **Zentraler Hochschulzugang**: optionale lokale Eingabehilfe für Mail, Moodle und Noten mit
   getrennten `+`-/`−`-Aktionen; keine gemeinsame Sitzung und kein Campus-Backend-Konto
 - **Ersteinrichtung**: eigener Kalender-Schritt für Stundenplan, Moodle-Fristen, Exchange-Termine,
@@ -188,12 +203,15 @@ Forenantworten; keine generische „beliebige Funktion aufrufen"-Schnittstelle
 **Nextcloud:** Umbenennen, Verschieben, beschreibbare oder passwortgeschützte Freigabelinks, frei
 konfigurierbare Server und Hintergrund-Mutationen
 
+**Community-Gruppen:** Anrufe und Video in der App, APNs/FCM oder Push-Proxy, Community-Hierarchien,
+Ordner-Synchronisierung zwischen Geräten, Löschen fremder Gruppen
+
 **Kalender:** Google API Key · Google-OAuth · Google-SDK · Anbindung persönlicher Google-Konten ·
 automatisches Hinzufügen von Terminen zum persönlichen Google-Konto
 
 **Technisch:** Analytics/Tracking · Sentry oder externes Crash-Reporting · Redis · SMTP ·
 automatisches Deployment · Backend-seitiger Hintergrund-Sync · IMAP IDLE ·
-Backend-Proxy für E-Mail, Noten, Moodle oder Nextcloud
+Backend-Proxy für E-Mail, Noten, Moodle, Nextcloud oder Talk
 
 Die Architektur muss diese Erweiterungen ermöglichen, es wird dafür aber **kein ungenutzter Code**
 gebaut.
@@ -318,7 +336,7 @@ gebaut.
 
 ### 4.5 Persönliche Dienste (direkt vom Gerät)
 
-Gemeinsame, nicht verhandelbare Regeln für E-Mail, Noten, Moodle und Nextcloud:
+Gemeinsame, nicht verhandelbare Regeln für E-Mail, Noten, Moodle, Nextcloud und Community-Gruppen (Talk):
 
 - Die App spricht **direkt** mit dem offiziellen Anbieter. Campus API, Strapi und Worker sind
   **nie** beteiligt und erhalten **weder Zugangsdaten noch persönliche Inhalte**.
@@ -355,15 +373,17 @@ Gemeinsame, nicht verhandelbare Regeln für E-Mail, Noten, Moodle und Nextcloud:
 
 Dienstspezifisch:
 
-| Dienst    | Anmeldung                        | Sync                                                          | Umfang                                                                                                                           |
-| --------- | -------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| E-Mail    | Adresse + Passwort, sonst nichts | App-Start, Anmeldung, alle 10 Minuten, manuell                | lesen, suchen (IMAP SEARCH), Ordner wechseln, Anhänge, antworten, senden                                                         |
-| Noten     | Benutzername + Passwort          | lazy beim Öffnen, höchstens 1× pro rollenden 24 h, manuell    | Notenspiegel mit Detailansicht                                                                                                   |
-| Moodle    | Benutzername + Passwort → Token  | lazy beim Öffnen, höchstens 1× pro rollenden 24 h, manuell    | Kurse, Materialien, Aufgaben, Ankündigungen, Deadlines — **nur lesend**                                                          |
-| Nextcloud | Login Flow v2 → App-Passwort     | nur beim Öffnen/Navigation und nach bewusster Aktion, manuell | Ordner/Download; Upload ohne Überschreiben; bestätigtes Löschen; bestätigte öffentliche Read-only-Links; kein persistenter Cache |
+| Dienst    | Anmeldung                            | Sync                                                                                         | Umfang                                                                                                                                                     |
+| --------- | ------------------------------------ | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| E-Mail    | Adresse + Passwort, sonst nichts     | App-Start, Anmeldung, alle 10 Minuten, manuell                                               | lesen, suchen (IMAP SEARCH), Ordner wechseln, Anhänge, antworten, weiterleiten, senden                                                                     |
+| Noten     | Benutzername + Passwort              | lazy beim Öffnen, höchstens 1× pro rollenden 24 h, manuell                                   | Notenspiegel mit Detailansicht                                                                                                                             |
+| Moodle    | Benutzername + Passwort → Token      | lazy beim Öffnen, höchstens 1× pro rollenden 24 h, manuell                                   | Kurse, Materialien, Aufgaben, Ankündigungen, Deadlines — **nur lesend**                                                                                    |
+| Nextcloud | Login Flow v2 → App-Passwort         | nur beim Öffnen/Navigation und nach bewusster Aktion, manuell                                | Ordner/Download; Upload ohne Überschreiben; bestätigtes Löschen; keine Freigaben (öffentliche Links nur für Kontaktkarten-Bilder); kein persistenter Cache |
+| Talk      | eigener Login Flow v2 → App-Passwort | Chatliste minütlich bei offener App, Long Polling im Chat, optional lokaler Hintergrundabruf | Verzeichnis, Beitritt, Chat, Gruppen erstellen, Tags bearbeiten (Moderation), verschlüsselter Cache                                                        |
 
-Der periodische Hintergrund-Abgleich (ADR-0002, etwa alle 10 bis 15 Minuten, abschaltbar) läuft ausschließlich auf dem Gerät; es gibt kein Backend-Cron. Mail hält nur im
-Vordergrund eine abbrechbare IMAP-IDLE-Verbindung; beim Pausieren wird sie geschlossen. Beim Moodle-Login wird das Passwort sofort
+Optional prüft ein nativer, gerätelokaler Job direkt per IMAP auf neue E-Mails.
+Der neutrale Hinweis öffnet den Posteingang. IMAP IDLE bleibt die Live-Verbindung im Vordergrund.
+Beim Moodle-Login wird das Passwort sofort
 nach dem Tokenerwerb verworfen und nie gespeichert. HTML-Mails werden zu **reinem Text** reduziert;
 es gibt kein WebView, kein JavaScript und keine automatische Nachladung entfernter Bilder.
 
@@ -383,6 +403,23 @@ es gibt kein WebView, kein JavaScript und keine automatische Nachladung entfernt
   Flutter-Änderung.
 
 Details: [`../campus-map.md`](../campus-map.md).
+
+### 4.6a Hochschulsport
+
+- Eigenes Modul unter „Mehr“, in der Navigation einstellbar; die Standardbelegung ändert sich nicht.
+- Die App ruft anny **nie** direkt ab. Kurse kommen über `GET /v1/sports`; der Worker liest die
+  öffentliche Liste alle 6 Stunden.
+- Aufbau: Hinweis, Karten (GYM-CARD und FLEX-CARD mit beiden Preisen, SPECIAL-CARD als Info),
+  Aktionen, Kurse nach Standort mit Filter-Chips, eigener Standort zuerst, danach
+  „Standortübergreifend“.
+- Jede Zeile nennt die nötige Karte als Text mit Symbol und kennzeichnet Kurse „Nur für
+  Mitarbeitende“ — nie nur über Farbe. Tippen öffnet die Buchungsseite im externen Browser.
+- Kein anny-Konto, kein Login und keine Buchung in der App. Preise und Kartenangaben ohne Gewähr.
+- Offline aus dem Cache mit Altershinweis; Veraltet-Hinweis, wenn der letzte erfolgreiche Abruf zu
+  lange zurückliegt; Leer- und Fehlerzustand mit Link auf die Übersicht bei anny.
+- Kursnamen bleiben deutscher Quelltext und werden nicht maschinell übersetzt.
+
+Details: [`../sports.md`](../sports.md).
 
 ### 4.7 Lokale Aufgabenliste
 
@@ -412,6 +449,7 @@ Lokal gespeichert werden:
 | E-Mail-Kopfzeilen, -Inhalte, Adressindex, optional Anhänge    | **verschlüsselte** `hive_ce`-Box             |
 | Noten, Moodle-Inhalte                                         | **verschlüsselte** `hive_ce`-Box             |
 | Nextcloud-Verzeichnislisten und geladene Dateien              | nur flüchtig im Arbeitsspeicher              |
+| Talk-Unterhaltungen, letzte Nachrichten, lokale Chat-Ordner   | **verschlüsselte** `hive_ce`-Box             |
 | Zugangsdaten, Token, Schlüssel der verschlüsselten Boxen      | `flutter_secure_storage` (Keychain/Keystore) |
 
 Gecachte Daten werden klar als offline bzw. veraltet gekennzeichnet. **Ein Cachefehler darf nie zum
@@ -430,48 +468,49 @@ Touch-Ziele >= 48dp · keine reine Farbcodierung · Light/Dark/System-Theme.
 
 ## 5. Akzeptanzkriterien
 
-| #    | Kriterium                                                                                                                                                                                                                                     |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A1   | Ein neuer Strapi-Kanal erscheint ohne Flutter-Codeänderung.                                                                                                                                                                                   |
-| A2   | Campus News und FB5 News sind unabhängig aktivierbar; beide standardmäßig abonniert.                                                                                                                                                          |
-| A3   | Auswahl bleibt nach App-Neustart erhalten; neue Default-Kanäle überschreiben keine Nutzerentscheidung.                                                                                                                                        |
-| A4   | News in mehreren abonnierten Kanälen erscheint genau einmal.                                                                                                                                                                                  |
-| A5   | Entwürfe sind nicht öffentlich sichtbar.                                                                                                                                                                                                      |
-| A6   | Inaktiver Kanal verschwindet ohne App-Fehler.                                                                                                                                                                                                 |
-| A7   | Alle Kanäle deaktiviert ⇒ Empty State, kein Request für alle Kanäle.                                                                                                                                                                          |
-| A8   | Beide Startmensen erscheinen über Backend-Daten; Flutter kennt keine Location-IDs.                                                                                                                                                            |
-| A9   | Nur der Preis der gewählten Personengruppe wird angezeigt; keine Mensabilder.                                                                                                                                                                 |
-| A10  | Leere/ungültige Quellantwort löscht bestehende Mensadaten nicht.                                                                                                                                                                              |
-| A10a | NFC-Guthaben wird nur nach Nutzeraktion gelesen, nie persistiert oder übertragen; Fehler sind kein Nullsaldo.                                                                                                                                 |
-| A11  | Wiederholter Import erzeugt keine Duplikate.                                                                                                                                                                                                  |
-| A12  | Neuer Kontaktbereich erscheint ohne Codeänderung; Bereich ohne Person funktioniert.                                                                                                                                                           |
-| A13  | Inaktive Bereiche/Personen werden nicht ausgeliefert.                                                                                                                                                                                         |
-| A14  | API leakt keine Strapi-Internas (`data`/`attributes`/`documentId`/`populate`).                                                                                                                                                                |
-| A15  | Flutter spricht nur mit `/v1` der Campus API.                                                                                                                                                                                                 |
-| A16  | de/en sind in Flutter, Strapi und API real getestet.                                                                                                                                                                                          |
-| A17  | Kein offizieller HSA-Eindruck, keine Hochschulassets; Unabhängigkeitshinweis sichtbar.                                                                                                                                                        |
-| A18  | Keine Secrets im Repository oder in den Images.                                                                                                                                                                                               |
-| A19  | Zwei getrennte Datenbanken mit getrennten Rollen.                                                                                                                                                                                             |
-| A20  | Backend-, Strapi- und Flutter-Gates lokal grün.                                                                                                                                                                                               |
-| A21  | Ein neuer öffentlicher Kalender erscheint ohne App- und ohne Backend-Änderung.                                                                                                                                                                |
-| A22  | Keine Kalenderauswahl ⇒ keine öffentlichen Termine, niemals „alle".                                                                                                                                                                           |
-| A23  | Google-Kalender-ID, Feed-URL und ETag erscheinen in keiner API-Antwort.                                                                                                                                                                       |
-| A24  | Ein Fehler einer Kalenderquelle blendet die übrigen Quellen nicht aus.                                                                                                                                                                        |
-| A25  | Kein Backend-Endpunkt, keine Tabelle und kein Log berührt E-Mail-, Noten-, Moodle- oder Nextcloud-Daten.                                                                                                                                      |
-| A26  | Mailcache ist verschlüsselt; Zugangsdaten, Token und Cache-Schlüssel liegen nur im Keychain/Keystore.                                                                                                                                         |
-| A27  | Ein Redirect auf einen fremden Host oder auf Klartext bricht den Aufruf ab, ohne Token weiterzugeben.                                                                                                                                         |
-| A28  | Eine leere oder fehlgeschlagene Antwort überschreibt bei keiner Quelle den letzten guten Stand.                                                                                                                                               |
-| A29  | Nach Mail-Wipe und Neustart sind alte Maildaten und Empfängervorschläge app-seitig unzugänglich.                                                                                                                                              |
-| A30  | Moodle wird ausschließlich lesend angesprochen; es existiert keine generische Aufruf-Schnittstelle.                                                                                                                                           |
-| A31  | Die Aufgabenliste funktioniert vollständig ohne Netzverbindung.                                                                                                                                                                               |
-| A32  | Der Katalog enthält exakt die 30 vorhandenen roomKeys; generierte App-Assets sind driftgesichert.                                                                                                                                             |
-| A33  | „Mehr → Lageplan" öffnet den fiktiven Demo-Plan mit sichtbarem Demo-Hinweis in DE/EN.                                                                                                                                                         |
-| A34  | `B.201` und `B201` finden denselben Raum; die Auswahl fokussiert und markiert ihn.                                                                                                                                                            |
-| A35  | Raumdaten funktionieren nach einem erfolgreichen Abruf offline aus dem Cache.                                                                                                                                                                 |
-| A36  | Der CMS-Sync legt exakt 30 Demo-Räume an und ist idempotent; `--dry-run` schreibt nichts.                                                                                                                                                     |
-| A37  | Technische Raumfelder sind über normale CMS-Wege nicht änderbar; redaktionelle Felder bleiben erhalten.                                                                                                                                       |
-| A38  | Kontakte ohne Raum funktionieren unverändert und zeigen keine leere Zeile.                                                                                                                                                                    |
-| A39  | Nextcloud nutzt nur `cloud.hs-anhalt.de`, speichert nur das App-Passwort sicher und arbeitet ohne Offline-Dateicache. Upload überschreibt nie still, DELETE folgt erst nach Bestätigung und öffentliche Links sind nur lesbar sowie flüchtig. |
+| #    | Kriterium                                                                                                                                                                                                                                                                             |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A1   | Ein neuer Strapi-Kanal erscheint ohne Flutter-Codeänderung.                                                                                                                                                                                                                           |
+| A2   | Campus News und FB5 News sind unabhängig aktivierbar; beide standardmäßig abonniert.                                                                                                                                                                                                  |
+| A3   | Auswahl bleibt nach App-Neustart erhalten; neue Default-Kanäle überschreiben keine Nutzerentscheidung.                                                                                                                                                                                |
+| A4   | News in mehreren abonnierten Kanälen erscheint genau einmal.                                                                                                                                                                                                                          |
+| A5   | Entwürfe sind nicht öffentlich sichtbar.                                                                                                                                                                                                                                              |
+| A6   | Inaktiver Kanal verschwindet ohne App-Fehler.                                                                                                                                                                                                                                         |
+| A7   | Alle Kanäle deaktiviert ⇒ Empty State, kein Request für alle Kanäle.                                                                                                                                                                                                                  |
+| A8   | Beide Startmensen erscheinen über Backend-Daten; Flutter kennt keine Location-IDs.                                                                                                                                                                                                    |
+| A9   | Nur der Preis der gewählten Personengruppe wird angezeigt; keine Mensabilder.                                                                                                                                                                                                         |
+| A10  | Leere/ungültige Quellantwort löscht bestehende Mensadaten nicht.                                                                                                                                                                                                                      |
+| A10a | NFC-Guthaben wird nur nach Nutzeraktion gelesen, nie persistiert oder übertragen; Fehler sind kein Nullsaldo.                                                                                                                                                                         |
+| A11  | Wiederholter Import erzeugt keine Duplikate.                                                                                                                                                                                                                                          |
+| A12  | Neuer Kontaktbereich erscheint ohne Codeänderung; Bereich ohne Person funktioniert.                                                                                                                                                                                                   |
+| A13  | Inaktive Bereiche/Personen werden nicht ausgeliefert.                                                                                                                                                                                                                                 |
+| A14  | API leakt keine Strapi-Internas (`data`/`attributes`/`documentId`/`populate`).                                                                                                                                                                                                        |
+| A15  | Flutter spricht nur mit `/v1` der Campus API.                                                                                                                                                                                                                                         |
+| A16  | de/en sind in Flutter, Strapi und API real getestet.                                                                                                                                                                                                                                  |
+| A17  | Kein offizieller HSA-Eindruck, keine Hochschulassets; Unabhängigkeitshinweis sichtbar.                                                                                                                                                                                                |
+| A18  | Keine Secrets im Repository oder in den Images.                                                                                                                                                                                                                                       |
+| A19  | Zwei getrennte Datenbanken mit getrennten Rollen.                                                                                                                                                                                                                                     |
+| A20  | Backend-, Strapi- und Flutter-Gates lokal grün.                                                                                                                                                                                                                                       |
+| A21  | Ein neuer öffentlicher Kalender erscheint ohne App- und ohne Backend-Änderung.                                                                                                                                                                                                        |
+| A22  | Keine Kalenderauswahl ⇒ keine öffentlichen Termine, niemals „alle".                                                                                                                                                                                                                   |
+| A23  | Google-Kalender-ID, Feed-URL und ETag erscheinen in keiner API-Antwort.                                                                                                                                                                                                               |
+| A24  | Ein Fehler einer Kalenderquelle blendet die übrigen Quellen nicht aus.                                                                                                                                                                                                                |
+| A25  | Kein Backend-Endpunkt, keine Tabelle und kein Log berührt E-Mail-, Noten-, Moodle-, Nextcloud- oder Talk-Daten.                                                                                                                                                                       |
+| A26  | Mailcache ist verschlüsselt; Zugangsdaten, Token und Cache-Schlüssel liegen nur im Keychain/Keystore.                                                                                                                                                                                 |
+| A27  | Ein Redirect auf einen fremden Host oder auf Klartext bricht den Aufruf ab, ohne Token weiterzugeben.                                                                                                                                                                                 |
+| A28  | Eine leere oder fehlgeschlagene Antwort überschreibt bei keiner Quelle den letzten guten Stand.                                                                                                                                                                                       |
+| A29  | Nach Mail-Wipe und Neustart sind alte Maildaten und Empfängervorschläge app-seitig unzugänglich.                                                                                                                                                                                      |
+| A30  | Moodle wird ausschließlich lesend angesprochen; es existiert keine generische Aufruf-Schnittstelle.                                                                                                                                                                                   |
+| A31  | Die Aufgabenliste funktioniert vollständig ohne Netzverbindung.                                                                                                                                                                                                                       |
+| A32  | Der Katalog enthält exakt die 30 vorhandenen roomKeys; generierte App-Assets sind driftgesichert.                                                                                                                                                                                     |
+| A33  | „Mehr → Lageplan" öffnet den fiktiven Demo-Plan mit sichtbarem Demo-Hinweis in DE/EN.                                                                                                                                                                                                 |
+| A34  | `B.201` und `B201` finden denselben Raum; die Auswahl fokussiert und markiert ihn.                                                                                                                                                                                                    |
+| A35  | Raumdaten funktionieren nach einem erfolgreichen Abruf offline aus dem Cache.                                                                                                                                                                                                         |
+| A36  | Der CMS-Sync legt exakt 30 Demo-Räume an und ist idempotent; `--dry-run` schreibt nichts.                                                                                                                                                                                             |
+| A37  | Technische Raumfelder sind über normale CMS-Wege nicht änderbar; redaktionelle Felder bleiben erhalten.                                                                                                                                                                               |
+| A38  | Kontakte ohne Raum funktionieren unverändert und zeigen keine leere Zeile.                                                                                                                                                                                                            |
+| A39  | Nextcloud nutzt nur `cloud.hs-anhalt.de`, speichert nur das App-Passwort sicher und arbeitet ohne Offline-Dateicache. Upload überschreibt nie still, DELETE folgt erst nach Bestätigung; der Dateiexplorer erzeugt keine öffentlichen Links.                                          |
+| A40  | Community-Gruppen nutzen nur `cloud.hs-anhalt.de` mit eigenem App-Passwort; Campus API und Strapi erhalten weder Talk-Inhalte noch Mitgliedschaften oder Zugangsdaten (statische und Anfrage-Tests). Gruppen entstehen erst nach bestätigten Regeln; Hinweise sind standardmäßig aus. |
 
 ## 6. Offene Release-Gates
 
@@ -490,9 +529,7 @@ werden:
    dem Zielsystem geprüft und `GET /v1/timetable/status` muss in Produktion
    `featureEnabled: false` melden. Ein Template allein belegt den realen Deploymentwert nicht.
 6. **Abstimmung über das Prüfungsportal** — automatisierte Nutzung von HISinOne mit der
-   Hochschule Anhalt klären; HIS-QIS bleibt bis zu einer neuen Entscheidung nativ gesperrt. Das schließt die lesenden HISinOne-Funktionen auf der Seite
-   „Studienservice" (Bescheinigungen, Personen-/Kontaktdaten, Studiengangsübersicht) ausdrücklich
-   ein.
+   Hochschule Anhalt klären.
 7. **Veröffentlichungsrechte je öffentlichem Kalender** — Zustimmung des Inhabers, zulässiger
    Quellenhinweis, ob Beschreibung und Ort gezeigt werden dürfen, Ansprechpartner und Verhalten
    bei Entzug der Freigabe. Bis Kalender gepflegt sind, bleibt `PUBLIC_CALENDAR_ENABLED=false`.
@@ -502,10 +539,12 @@ werden:
 9. **Nextcloud-Abnahme** — realer Login Flow v2, SSO-Rückkehr, DAV-Zugriff, Offline-Widerruf und
    App-Passwort-Löschung auf Android und iOS mit einem freigegebenen Testkonto prüfen; aktualisierte
    Datenschutzhinweise vor Veröffentlichung organisatorisch freigeben.
+10. **Community-Gruppen-Abnahme** — mit einem freigegebenen Testkonto auf Android und iOS:
+    Talk-Login und Widerruf, Verzeichnis, Beitritt, Chat, Erstellen mit Regeln und zweitem
+    Moderator, Tags bearbeiten, Melden, Hintergrundhinweis. Offen sind außerdem der
+    Feedback-Bereich „Gruppe melden“ im Gremiensystem sowie Kategorien und Rollenrechte in Strapi.
 
-Geklärt: der Quellcode-Hinweis (AGPL-3.0-only). Der About-Screen verlinkt das Originalprojekt
-`github.com/Leviora-Studio/campus-koethen` und zusätzlich den Fork `github.com/hmyApps/campus-koethen`,
-aus dem diese Version gebaut wird.
+Der About-Screen verlinkt den [Quellcode](https://github.com/Leviora-Studio/campus-koethen) unter AGPL-3.0-only.
 
 Geklärt: die PROD-Domains (siehe [Abschnitt 1](#1-produktidentität)). Sie bleiben Build- und
 Deployment-Environment und werden nicht als Konstanten in den Quellcode übernommen.

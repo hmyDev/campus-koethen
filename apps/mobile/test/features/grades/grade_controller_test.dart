@@ -33,12 +33,9 @@ ProviderContainer _container({
   required MutableClock clock,
   InMemoryGradePortalStore? portalStore,
   GradeChangeNotification? gradeChangeNotification,
-  List<GradeLinkedPersonalDataWiper>? wipers,
 }) {
   final ProviderContainer container = ProviderContainer(
     overrides: <Override>[
-      if (wipers != null)
-        gradeLinkedPersonalDataWipersProvider.overrideWith((Ref ref) => wipers),
       // Setup tries the per-portal gateways in order; pointing BOTH at the
       // same fake keeps every existing single-portal test scenario intact
       // (the first portal tried always answers deterministically).
@@ -82,44 +79,6 @@ void main() {
       expect(s.isSignedIn, isFalse);
     });
 
-    test(
-      'a failing linked-data wiper never breaks the signed-out read itself — '
-      'every screen that watches this provider (including the HISinOne '
-      'student-service gate) must still see a plain signed-out state, not an '
-      'error, when the defensive wipe this runs on every build stumbles',
-      () async {
-        final c = ProviderContainer(
-          overrides: <Override>[
-            legacyQisGatewayProvider.overrideWithValue(FakeGradesGateway()),
-            hisInOneGatewayProvider.overrideWithValue(FakeGradesGateway()),
-            gradesGatewayProvider.overrideWithValue(FakeGradesGateway()),
-            gradeCredentialStoreProvider.overrideWithValue(
-              InMemoryGradeCredentialStore(),
-            ),
-            gradePortalStoreProvider.overrideWithValue(
-              InMemoryGradePortalStore(),
-            ),
-            gradeCacheStoreProvider.overrideWithValue(
-              InMemoryGradeCacheStore(),
-            ),
-            gradeClockProvider.overrideWithValue(MutableClock(t0)),
-            gradeLinkedPersonalDataWipersProvider.overrideWith(
-              (Ref ref) => <GradeLinkedPersonalDataWiper>[
-                () async =>
-                    throw const GradeFailure(GradeFailureKind.cacheUnavailable),
-              ],
-            ),
-          ],
-        );
-        addTearDown(c.dispose);
-
-        final GradeAccountState s = await c.read(
-          gradeAccountControllerProvider.future,
-        );
-        expect(s.isSignedIn, isFalse);
-      },
-    );
-
     // D-06: a keystore read failure must reach the account screen's error
     // branch. Reading it as "signed out" ran the catch-up wipe of the wallet
     // and student-service data, and silently moved HISinOne accounts to the
@@ -127,7 +86,6 @@ void main() {
     test(
       'a credential read failure is an account error and wipes nothing',
       () async {
-        int wipes = 0;
         final InMemoryGradeCredentialStore store =
             InMemoryGradeCredentialStore()
               ..write(_creds)
@@ -139,7 +97,6 @@ void main() {
           store: store,
           cache: InMemoryGradeCacheStore(),
           clock: MutableClock(t0),
-          wipers: <GradeLinkedPersonalDataWiper>[() async => wipes++],
         );
 
         await expectLater(
@@ -148,7 +105,6 @@ void main() {
             const GradeFailure(GradeFailureKind.secureStorageUnavailable),
           ),
         );
-        expect(wipes, 0, reason: 'no confirmed absence, no catch-up wipe');
       },
     );
 
@@ -810,7 +766,7 @@ void main() {
     );
 
     test(
-      'switchPortal rejects the unavailable HIS-QIS target before cache access',
+      'switchPortal keeps the old portal when cache clearing fails',
       () async {
         // Writing the new portal over a cache that still holds the old
         // portal's report showed those grades under the new portal's host —
@@ -843,7 +799,7 @@ void main() {
         cache.clearError = StateError('cache locked');
         await expectLater(
           c.read(gradeAccountControllerProvider.notifier).switchPortal(target),
-          throwsA(const GradeFailure(GradeFailureKind.temporarilyUnavailable)),
+          throwsStateError,
         );
 
         // Neither the stored choice nor the published state moved.
@@ -889,7 +845,7 @@ void main() {
                   ? GradePortal.hisQisLegacy
                   : GradePortal.hisInOne,
             ),
-        throwsA(const GradeFailure(GradeFailureKind.temporarilyUnavailable)),
+        throwsStateError,
       );
       cache.clearError = null;
       final int callsBefore = gateway.fetchCalls;
@@ -900,59 +856,8 @@ void main() {
       expect(c.read(gradesControllerProvider).requireValue.error, isNull);
     });
 
-    test('a rejected HIS-QIS switch keeps the active session and stored portal '
-        'choice', () async {
-      final FakeGradesGateway gateway = FakeGradesGateway(
-        report: sampleReport(),
-      );
-      final InMemoryGradePortalStore portalStore = InMemoryGradePortalStore();
-      bool failWipe = false;
-      final ProviderContainer c = _container(
-        gateway: gateway,
-        store: InMemoryGradeCredentialStore(),
-        cache: InMemoryGradeCacheStore(),
-        clock: MutableClock(t0),
-        portalStore: portalStore,
-        wipers: <GradeLinkedPersonalDataWiper>[
-          () async {
-            if (failWipe) throw StateError('wallet locked');
-          },
-        ],
-      );
-      await c.read(gradeAccountControllerProvider.future);
-      await c
-          .read(gradeAccountControllerProvider.notifier)
-          .signIn(username: _creds.username, password: _creds.password);
-      c.listen(gradesControllerProvider, (_, _) {});
-      await c.read(gradesControllerProvider.future);
-      final GradePortal before = portalStore.lastWritten!;
-      final int writesBefore = portalStore.writes;
-
-      failWipe = true;
-      await expectLater(
-        c
-            .read(gradeAccountControllerProvider.notifier)
-            .switchPortal(
-              before == GradePortal.hisInOne
-                  ? GradePortal.hisQisLegacy
-                  : GradePortal.hisInOne,
-            ),
-        throwsA(const GradeFailure(GradeFailureKind.temporarilyUnavailable)),
-      );
-      final int callsBefore = gateway.fetchCalls;
-
-      await c.read(gradesControllerProvider.notifier).refresh();
-
-      expect(portalStore.writes, writesBefore);
-      expect(
-        c.read(gradeAccountControllerProvider).requireValue.activePortal,
-        before,
-      );
-      expect(gateway.fetchCalls, callsBefore + 1);
-    });
-
     test(
-      'a rejected HIS-QIS switch does not write or invalidate the account',
+      'a failed portal-store write requires reloading the account',
       () async {
         final InMemoryGradePortalStore portalStore = InMemoryGradePortalStore();
         final ProviderContainer c = _container(
@@ -979,14 +884,12 @@ void main() {
                     ? GradePortal.hisQisLegacy
                     : GradePortal.hisInOne,
               ),
-          throwsA(const GradeFailure(GradeFailureKind.temporarilyUnavailable)),
+          throwsA(
+            const GradeFailure(GradeFailureKind.secureStorageUnavailable),
+          ),
         );
 
-        expect(c.read(gradeAccountControllerProvider).hasError, isFalse);
-        expect(
-          c.read(gradeAccountControllerProvider).requireValue.activePortal,
-          GradePortal.hisInOne,
-        );
+        expect(c.read(gradeAccountControllerProvider).hasError, isTrue);
       },
     );
   });

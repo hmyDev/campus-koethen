@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { ENV } from '../../config/app-config.module';
 import { Env } from '../../config/env.schema';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -46,7 +46,6 @@ export interface EventOutcome {
 const PUBLIC_CALENDAR_FEED_CONCURRENCY = 4;
 
 /** Past occurrences are kept for this many calendar years after they ended. */
-export const PUBLIC_CALENDAR_RETENTION_YEARS = 1;
 
 const DAY_MS = 86_400_000;
 
@@ -81,8 +80,6 @@ interface ParseShape {
 
 @Injectable()
 export class PublicCalendarSyncService {
-  private readonly logger = new Logger(PublicCalendarSyncService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly strapi: StrapiClient,
@@ -143,7 +140,6 @@ export class PublicCalendarSyncService {
           recordsRejected: rejected,
           errorMessage: 'empty or fully-rejected catalogue; existing definitions kept',
         });
-        this.logger.warn('Public-calendar catalogue came back empty; existing definitions kept');
         return { status: 'empty', received, accepted: 0, rejected, written: 0, deactivated: 0 };
       }
 
@@ -157,11 +153,6 @@ export class PublicCalendarSyncService {
           seenChannelSlugs.add(def.channelSlug);
           return true;
         }
-        this.logger.warn({
-          message: `Duplicate channelSlug "${def.channelSlug}" on calendar "${def.slug}". Keeping earlier assignment; dropping this calendar.`,
-          channelSlug: def.channelSlug,
-          calendarSlug: def.slug,
-        });
         return false;
       });
       const duplicates = definitions.length - accepted.length;
@@ -253,9 +244,6 @@ export class PublicCalendarSyncService {
         recordsWritten: accepted.length,
         recordsRemoved: retired.count,
       });
-      this.logger.log(
-        `Public-calendar catalogue: ${accepted.length} upserted, ${retired.count} retired, ${rejected + duplicates} rejected`,
-      );
       return {
         status: 'success',
         received,
@@ -265,15 +253,11 @@ export class PublicCalendarSyncService {
         deactivated: retired.count,
       };
     } catch (error) {
-      const code = error instanceof Error ? error.name : 'unknown';
       await this.finishRun(run.id, {
         status: 'failed',
         errorCode: failure,
         errorMessage: this.redact(error),
       });
-      this.logger.warn(
-        `Public-calendar catalogue sync failed (${failure}, ${code}); existing definitions kept`,
-      );
       return {
         status: 'failed',
         received: 0,
@@ -349,35 +333,7 @@ export class PublicCalendarSyncService {
     };
   }
 
-  /**
-   * Removes occurrences that ended more than {@link PUBLIC_CALENDAR_RETENTION_YEARS}
-   * calendar year(s) before `now`. A pure age rule, independent of any feed
-   * answer, so it never conflicts with "a failed download keeps the data".
-   * `PUBLIC_CALENDAR_LOOKBACK_DAYS` is capped at 365, so the sync window never
-   * reaches back far enough to re-import what this removes.
-   */
-  async pruneExpiredEvents(now = new Date()): Promise<number> {
-    const cutoff = new Date(now.getTime());
-    cutoff.setUTCFullYear(cutoff.getUTCFullYear() - PUBLIC_CALENDAR_RETENTION_YEARS);
-    const removed = await this.prisma.publicCalendarEvent.deleteMany({
-      where: { endsAt: { lt: cutoff } },
-    });
-    if (removed.count > 0) {
-      this.logger.log(
-        `Public-calendar retention: removed ${removed.count} occurrences that ended before ${cutoff.toISOString()}`,
-      );
-    }
-    return removed.count;
-  }
-
   async syncEvents(): Promise<EventOutcome[]> {
-    try {
-      await this.pruneExpiredEvents();
-    } catch {
-      // Retention is housekeeping; it must never block the feed sync itself.
-      this.logger.warn('Public-calendar retention failed; retried on the next event run');
-    }
-
     // Only the slug: `syncCalendarEvents` reads the row it needs itself, so
     // selecting the whole record here meant pulling every calendar twice per
     // run — including `lastEtag`, `lastModified` and `lastContentHash`, the
@@ -407,22 +363,17 @@ export class PublicCalendarSyncService {
         if (index >= calendars.length) return;
 
         const calendar = calendars[index]!;
-        const startedAt = Date.now();
         try {
           outcomes[index] = await this.syncCalendarEvents(calendar.slug);
         } catch {
-          outcomes[index] = this.recordEventMetric(
-            {
-              slug: calendar.slug,
-              status: 'failed',
-              received: 0,
-              written: 0,
-              removed: 0,
-              errorCode: 'unexpected',
-            },
-            0,
-            startedAt,
-          );
+          outcomes[index] = {
+            slug: calendar.slug,
+            status: 'failed',
+            received: 0,
+            written: 0,
+            removed: 0,
+            errorCode: 'unexpected',
+          };
         }
       }
     };
@@ -433,37 +384,28 @@ export class PublicCalendarSyncService {
   }
 
   async syncCalendarEvents(slug: string): Promise<EventOutcome> {
-    const startedAt = Date.now();
     let responseBytes = 0;
     const calendar = await this.prisma.publicCalendar.findUnique({ where: { slug } });
     if (!calendar || !calendar.isActive) {
-      return this.recordEventMetric(
-        {
-          slug,
-          status: 'failed',
-          received: 0,
-          written: 0,
-          removed: 0,
-          errorCode: 'unknownCalendar',
-        },
-        responseBytes,
-        startedAt,
-      );
+      return {
+        slug,
+        status: 'failed',
+        received: 0,
+        written: 0,
+        removed: 0,
+        errorCode: 'unknownCalendar',
+      };
     }
 
     if (!PublicCalendarSyncService.isSyncable(calendar)) {
-      return this.recordEventMetric(
-        {
-          slug,
-          status: 'failed',
-          received: 0,
-          written: 0,
-          removed: 0,
-          errorCode: 'notSyncable',
-        },
-        responseBytes,
-        startedAt,
-      );
+      return {
+        slug,
+        status: 'failed',
+        received: 0,
+        written: 0,
+        removed: 0,
+        errorCode: 'notSyncable',
+      };
     }
 
     const win = this.window();
@@ -511,7 +453,7 @@ export class PublicCalendarSyncService {
             'The feed answered an unconditional request with 304.',
           );
         }
-        return this.finishUnchanged(run.id, slug, shape, {}, responseBytes, startedAt);
+        return this.finishUnchanged(run.id, slug, shape, {}, responseBytes);
       }
 
       responseBytes = Buffer.byteLength(fetched.body, 'utf8');
@@ -523,7 +465,6 @@ export class PublicCalendarSyncService {
           shape,
           { lastEtag: fetched.etag, lastModified: fetched.lastModified },
           responseBytes,
-          startedAt,
         );
       }
 
@@ -562,7 +503,7 @@ export class PublicCalendarSyncService {
         lastSuccessfulSyncAt: new Date(),
       });
       if (removed === null) {
-        return this.finishChanged(run.id, slug, responseBytes, startedAt);
+        return this.finishChanged(run.id, slug, responseBytes);
       }
 
       await this.finishRun(run.id, {
@@ -572,17 +513,13 @@ export class PublicCalendarSyncService {
         recordsWritten: events.length,
         recordsRemoved: removed,
       });
-      return this.recordEventMetric(
-        {
-          slug,
-          status: events.length === 0 ? 'empty' : 'success',
-          received: events.length,
-          written: events.length,
-          removed,
-        },
-        responseBytes,
-        startedAt,
-      );
+      return {
+        slug,
+        status: events.length === 0 ? 'empty' : 'success',
+        received: events.length,
+        written: events.length,
+        removed,
+      };
     } catch (error) {
       const outcome = await this.handleEventFailure(
         run.id,
@@ -592,7 +529,7 @@ export class PublicCalendarSyncService {
         calendar.lastSuccessfulSyncAt,
         error,
       );
-      return this.recordEventMetric(outcome, responseBytes, startedAt);
+      return outcome;
     }
   }
 
@@ -628,21 +565,16 @@ export class PublicCalendarSyncService {
     shape: ParseShape,
     validators: { lastEtag?: string | null; lastModified?: string | null },
     responseBytes: number,
-    startedAt: number,
   ): Promise<EventOutcome> {
     const claimed = await this.prisma.publicCalendar.updateMany({
       where: shape,
       data: { lastSuccessfulSyncAt: new Date(), operationalStatus: 'ready', ...validators },
     });
     if (claimed.count === 0) {
-      return this.finishChanged(runId, slug, responseBytes, startedAt);
+      return this.finishChanged(runId, slug, responseBytes);
     }
     await this.finishRun(runId, { status: 'notModified', feedBytes: responseBytes });
-    return this.recordEventMetric(
-      { slug, status: 'notModified', received: 0, written: 0, removed: 0 },
-      responseBytes,
-      startedAt,
-    );
+    return { slug, status: 'notModified', received: 0, written: 0, removed: 0 };
   }
 
   /** A run whose calendar the catalogue changed mid-flight stores nothing; the next run redoes it. */
@@ -650,53 +582,20 @@ export class PublicCalendarSyncService {
     runId: string,
     slug: string,
     responseBytes: number,
-    startedAt: number,
   ): Promise<EventOutcome> {
     await this.finishRun(runId, {
       status: 'failed',
       feedBytes: responseBytes,
       errorCode: 'definitionChanged',
     });
-    return this.recordEventMetric(
-      {
-        slug,
-        status: 'failed',
-        received: 0,
-        written: 0,
-        removed: 0,
-        errorCode: 'definitionChanged',
-      },
-      responseBytes,
-      startedAt,
-    );
-  }
-
-  /**
-   * One machine-readable observation per feed, deliberately without slug,
-   * Google calendar id, URL or content. The operational sync-run row retains
-   * the internal association; logs only expose bounded performance counters.
-   */
-  private recordEventMetric(
-    outcome: EventOutcome,
-    responseBytes: number,
-    startedAt: number,
-  ): EventOutcome {
-    const metric = {
-      event: 'publicCalendar.feedSync',
-      status: outcome.status,
-      durationMs: Math.max(0, Date.now() - startedAt),
-      responseBytes,
-      errorClass: outcome.errorCode ?? null,
-      received: outcome.received,
-      written: outcome.written,
-      removed: outcome.removed,
+    return {
+      slug,
+      status: 'failed',
+      received: 0,
+      written: 0,
+      removed: 0,
+      errorCode: 'definitionChanged',
     };
-    if (outcome.status === 'failed' || outcome.status === 'stale' || outcome.status === 'revoked') {
-      this.logger.warn('Public-calendar feed sync', metric);
-    } else {
-      this.logger.log('Public-calendar feed sync', metric);
-    }
-    return outcome;
   }
 
   /** True when the feed carries anything the stored occurrence does not already say. */

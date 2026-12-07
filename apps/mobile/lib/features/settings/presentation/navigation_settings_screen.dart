@@ -9,6 +9,7 @@ import '../../../app/app_modules.dart';
 import '../../../app/navigation_config.dart';
 import '../../../core/prefs/settings_controller.dart';
 import '../../../core/theme/app_dimensions.dart';
+import '../../../core/theme/app_metrics.dart';
 import '../../../l10n/l10n.dart';
 import '../../../core/widgets/screen_scaffold.dart';
 
@@ -82,7 +83,10 @@ class _NavigationSettingsScreenState
       body: ListView(
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.all(AppSpacing.lg),
+            padding: EdgeInsets.symmetric(
+              horizontal: context.metrics.screenPadding,
+              vertical: AppSpacing.lg,
+            ),
             child: Text(
               l10n.settingsNavigationHint,
               style: Theme.of(context).textTheme.bodyMedium,
@@ -92,8 +96,8 @@ class _NavigationSettingsScreenState
           // say so rather than letting the user believe it was.
           if (!full)
             Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.lg,
+              padding: EdgeInsets.symmetric(
+                horizontal: context.metrics.screenPadding,
                 vertical: AppSpacing.xs,
               ),
               child: Row(
@@ -151,9 +155,8 @@ class _NavigationSettingsScreenState
   /// A temporarily unavailable module (greyed out in More) is not offered
   /// either: as a tab it would open its screen directly and bypass the lock.
   ///
-  /// Non-pinnable modules never appear here: settings and the about page are
-  /// not places to spend time in, and offering them would only produce a bar
-  /// slot nobody wants.
+  /// The about page is never offered: it belongs to the legal block at the
+  /// end of More.
   List<Widget> _availableIn(
     ModuleCategory category,
     List<AppModule> chosen,
@@ -161,18 +164,15 @@ class _NavigationSettingsScreenState
     bool full,
   ) {
     final List<AppModule> modules = AppModule.inCategory(category)
-        .where(
-          (AppModule m) =>
-              m.pinnable && !m.isTemporarilyUnavailable && !chosen.contains(m),
-        )
+        .where((AppModule m) => m.pinnable && !chosen.contains(m))
         .toList(growable: false);
     if (modules.isEmpty) return const <Widget>[];
     return <Widget>[
       Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppSpacing.lg,
+        padding: EdgeInsets.fromLTRB(
+          context.metrics.screenPadding,
           AppSpacing.md,
-          AppSpacing.lg,
+          context.metrics.screenPadding,
           AppSpacing.xxs,
         ),
         child: Semantics(
@@ -208,10 +208,10 @@ class _Heading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(
+    padding: EdgeInsets.fromLTRB(
+      context.metrics.screenPadding,
       AppSpacing.lg,
-      AppSpacing.lg,
-      AppSpacing.lg,
+      context.metrics.screenPadding,
       AppSpacing.xs,
     ),
     child: Semantics(

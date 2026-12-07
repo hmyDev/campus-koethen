@@ -47,6 +47,31 @@ void main() {
   );
 
   test(
+    'browser reconnect replaces the credential and revokes the old token',
+    () async {
+      const previous = NextcloudCredential(
+        server: 'https://cloud.hs-anhalt.de',
+        loginName: 'student',
+        userId: 'dav-user',
+        appPassword: 'previous-test-token',
+      );
+      final store = _MemoryStore()..value = previous;
+      final gateway = _Gateway();
+      final container = _container(store, gateway);
+      addTearDown(container.dispose);
+      await container.read(nextcloudAccountControllerProvider.future);
+
+      await container
+          .read(nextcloudAccountControllerProvider.notifier)
+          .connect(replace: true);
+
+      expect(gateway.launched, isTrue);
+      expect(store.value, _credential);
+      expect(gateway.revokeCalls, 1);
+    },
+  );
+
+  test(
     'cancel prevents a late login result from recreating credentials',
     () async {
       final _MemoryStore store = _MemoryStore();
@@ -332,10 +357,4 @@ class _Gateway implements NextcloudGateway {
     if (!deleteEntered.isCompleted) deleteEntered.complete();
     if (blockDelete) await releaseDelete.future;
   }
-
-  @override
-  Future<Uri> createPublicShare(
-    NextcloudCredential credential,
-    NextcloudEntry entry,
-  ) async => Uri.parse('https://cloud.hs-anhalt.de/s/test');
 }

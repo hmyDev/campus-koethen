@@ -16,6 +16,14 @@ abstract final class AppSpacing {
 
   /// Horizontal margin from the screen edge to the content column.
   static const double gutter = 24;
+
+  /// Between two form fields stacked in a form, from the bottom of one
+  /// (its helper or counter included) to the top of the next. One value
+  /// everywhere, so no form looks squeezed next to another.
+  static const double fieldGap = lg;
+
+  /// Between two form fields side by side in one row.
+  static const double fieldGapInline = md;
 }
 
 /// Typed corner radii.
@@ -41,6 +49,9 @@ abstract final class AppRadius {
 
   /// Compact badges keep visible corners instead of becoming pills.
   static const double badge = 8;
+
+  /// Where chat bubbles of one sender meet: a tight corner on their side.
+  static const double tight = 4;
 
   /// Bottom sheets and dialogs.
   static const double sheet = 24;
@@ -74,4 +85,17 @@ abstract final class AppSizes {
 
   /// Icon size used in empty/error states.
   static const double illustrationIcon = 40;
+
+  /// Round picture at the start of a list row (Talk group pictures).
+  static const double listAvatar = 40;
+
+  /// The sender's initials beside a run of messages in a group chat.
+  static const double chatAvatar = 28;
+
+  /// How far a message follows the finger before letting go replies to it.
+  static const double swipeToReply = 64;
+
+  /// Width of an audio player in a chat bubble: picture, play button and a
+  /// progress track long enough to seek with a finger.
+  static const double audioMessageWidth = 260;
 }

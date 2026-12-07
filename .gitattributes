@@ -11,3 +11,6 @@
 *.webp binary
 *.zip binary
 
+
+# A blank context line in a unified patch carries a required leading space.
+*.patch whitespace=-blank-at-eol

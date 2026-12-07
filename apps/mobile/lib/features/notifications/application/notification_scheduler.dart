@@ -3,8 +3,7 @@
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
-
+import 'package:flutter/foundation.dart' show immutable;
 import '../domain/notification_gateway.dart';
 import '../domain/notification_plan.dart';
 import '../domain/planned_notification.dart';
@@ -103,13 +102,9 @@ class NotificationScheduler {
             NotificationSyncResult.cancellationFailure(
               requested: plan.notifications.length,
             );
-        _log(plan.diagnostics.toLogLine());
-        _log(result.toLogLine());
         return result;
       }
       if (plan.isEmpty) {
-        _log(const NotificationSyncResult.cancelled().toLogLine());
-        _log(plan.diagnostics.toLogLine());
         return const NotificationSyncResult.cancelled();
       }
       int scheduled = 0;
@@ -118,11 +113,10 @@ class NotificationScheduler {
         try {
           await _gateway.schedule(notification);
           scheduled++;
-        } catch (error) {
+        } on Object {
           // One entry the platform refuses must not cost the rest of the
           // plan. The count is what surfaces; the entry itself is not logged.
           failed++;
-          _log('notifications: schedule failed (${error.runtimeType})');
         }
       }
       final NotificationSyncResult result = NotificationSyncResult(
@@ -131,8 +125,6 @@ class NotificationScheduler {
         failed: failed,
         cancelledOnly: false,
       );
-      _log(plan.diagnostics.toLogLine());
-      _log(result.toLogLine());
       return result;
     });
   }
@@ -158,12 +150,5 @@ class NotificationScheduler {
         )
         .whenComplete(() => _pending--);
     return completer.future;
-  }
-
-  void _log(String line) {
-    assert(() {
-      debugPrint(line);
-      return true;
-    }());
   }
 }

@@ -74,6 +74,9 @@ void main() {
       AppModule.contacts,
       AppModule.requests,
       AppModule.library,
+      AppModule.calendar,
+      AppModule.canteen,
+      AppModule.contactCard,
       AppModule.settings,
       AppModule.about,
     ]) {
@@ -111,9 +114,9 @@ void main() {
   ) async {
     final AppLocalizations l10n = await pumpMore(tester);
     for (final AppModule module in <AppModule>[
+      AppModule.start,
       AppModule.news,
-      AppModule.calendar,
-      AppModule.canteen,
+      AppModule.community,
       AppModule.mail,
     ]) {
       expect(
@@ -167,63 +170,43 @@ void main() {
       ],
     );
     expect(find.text(l10n.moreSettings), findsOneWidget);
-    expect(find.text(l10n.aboutTitle), findsOneWidget);
+    expect(find.text(l10n.settingsAbout), findsOneWidget);
   });
 
-  group('developer option: HSA-GPT', () {
-    Future<void> tapEntry(
-      WidgetTester tester,
-      AppLocalizations l10n,
-      int n,
-    ) async {
-      for (int i = 0; i < n; i++) {
-        await tester.tap(find.text(l10n.hsaKiTitle));
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      await tester.pumpAndSettle();
-    }
+  testWidgets('a pinned settings leaves no bare App heading behind', (
+    WidgetTester tester,
+  ) async {
+    final AppLocalizations l10n = await pumpMore(
+      tester,
+      bar: <AppModule>[
+        AppModule.settings,
+        AppModule.news,
+        AppModule.community,
+        AppModule.mail,
+      ],
+    );
 
-    testWidgets('is off by default and says it is unavailable', (
-      WidgetTester tester,
-    ) async {
-      final AppLocalizations l10n = await pumpMore(tester);
+    expect(find.bySemanticsLabel(ModuleCategory.app.label(l10n)), findsNothing);
+    expect(find.text(l10n.settingsAbout), findsOneWidget);
+  });
 
-      expect(find.text(l10n.moreModuleTemporarilyUnavailable), findsOneWidget);
-    });
+  testWidgets('ends with the complete legal block of the settings', (
+    WidgetTester tester,
+  ) async {
+    final AppLocalizations l10n = await pumpMore(tester);
 
-    testWidgets('nine taps do nothing, the tenth unlocks and remembers it', (
-      WidgetTester tester,
-    ) async {
-      final InMemoryKeyValueStore store = InMemoryKeyValueStore();
-      final AppLocalizations l10n = await pumpMore(
-        tester,
-        keyValueStore: store,
-      );
-
-      await tapEntry(tester, l10n, 9);
-      expect(find.text(l10n.moreModuleTemporarilyUnavailable), findsOneWidget);
-      expect(store.getInt(PreferenceKeys.hsaKiDeveloperUnlock), isNull);
-
-      await tapEntry(tester, l10n, 1);
-
-      expect(find.text(l10n.moreDeveloperOptionUnlocked), findsOneWidget);
-      expect(find.text(l10n.moreModuleTemporarilyUnavailable), findsNothing);
-      expect(store.getInt(PreferenceKeys.hsaKiDeveloperUnlock), 1);
-    });
-
-    testWidgets('an unlocked installation starts with the entry open', (
-      WidgetTester tester,
-    ) async {
-      final InMemoryKeyValueStore store = InMemoryKeyValueStore()
-        ..setInt(PreferenceKeys.hsaKiDeveloperUnlock, 1);
-      final AppLocalizations l10n = await pumpMore(
-        tester,
-        keyValueStore: store,
-      );
-
-      expect(find.text(l10n.moreModuleTemporarilyUnavailable), findsNothing);
-      expect(find.text(l10n.hsaKiSubtitle), findsOneWidget);
-    });
+    expect(find.bySemanticsLabel(l10n.settingsSectionLegal), findsWidgets);
+    expect(find.text(l10n.settingsImprint), findsOneWidget);
+    expect(find.text(l10n.settingsPrivacy), findsOneWidget);
+    // About is reached there, and not listed a second time under App.
+    expect(find.text(l10n.settingsAbout), findsOneWidget);
+    final double settingsRow = tester
+        .getTopLeft(find.text(l10n.moreSettings))
+        .dy;
+    expect(
+      tester.getTopLeft(find.text(l10n.settingsImprint)).dy,
+      greaterThan(settingsRow),
+    );
   });
 
   testWidgets('there is no Today entry any more', (WidgetTester tester) async {

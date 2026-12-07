@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { ENV } from '../../config/app-config.module';
 import { Env } from '../../config/env.schema';
 import type { Prisma } from '../../generated/prisma/client';
@@ -38,8 +38,6 @@ export interface SyncOutcome {
 
 @Injectable()
 export class CanteenSyncService {
-  private readonly logger = new Logger(CanteenSyncService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly client: MeineMensaClient,
@@ -113,8 +111,6 @@ export class CanteenSyncService {
         where: { id: run.id },
         data: { status: 'failed', finishedAt: new Date(), errorMessage: message },
       });
-      // Deliberately no delete: existing data survives the failure.
-      this.logger.warn(`Sync failed for ${canteen.slug}: ${message}; existing data kept`);
       return {
         canteenSlug: canteen.slug,
         status: 'failed',
@@ -155,11 +151,6 @@ export class CanteenSyncService {
         entry.location_id === canteen.sourceLocationId && entry.food.name.trim().length > 0,
     );
     const rejected = received - matching.length;
-    if (rejected > 0) {
-      this.logger.warn(
-        `Rejected ${rejected} entr(ies) with another location_id or an empty food name for ${canteen.slug}`,
-      );
-    }
 
     if (matching.length === 0) {
       await this.prisma.syncRun.update({
@@ -172,8 +163,6 @@ export class CanteenSyncService {
           errorMessage: received > 0 ? 'no named entries matched the requested location' : null,
         },
       });
-      // An empty answer is NOT a reason to wipe a valid menu.
-      this.logger.warn(`Empty result for ${canteen.slug}; existing data kept`);
       return {
         canteenSlug: canteen.slug,
         status: 'empty',
@@ -206,10 +195,6 @@ export class CanteenSyncService {
         recordsRejected: rejected,
       },
     });
-
-    this.logger.log(
-      `Synced ${canteen.slug}: ${meals.length} meal(s) upserted, ${rejected} rejected, ${removed} withdrawn`,
-    );
 
     return {
       canteenSlug: canteen.slug,

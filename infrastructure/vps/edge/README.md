@@ -171,29 +171,26 @@ stable.
 The API is public and unauthenticated, so its final host applies these limits
 before a request reaches Node:
 
-| Promise                   | Value                                                        |
-| ------------------------- | ------------------------------------------------------------ |
-| Public paths              | `/v1/`, `/health/live`, `/health/ready`, `/docs*`            |
-| Every other path          | `404`                                                        |
-| General, campus NAT       | 1,200 requests/s, burst 12,000                               |
-| General, whole API        | 600 requests/s, burst 6,000; delayed after first 1,200       |
-| Media, campus NAT         | 120 requests/s, burst 1,000                                  |
-| Media, whole API          | 60 requests/s, burst 600; delayed after first 120            |
-| Documentation, campus NAT | 100 requests/s, burst 500                                    |
-| Documentation, whole API  | 50 requests/s, burst 250; delayed after first 50             |
-| Health probes, source NAT | 20 requests/s, burst 100                                     |
-| Health probes, whole API  | 50 requests/s, burst 200                                     |
-| General connections       | 3,000 per NAT and 4,000 globally                             |
-| Media connections         | 500 per NAT and 750 globally                                 |
-| Public media cache        | 5 GiB maximum, 7 d inactive; only 200 (24 h) and 404 (1 min) |
-| Request body              | maximum 1 KiB; the public API is read-only                   |
-| Allowed methods           | `GET`, `HEAD`, `OPTIONS`                                     |
-| Upstream                  | keepalive pool to `127.0.0.1:3021`                           |
+| Promise                   | Value                                                         |
+| ------------------------- | ------------------------------------------------------------- |
+| Public paths              | `/v1/`, `/health/live`, `/health/ready`, `/docs*`             |
+| Every other path          | `404`                                                         |
+| General, campus NAT       | 1,200 requests/s, burst 12,000                                |
+| General, whole API        | 600 requests/s, burst 6,000; delayed after first 1,200        |
+| Media, campus NAT         | 120 requests/s, burst 1,000                                   |
+| Media, whole API          | 60 requests/s, burst 600; delayed after first 120             |
+| Documentation, campus NAT | 100 requests/s, burst 500                                     |
+| Documentation, whole API  | 50 requests/s, burst 250; delayed after first 50              |
+| Health probes, source NAT | 20 requests/s, burst 100                                      |
+| Health probes, whole API  | 50 requests/s, burst 200                                      |
+| General connections       | 3,000 per NAT and 4,000 globally                              |
+| Media connections         | 500 per NAT and 750 globally                                  |
+| Public media cache        | 5 GiB maximum, 7 d inactive; successful responses only (24 h) |
+| Request body              | maximum 1 KiB; the public API is read-only                    |
+| Allowed methods           | `GET`, `HEAD`, `OPTIONS`                                      |
+| Upstream                  | keepalive pool to `127.0.0.1:3021`                            |
 
-The media cache ignores the upstream `Cache-Control` and `Expires` headers
-(`proxy_ignore_headers`): nginx would otherwise prefer them over
-`proxy_cache_valid`, and a single error answer carrying a long `max-age` was
-kept for a day. The API marks every error answer `no-store` as well.
+The media cache honours upstream cache headers. The API sets `Cache-Control: no-store` on errors.
 
 `/docs` and `/docs-json` are intentionally public because the API is a public
 read-only contract. `DOCS_ENABLED=true` in the deployment environment must

@@ -1,11 +1,16 @@
 // Campus Köthen App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app/app_bootstrap.dart';
 import 'app/campus_app.dart';
+import 'core/background/background_refresh.dart';
+import 'core/background/background_refresh_tasks.dart';
+import 'features/mail/data/mail_notification_runtime.dart';
 
 /// Entry point.
 ///
@@ -13,6 +18,18 @@ import 'app/campus_app.dart';
 /// `--dart-define=API_BASE_URL=…` (see `core/network/api_config.dart`).
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  _disableRuntimeLogging();
+  LicenseRegistry.addLicense(() async* {
+    final license = await rootBundle.loadString(
+      'assets/licenses/flutter_zxing-native.txt',
+    );
+    yield LicenseEntryWithLineBreaks(const [
+      'ZXing-C++',
+      'libzint',
+      'libzueci',
+      'stb_image',
+    ], license);
+  });
 
   runApp(
     ProviderScope(
@@ -20,4 +37,24 @@ Future<void> main() async {
       child: const CampusApp(),
     ),
   );
+}
+
+@pragma('vm:entry-point')
+Future<void> mailNotificationEntryPoint() {
+  WidgetsFlutterBinding.ensureInitialized();
+  _disableRuntimeLogging();
+  return runMailNotificationCheck();
+}
+
+@pragma('vm:entry-point')
+Future<void> backgroundRefreshEntryPoint() {
+  WidgetsFlutterBinding.ensureInitialized();
+  _disableRuntimeLogging();
+  return runBackgroundRefresh(backgroundRefreshTasks);
+}
+
+void _disableRuntimeLogging() {
+  debugPrint = (String? _, {int? wrapWidth}) {};
+  FlutterError.onError = (FlutterErrorDetails _) {};
+  PlatformDispatcher.instance.onError = (Object _, StackTrace _) => true;
 }

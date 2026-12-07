@@ -518,7 +518,7 @@
     },
     "/v1/timetable/groups": {
       "get": {
-        "description": "Comes from the synchronised catalogue, never from a live upstream call. Identifiers are Campus UUIDs; the source system id is never exposed.",
+        "description": "Comes from the synchronised catalogue, never from a live upstream call. Identifiers are Campus UUIDs. Requests without page or pageSize receive up to 500 groups for compatibility.",
         "operationId": "TimetableController_groups_v1",
         "parameters": [
           {
@@ -1069,7 +1069,7 @@
             }
           }
         },
-        "summary": "Neutral calendar entries from editorial appointments, event posts and Google; editorial appointments win duplicates.",
+        "summary": "Neutral calendar entries from editorial appointments, event posts and Google; one entry per calendar and period, event posts before editorial appointments before Google.",
         "tags": [
           "public-calendars"
         ]
@@ -1260,6 +1260,164 @@
         ]
       }
     },
+    "/v1/community/categories": {
+      "get": {
+        "description": "The categories a Talk group may name in the \"Kategorie:\" line of its description. Untranslated names fall back to German.",
+        "operationId": "CommunityController_categories_v1",
+        "parameters": [
+          {
+            "name": "locale",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "de",
+                "en"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ordered by sortOrder, then name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommunityCategoriesResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "List active community group categories.",
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/v1/community/group-flags": {
+      "get": {
+        "description": "Published flags only. A join link is the only Talk identifier this API serves. A group that is both recommended and hidden is listed as hidden only.",
+        "operationId": "CommunityController_groupFlags_v1",
+        "parameters": [
+          {
+            "name": "locale",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "de",
+                "en"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommunityGroupFlagsResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Recommended and hidden community groups.",
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/v1/community/guidelines": {
+      "get": {
+        "description": "`data` is null when no version is published; the app then shows its built-in text.",
+        "operationId": "CommunityController_guidelines_v1",
+        "parameters": [
+          {
+            "name": "locale",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "de",
+                "en"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommunityGuidelinesResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Published community group guidelines, if any.",
+        "tags": [
+          "community"
+        ]
+      }
+    },
+    "/v1/sports": {
+      "get": {
+        "description": "Courses, one-off actions, info entries and the card products, read from the public booking system by the worker. Booking happens only on anny, through `bookingUrl`. Names are German source text and never machine-translated; prices are decimal strings.",
+        "operationId": "SportsController_list_v1",
+        "parameters": [
+          {
+            "name": "site",
+            "required": false,
+            "in": "query",
+            "description": "Only offers of this site. Cards are always included.",
+            "schema": {
+              "enum": [
+                "koethen",
+                "bernburg",
+                "dessau"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "locale",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "de",
+                "en"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SportsResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "The course list of the university sports programme.",
+        "tags": [
+          "sports"
+        ]
+      }
+    },
     "/v1/media/uploads/{filename}": {
       "get": {
         "description": "Images only, from the CMS upload directory only. The path is validated against a strict allowlist before anything is fetched, so it cannot be pointed at another target. Cached for a day: editorial images are replaced by uploading a new file, which changes the name. Send the ETag back as `If-None-Match` to revalidate: a still-current image answers 304 without a body instead of being transferred again.",
@@ -1405,6 +1563,10 @@
     {
       "name": "public-calendars",
       "description": "Public Google calendars (read-only, synced via public ICS)"
+    },
+    {
+      "name": "sports",
+      "description": "University sports course list (read-only, booking on anny)"
     }
   ],
   "servers": [],
@@ -3532,6 +3694,311 @@
             "items": {
               "$ref": "#/components/schemas/LocationDto"
             }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMetaDto"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ]
+      },
+      "CommunityCategoryDto": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string",
+            "example": "freizeit",
+            "description": "Stable, never localised."
+          },
+          "name": {
+            "type": "string",
+            "example": "Freizeit",
+            "description": "Name in the resolved locale."
+          }
+        },
+        "required": [
+          "slug",
+          "name"
+        ]
+      },
+      "CommunityCategoriesResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommunityCategoryDto"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMetaDto"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ]
+      },
+      "RecommendedGroupDto": {
+        "type": "object",
+        "properties": {
+          "joinUrl": {
+            "type": "string",
+            "example": "https://cloud.hs-anhalt.de/call/abcd2345"
+          },
+          "sortOrder": {
+            "type": "number",
+            "example": 0,
+            "description": "Order of the recommended groups, ascending."
+          }
+        },
+        "required": [
+          "joinUrl",
+          "sortOrder"
+        ]
+      },
+      "HiddenGroupDto": {
+        "type": "object",
+        "properties": {
+          "joinUrl": {
+            "type": "string",
+            "example": "https://cloud.hs-anhalt.de/call/abcd2345"
+          }
+        },
+        "required": [
+          "joinUrl"
+        ]
+      },
+      "CommunityGroupFlagsDto": {
+        "type": "object",
+        "properties": {
+          "recommended": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecommendedGroupDto"
+            }
+          },
+          "hidden": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HiddenGroupDto"
+            }
+          }
+        },
+        "required": [
+          "recommended",
+          "hidden"
+        ]
+      },
+      "CommunityGroupFlagsResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/CommunityGroupFlagsDto"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMetaDto"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ]
+      },
+      "CommunityGuidelinesDto": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "example": "Regeln für Community-Gruppen"
+          },
+          "body": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "description": "Sanitised content blocks, same rules as news content."
+          }
+        },
+        "required": [
+          "title",
+          "body"
+        ]
+      },
+      "CommunityGuidelinesResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "nullable": true,
+            "description": "Null when no version is published; the app then shows its built-in text.",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CommunityGuidelinesDto"
+              }
+            ]
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMetaDto"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ]
+      },
+      "SportsCardDto": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "gym",
+              "flex",
+              "special"
+            ],
+            "example": "gym"
+          },
+          "name": {
+            "type": "string",
+            "example": "GYM-CARD - WiSe26/27",
+            "description": "German source text."
+          },
+          "priceStudents": {
+            "type": "string",
+            "nullable": true,
+            "example": "35.00",
+            "description": "Price for students as a decimal string, never a float. Null when unknown."
+          },
+          "priceStaff": {
+            "type": "string",
+            "nullable": true,
+            "example": "70.00",
+            "description": "Price for staff as a decimal string. Null when unknown."
+          },
+          "bookingUrl": {
+            "type": "string",
+            "example": "https://anny.co/b/book/hs-gym-card",
+            "description": "Finished HTTPS link to the booking page on anny. Opened in the browser."
+          }
+        },
+        "required": [
+          "type",
+          "name",
+          "priceStudents",
+          "priceStaff",
+          "bookingUrl"
+        ]
+      },
+      "SportsOfferDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Own stable id. Not the anny id."
+          },
+          "name": {
+            "type": "string",
+            "example": "Bogenschießen Köthen",
+            "description": "German source text."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "course",
+              "action",
+              "info"
+            ],
+            "description": "course = regular course; action = one-off event; info = no recognisable card (\"Infos auf anny\")."
+          },
+          "site": {
+            "type": "string",
+            "enum": [
+              "koethen",
+              "bernburg",
+              "dessau"
+            ],
+            "nullable": true,
+            "description": "Campus site; null means across sites."
+          },
+          "card": {
+            "type": "string",
+            "enum": [
+              "flex",
+              "gym",
+              "special",
+              "none"
+            ],
+            "nullable": true,
+            "description": "Card the course needs; null for actions and info entries."
+          },
+          "audience": {
+            "type": "string",
+            "enum": [
+              "all",
+              "staff"
+            ],
+            "description": "staff = only for university staff."
+          },
+          "priceStudents": {
+            "type": "string",
+            "nullable": true,
+            "example": "10.00",
+            "description": "SPECIAL fee for students as a decimal string; null when not given."
+          },
+          "priceStaff": {
+            "type": "string",
+            "nullable": true,
+            "example": "20.00",
+            "description": "SPECIAL fee for staff as a decimal string; null when not given."
+          },
+          "bookingUrl": {
+            "type": "string",
+            "example": "https://anny.co/b/book/bogenschiessen"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "site",
+          "card",
+          "audience",
+          "priceStudents",
+          "priceStaff",
+          "bookingUrl"
+        ]
+      },
+      "SportsDataDto": {
+        "type": "object",
+        "properties": {
+          "cards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SportsCardDto"
+            }
+          },
+          "offers": {
+            "description": "Active entries, sorted by name.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SportsOfferDto"
+            }
+          }
+        },
+        "required": [
+          "cards",
+          "offers"
+        ]
+      },
+      "SportsResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SportsDataDto"
           },
           "meta": {
             "$ref": "#/components/schemas/ResponseMetaDto"

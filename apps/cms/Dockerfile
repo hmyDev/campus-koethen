@@ -13,9 +13,9 @@
 # ---------------------------------------------------------------------------
 # Stage 1 — install workspace dependencies
 # ---------------------------------------------------------------------------
-FROM node:24.21.0-slim AS deps
+FROM node:26.14.0-bookworm-slim AS deps
 
-RUN corepack enable
+RUN npm install --global --no-audit --no-fund pnpm@11.29.0
 WORKDIR /repo
 
 # Only the manifests, so a source-only change does not bust the install cache.
@@ -49,7 +49,7 @@ COPY packages/campus-map packages/campus-map
 # that keeps them out of the image metadata entirely and avoids teaching anyone
 # that secrets belong in a Dockerfile. Real values arrive from the environment
 # at run time.
-RUN NODE_ENV=production \
+RUN NODE_ENV=production STRAPI_TELEMETRY_DISABLED=true \
     APP_KEYS=build-only-placeholder-1,build-only-placeholder-2 \
     API_TOKEN_SALT=build-only-placeholder \
     ADMIN_JWT_SECRET=build-only-placeholder \
@@ -66,7 +66,7 @@ RUN pnpm --filter @campus/cms deploy --prod --legacy /opt/deploy
 # ---------------------------------------------------------------------------
 # Stage 3 — runtime
 # ---------------------------------------------------------------------------
-FROM node:24.21.0-slim AS runtime
+FROM node:26.14.0-bookworm-slim AS runtime
 
 # tini gives correct signal handling so Strapi shuts down cleanly.
 # Apply available security fixes to packages inherited from the pinned Node image.

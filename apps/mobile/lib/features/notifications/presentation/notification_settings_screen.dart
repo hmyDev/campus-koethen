@@ -7,10 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app/app_modules.dart';
 import '../../../core/theme/app_dimensions.dart';
 import '../../../core/theme/app_icons.dart';
+import '../../../core/theme/app_metrics.dart';
 import '../../../core/widgets/screen_scaffold.dart';
 import '../../../core/widgets/section_header.dart';
 import '../../../core/widgets/status_banner.dart';
-import '../../../app/background_sync_providers.dart';
 import '../../../l10n/l10n.dart';
 import '../application/notification_providers.dart';
 import '../application/notification_settings_controller.dart';
@@ -88,10 +88,10 @@ class _NotificationSettingsScreenState
         children: <Widget>[
           if (blocked)
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
+              padding: EdgeInsets.fromLTRB(
+                context.metrics.screenPadding,
                 AppSpacing.md,
-                AppSpacing.lg,
+                context.metrics.screenPadding,
                 0,
               ),
               child: StatusBanner(
@@ -123,10 +123,10 @@ class _NotificationSettingsScreenState
           ],
           _MoodleLeadTile(enabled: categoriesInteractive),
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
+            padding: EdgeInsets.fromLTRB(
+              context.metrics.screenPadding,
               AppSpacing.sm,
-              AppSpacing.lg,
+              context.metrics.screenPadding,
               AppSpacing.md,
             ),
             child: StatusBanner(
@@ -135,13 +135,12 @@ class _NotificationSettingsScreenState
               icon: AppIcons.school_outlined,
             ),
           ),
-          const _BackgroundSyncTile(),
           SectionHeader(label: l10n.notificationsSectionStatus),
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
+            padding: EdgeInsets.fromLTRB(
+              context.metrics.screenPadding,
               0,
-              AppSpacing.lg,
+              context.metrics.screenPadding,
               AppSpacing.md,
             ),
             child: StatusBanner(
@@ -242,6 +241,11 @@ class _CategorySwitch extends ConsumerWidget {
         l10n.notificationsCategoryNewMailSubtitle,
         AppIcons.mail_outline,
       ),
+      NotificationCategory.talkMessage => (
+        l10n.notificationsCategoryTalk,
+        l10n.notificationsCategoryTalkSubtitle,
+        AppIcons.forum_outlined,
+      ),
     };
     return _SemanticSwitchTile(
       icon: icon,
@@ -289,8 +293,8 @@ class _MoodleLeadTile extends ConsumerWidget {
       _ => l10n.notificationsMoodleLeadOneWeek,
     };
     return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.lg,
+      padding: EdgeInsets.symmetric(
+        horizontal: context.metrics.screenPadding,
         vertical: AppSpacing.sm,
       ),
       child: Row(
@@ -390,24 +394,6 @@ class _SemanticSwitchTile extends StatelessWidget {
         value: value,
         onChanged: onChanged,
       ),
-    );
-  }
-}
-
-/// The switch for the periodic background sync (ADR-0002).
-class _BackgroundSyncTile extends ConsumerWidget {
-  const _BackgroundSyncTile();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final AppLocalizations l10n = context.l10n;
-    return _SemanticSwitchTile(
-      icon: AppIcons.sync,
-      title: l10n.notificationsBackgroundSyncTitle,
-      subtitle: l10n.notificationsBackgroundSyncSubtitle,
-      value: ref.watch(backgroundSyncEnabledProvider),
-      onChanged: (bool value) =>
-          ref.read(backgroundSyncEnabledProvider.notifier).set(value),
     );
   }
 }

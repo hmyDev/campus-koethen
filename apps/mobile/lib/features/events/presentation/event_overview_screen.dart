@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
 
 import '../../../app/app_modules.dart';
-import '../../../core/content/content_block.dart';
 import '../../../core/locale/formatters.dart';
 import '../../calendar/application/calendar_event_providers.dart';
 import '../../calendar/application/calendar_merge.dart';
@@ -21,7 +20,6 @@ import '../../../core/widgets/status_banner.dart';
 import '../../../l10n/l10n.dart';
 import '../../news/data/news_models.dart';
 import '../application/event_providers.dart';
-import '../application/event_source_filter.dart';
 import '../application/saved_events_controller.dart';
 import '../domain/event_past_window.dart';
 import '../domain/saved_event_snapshot.dart';
@@ -30,9 +28,8 @@ import '../domain/event_visibility.dart';
 import '../domain/saved_events_rules.dart';
 import '../domain/unified_event.dart';
 import 'event_card.dart';
-import 'event_source_filter_sheet.dart';
 
-/// The dedicated event view: an aggregated, deduplicated, source-filtered
+/// The dedicated event view: an aggregated, deduplicated, chronological
 /// list of running/upcoming events, with an on-demand "Vergangene Events"
 /// section ("Ältere anzeigen") and a "Meine gemerkten Events" toggle into
 /// the saved list — built entirely on [eventOverviewProvider] and
@@ -129,7 +126,7 @@ class _EventOverviewScreenState extends ConsumerState<EventOverviewScreen>
                   if (value != null) selectedMonth = value;
                 },
               ),
-              const SizedBox(height: AppSpacing.md),
+              const SizedBox(height: AppSpacing.fieldGap),
               DropdownButtonFormField<int>(
                 initialValue: selectedYear,
                 isExpanded: true,
@@ -179,21 +176,6 @@ class _EventOverviewScreenState extends ConsumerState<EventOverviewScreen>
     );
     final int savedCount = savedAsync.value?.length ?? 0;
 
-    final EventSourceFilterState filterState = ref.watch(
-      eventSourceFilterProvider,
-    );
-    final Set<String> selectedKeys = EventSourceFilterRules.effectiveSelection(
-      available: eventOptionsAtLocation(
-        data.sourceOptions,
-        ref.watch(eventLocationFilterProvider),
-      ),
-      selected: filterState.selectedKeys,
-    );
-    final bool filterActive =
-        ref.watch(eventLocationFilterProvider) != null ||
-        (data.sourceOptions.isNotEmpty &&
-            selectedKeys.length < data.sourceOptions.length);
-
     return ScreenScaffold(
       eyebrow: ModuleCategory.campus.label(l10n),
       title: l10n.newsEventsTitle,
@@ -206,7 +188,9 @@ class _EventOverviewScreenState extends ConsumerState<EventOverviewScreen>
           tooltip: l10n.actionRefresh,
           onPressed: _month == null || _showSaved
               ? _refresh
-              : () => invalidateCalendarEventMonth(ref, _month!),
+              : () => ref.invalidate(
+                  unfilteredEventMonthEntriesProvider(_month!),
+                ),
           icon: const Icon(AppIcons.refresh),
         ),
         IconButton(
@@ -222,13 +206,6 @@ class _EventOverviewScreenState extends ConsumerState<EventOverviewScreen>
           isSelected: !_showSaved && _month != null,
           onPressed: _chooseMonth,
           icon: const Icon(AppIcons.calendar_month),
-        ),
-        IconButton(
-          tooltip: l10n.eventOverviewFilterTooltip,
-          isSelected: filterActive,
-          onPressed: () => showEventSourceFilterSheet(context),
-          icon: const Icon(AppIcons.filter_alt_outlined),
-          selectedIcon: const Icon(AppIcons.filter_alt),
         ),
       ],
       controls: _showSaved
@@ -262,11 +239,7 @@ class _EventOverviewScreenState extends ConsumerState<EventOverviewScreen>
             )
           : _month != null
           ? _MonthEventsBody(month: _month!)
-          : _OverviewBody(
-              data: data,
-              selectedKeys: selectedKeys,
-              onRefresh: _refresh,
-            ),
+          : _OverviewBody(data: data, onRefresh: _refresh),
     );
   }
 }
@@ -314,7 +287,7 @@ class _MonthEventsBody extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final provider = calendarEventMonthEntriesProvider(month);
+    final provider = unfilteredEventMonthEntriesProvider(month);
     final l10n = context.l10n;
     return ref
         .watch(provider)
@@ -322,7 +295,7 @@ class _MonthEventsBody extends ConsumerWidget {
           loading: () => const LoadingView(),
           error: (error, _) => ErrorView(
             failure: error,
-            onRetry: () => invalidateCalendarEventMonth(ref, month),
+            onRetry: () => ref.invalidate(provider),
           ),
           data: (loaded) {
             final entries = <String, CalendarEntry>{};
@@ -364,6 +337,10 @@ class _MonthEventsBody extends ConsumerWidget {
                         PostEventDetails(:final article) => article.content,
                         _ => null,
                       },
+                      image: switch (entries[event.eventRef]?.details) {
+                        PostEventDetails(:final article) => article.heroImage,
+                        _ => null,
+                      },
                       isPast: !isEventVisibleInOverview(event, now: now),
                     ),
                   ),
@@ -377,14 +354,9 @@ class _MonthEventsBody extends ConsumerWidget {
 /// The aggregated overview: notices, per-source resilience banners, the empty
 /// states and the event list itself.
 class _OverviewBody extends ConsumerWidget {
-  const _OverviewBody({
-    required this.data,
-    required this.selectedKeys,
-    required this.onRefresh,
-  });
+  const _OverviewBody({required this.data, required this.onRefresh});
 
   final EventOverviewData data;
-  final Set<String> selectedKeys;
   final Future<void> Function() onRefresh;
 
   @override
@@ -442,28 +414,13 @@ class _OverviewBody extends ConsumerWidget {
         ),
     ];
 
-    final bool noSourcesSelected =
-        selectedKeys.isEmpty && data.sourceOptions.isNotEmpty;
-
-    if (data.events.isEmpty && (noSourcesSelected || !data.showPast)) {
-      final Widget empty = noSourcesSelected
-          ? EmptyView(
-              icon: AppIcons.filter_list_off,
-              title: l10n.eventOverviewNoSourcesTitle,
-              message: l10n.eventOverviewNoSourcesMessage,
-              action: FilledButton.icon(
-                onPressed: () => showEventSourceFilterSheet(context),
-                icon: const Icon(AppIcons.filter_alt_outlined),
-                label: Text(l10n.eventSourceFilterOpenAction),
-              ),
-            )
-          : EmptyView(
-              icon: AppIcons.event_outlined,
-              title: l10n.eventOverviewEmptyTitle,
-              message: l10n.eventOverviewEmptyMessage,
-              action: const _PastToggleButton(showPast: false),
-            );
-
+    if (data.events.isEmpty && !data.showPast) {
+      final Widget empty = EmptyView(
+        icon: AppIcons.event_outlined,
+        title: l10n.eventOverviewEmptyTitle,
+        message: l10n.eventOverviewEmptyMessage,
+        action: const _PastToggleButton(showPast: false),
+      );
       return RefreshIndicator(
         onRefresh: onRefresh,
         child: CustomScrollView(
@@ -544,6 +501,7 @@ class _OverviewBody extends ConsumerWidget {
               key: ValueKey<String>(event.eventRef),
               event: event,
               content: article?.content,
+              image: article?.heroImage,
             );
           }
           if (index < pastHeaderEnd) return pastHeader[index - currentEnd];
@@ -558,6 +516,7 @@ class _OverviewBody extends ConsumerWidget {
             key: ValueKey<String>('past:${event.eventRef}'),
             event: event,
             content: article?.content,
+            image: article?.heroImage,
             isPast: true,
           );
         },
@@ -682,12 +641,12 @@ class _SavedEventsBody extends ConsumerWidget {
     final Map<String, NewsArticle> articlesBySlug = ref.watch(
       eventArticlesBySlugProvider,
     );
-    List<ContentBlock>? contentFor(SavedEventSnapshot snapshot) {
+    NewsArticle? articleFor(SavedEventSnapshot snapshot) {
       if (snapshot.kind != UnifiedEventKind.postEvent) return null;
       final String slug = snapshot.eventRef.startsWith('post:')
           ? snapshot.eventRef.substring('post:'.length)
           : snapshot.eventRef;
-      return articlesBySlug[slug]?.content;
+      return articlesBySlug[slug];
     }
 
     return switch (savedAsync) {
@@ -737,7 +696,8 @@ class _SavedEventsBody extends ConsumerWidget {
                 return EventCard(
                   key: ValueKey<String>(snapshot.eventRef),
                   event: snapshot.toUnifiedEvent(),
-                  content: contentFor(snapshot),
+                  content: articleFor(snapshot)?.content,
+                  image: articleFor(snapshot)?.heroImage,
                   isOrphaned: snapshot.isOrphaned,
                 );
               }
@@ -756,7 +716,8 @@ class _SavedEventsBody extends ConsumerWidget {
               return EventCard(
                 key: ValueKey<String>(snapshot.eventRef),
                 event: snapshot.toUnifiedEvent(),
-                content: contentFor(snapshot),
+                content: articleFor(snapshot)?.content,
+                image: articleFor(snapshot)?.heroImage,
                 isPast: true,
                 isOrphaned: snapshot.isOrphaned,
               );

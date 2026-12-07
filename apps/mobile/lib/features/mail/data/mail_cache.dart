@@ -5,10 +5,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:meta/meta.dart' show visibleForTesting;
 
 import '../../../core/cache/encrypted_box.dart';
 import '../domain/mail_cache_store.dart';
 import '../domain/mail_message.dart';
+import '../domain/mail_preview.dart';
 import '../domain/mail_search_match.dart';
 import 'mail_cache_codec.dart';
 
@@ -143,6 +145,13 @@ class MemoryMailCache implements MailCacheStore {
     return sortMailSearchHits(hits.values.toList());
   }
 
+  @override
+  Future<Map<String, String>> readPreviews() async => <String, String>{
+    for (final MailMessageDetail d in _messages.values)
+      if (mailPreviewText(d.body) case final String p when p.isNotEmpty)
+        d.id: p,
+  };
+
   static MailMessageHeader _headerOf(MailMessageDetail d) => MailMessageHeader(
     id: d.id,
     subject: d.subject,
@@ -206,8 +215,18 @@ class MemoryMailCache implements MailCacheStore {
     }
   }
 
+  List<String> _folderOrder = const <String>[];
+
+  @override
+  Future<List<String>> readFolderOrder() async => _folderOrder;
+
+  @override
+  Future<void> saveFolderOrder(List<String> paths) async =>
+      _folderOrder = List<String>.unmodifiable(paths);
+
   @override
   Future<void> clear() async {
+    _folderOrder = const <String>[];
     _headers = <MailMessageHeader>[];
     _messages.clear();
     _addresses.clear();
@@ -267,11 +286,20 @@ class EncryptedMailCache implements MailCacheStore {
   static const String _metadataKey = 'metadata.v1';
   static const String _searchKey = 'search.v1';
   static const String _uidValidityKey = 'uidvalidity.v1';
+  static const String _folderOrderKey = 'folderorder.v1';
   static const String _messagePrefix = 'msg.';
 
   final EncryptedBox _box;
   final MailCachePolicy policy;
   final DateTime Function() _now;
+
+  /// Previews of bodies stored before previews were kept in the metadata,
+  /// derived once per session. Never written back from a read: a write here
+  /// could race the sync's own metadata update.
+  final Map<String, String> _derivedPreviews = <String, String>{};
+
+  @visibleForTesting
+  EncryptedBox get box => _box;
 
   @override
   Future<List<MailMessageHeader>> readHeaders() async {
@@ -311,6 +339,21 @@ class EncryptedMailCache implements MailCacheStore {
   @override
   Future<void> saveUidValidity(int uidValidity) =>
       _box.write(_uidValidityKey, jsonEncode(uidValidity));
+
+  @override
+  Future<List<String>> readFolderOrder() async {
+    final Object? decoded = _decode(await _box.read(_folderOrderKey));
+    if (decoded is! List) return const <String>[];
+    return <String>[
+      for (final Object? path in decoded)
+        if (path is String && path.isNotEmpty) path,
+    ];
+  }
+
+  @override
+  Future<void> saveFolderOrder(List<String> paths) => paths.isEmpty
+      ? _box.delete(_folderOrderKey)
+      : _box.write(_folderOrderKey, jsonEncode(paths));
 
   @override
   Future<Set<String>> cachedMessageIds() async => (await _box.keys())
@@ -363,8 +406,10 @@ class EncryptedMailCache implements MailCacheStore {
         'storedAt': storedAt.toIso8601String(),
         'accessedAt': storedAt.toIso8601String(),
         'date': message.date?.toUtc().toIso8601String(),
+        'preview': mailPreviewText(message.body),
       };
       indexes.search[message.id] = MailCacheCodec.searchDocument(message);
+      _derivedPreviews.remove(message.id);
     }
 
     // A sync prefetches up to a page of bodies. Persist the already-encoded
@@ -480,6 +525,30 @@ class EncryptedMailCache implements MailCacheStore {
   }
 
   @override
+  Future<Map<String, String>> readPreviews() async {
+    final Map<String, Map<String, dynamic>> metadata = _mapIndex(
+      _decode(await _box.read(_metadataKey)),
+    );
+    final Set<String> bodyIds = await cachedMessageIds();
+    _derivedPreviews.removeWhere((String id, _) => !bodyIds.contains(id));
+    final Map<String, String> previews = <String, String>{};
+    for (final String id in bodyIds) {
+      String? preview = metadata[id]?['preview'] as String?;
+      if (preview == null) {
+        preview = _derivedPreviews[id];
+        if (preview == null) {
+          final Object? decoded = await _decodedMessage(id);
+          if (decoded is! Map) continue;
+          preview = mailPreviewText(decoded['body'] as String? ?? '');
+          _derivedPreviews[id] = preview;
+        }
+      }
+      if (preview.isNotEmpty) previews[id] = preview;
+    }
+    return previews;
+  }
+
+  @override
   Future<List<MailAddressEntry>> knownAddresses() async {
     final Object? decoded = _decode(await _box.read(_addressesKey));
     if (decoded is! List) return <MailAddressEntry>[];
@@ -523,6 +592,7 @@ class EncryptedMailCache implements MailCacheStore {
 
   @override
   Future<void> clearCachedBodies() async {
+    _derivedPreviews.clear();
     final List<String> bodyKeys = (await _box.keys())
         .where((String key) => key.startsWith(_messagePrefix))
         .toList(growable: false);
@@ -593,6 +663,7 @@ class EncryptedMailCache implements MailCacheStore {
 
   @override
   Future<void> clear() async {
+    _derivedPreviews.clear();
     for (final String key in (await _box.keys()).toList()) {
       await _box.delete(key);
     }
@@ -630,6 +701,7 @@ class EncryptedMailCache implements MailCacheStore {
           'storedAt': now.toIso8601String(),
           'accessedAt': now.toIso8601String(),
           'date': detail.date?.toUtc().toIso8601String(),
+          'preview': mailPreviewText(detail.body),
         };
         search[id] = MailCacheCodec.searchDocument(detail);
         changed = true;
@@ -870,9 +942,23 @@ class MailCacheManager implements MailCacheStore {
       : _failSoft(() => _delegate.searchHeaders(query), <MailMessageHeader>[]);
 
   @override
+  Future<Map<String, String>> readPreviews() async => _locked
+      ? <String, String>{}
+      : _failSoft(() => _delegate.readPreviews(), <String, String>{});
+
+  @override
   Future<List<MailAddressEntry>> knownAddresses() async => _locked
       ? <MailAddressEntry>[]
       : _failSoft(() => _delegate.knownAddresses(), <MailAddressEntry>[]);
+
+  @override
+  Future<List<String>> readFolderOrder() async => _locked
+      ? const <String>[]
+      : _failSoft(() => _delegate.readFolderOrder(), const <String>[]);
+
+  @override
+  Future<void> saveFolderOrder(List<String> paths) =>
+      _write(() => _delegate.saveFolderOrder(paths));
 
   @override
   Future<MailCacheStats> stats() async => _locked

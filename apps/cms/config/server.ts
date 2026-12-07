@@ -19,6 +19,11 @@ const config = ({ env }: Core.Config.Shared.ConfigParams): Core.Config.Server =>
     host: env('HOST', '0.0.0.0'),
     port: env.int('PORT', 1337),
     url: publicUrl,
+    logger: {
+      config: { silent: true },
+      startup: { enabled: false },
+      updates: { enabled: false },
+    },
     proxy: {
       koa: env.bool('IS_PROXIED', publicUrl !== ''),
     },

@@ -10,13 +10,11 @@ import '../core/theme/app_motion.dart';
 import '../core/theme/appearance_preferences.dart';
 import '../core/theme/app_theme.dart';
 import '../features/campusmap/presentation/room_catalog_refresh_host.dart';
-import '../features/canteen/presentation/canteen_balance_launch_host.dart';
 import '../features/calendar/home_widget/calendar_home_widget_host.dart';
 import '../features/notifications/presentation/notification_host.dart';
 import '../l10n/l10n.dart';
 import 'app_router.dart';
 import 'app_sync_host.dart';
-import 'background_sync_host.dart';
 
 /// Root widget of the app.
 ///
@@ -60,14 +58,10 @@ class CampusApp extends ConsumerWidget {
       // and a navigator for a tap to land in, so it wraps the router's output
       // rather than sitting above the MaterialApp.
       builder: (BuildContext context, Widget? child) => CalendarHomeWidgetHost(
-        child: CanteenBalanceLaunchHost(
-          child: NotificationHost(
-            child: BackgroundSyncHost(
-              child: AppSyncHost(
-                child: RoomCatalogRefreshHost(
-                  child: child ?? const SizedBox.shrink(),
-                ),
-              ),
+        child: NotificationHost(
+          child: AppSyncHost(
+            child: RoomCatalogRefreshHost(
+              child: child ?? const SizedBox.shrink(),
             ),
           ),
         ),

@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { BodyTooLargeError, readBoundedText } from '../../common/http/bounded-body';
 import { ENV } from '../../config/app-config.module';
@@ -99,7 +99,6 @@ function stringifyPrimitive(value: unknown): string {
 
 @Injectable()
 export class StrapiClient {
-  private readonly logger = new Logger(StrapiClient.name);
   private readonly baseUrl: string;
 
   /**
@@ -182,10 +181,8 @@ export class StrapiClient {
       'unavailable',
       'Strapi request was never attempted',
     );
-    let attemptsMade = 0;
 
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
-      attemptsMade = attempt;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), this.env.STRAPI_TIMEOUT_MS);
 
@@ -256,11 +253,6 @@ export class StrapiClient {
         clearTimeout(timer);
       }
     }
-
-    // The URL is logged without query values and never with the token.
-    this.logger.warn(
-      `Strapi request failed after ${attemptsMade} attempt(s): ${lastError.kind} (${path})`,
-    );
     throw lastError;
   }
 

@@ -26,8 +26,17 @@ class NavigationConfig {
   /// How many slots the user controls.
   static const int tabCount = 4;
 
-  /// What a fresh install shows.
+  /// What a fresh install shows: the overview first.
   static const NavigationConfig defaults = NavigationConfig._(<AppModule>[
+    AppModule.start,
+    AppModule.news,
+    AppModule.community,
+    AppModule.mail,
+  ]);
+
+  /// The bar of an install from before Start existed that never stored one.
+  /// Such a user keeps the bar they know; Start waits for them under More.
+  static const NavigationConfig legacyDefaults = NavigationConfig._(<AppModule>[
     AppModule.news,
     AppModule.calendar,
     AppModule.canteen,
@@ -36,17 +45,15 @@ class NavigationConfig {
 
   /// Builds a valid configuration from any wish list.
   ///
-  /// Modules that may not be pinned or are temporarily unavailable are dropped, duplicates collapsed, the list
+  /// Modules that may not be pinned are dropped, duplicates collapsed, the list
   /// truncated to [tabCount] and any remaining gap filled from the defaults and
   /// then the rest of the catalogue — so the result is always exactly four
-  /// distinct, pinnable and currently available modules.
+  /// distinct, pinnable modules.
   factory NavigationConfig.of(Iterable<AppModule> wanted) {
     final List<AppModule> chosen = <AppModule>[];
     void take(AppModule module) {
       if (chosen.length >= tabCount) return;
       if (!module.pinnable) return;
-      // Greyed out in More; a tab must not become a way around that.
-      if (module.isTemporarilyUnavailable) return;
       if (chosen.contains(module)) return;
       chosen.add(module);
     }
@@ -59,10 +66,14 @@ class NavigationConfig {
     return NavigationConfig._(List<AppModule>.unmodifiable(chosen));
   }
 
-  /// Reads a stored configuration. `null` — a first launch — yields
-  /// [defaults].
-  factory NavigationConfig.fromStorage(List<String>? stored) {
-    if (stored == null) return defaults;
+  /// Reads a stored configuration. `null` yields [defaults] on a first
+  /// launch and [legacyDefaults] on an [existingInstall] that never stored
+  /// its bar.
+  factory NavigationConfig.fromStorage(
+    List<String>? stored, {
+    bool existingInstall = false,
+  }) {
+    if (stored == null) return existingInstall ? legacyDefaults : defaults;
     return NavigationConfig.of(
       stored
           .map(AppModule.fromStorage)
@@ -81,7 +92,7 @@ class NavigationConfig {
   bool get isValid =>
       tabs.length == tabCount &&
       tabs.toSet().length == tabCount &&
-      tabs.every((AppModule m) => m.pinnable && !m.isTemporarilyUnavailable);
+      tabs.every((AppModule m) => m.pinnable);
 
   bool contains(AppModule module) => tabs.contains(module);
 

@@ -38,12 +38,25 @@ class ScreenHeader extends StatelessWidget {
     this.showBack,
     this.backEnabled = true,
     this.singleLineTitle = false,
+    this.compactTitle = false,
     this.rule = true,
+    this.titleLeading,
+    this.onTitleTap,
+    this.titleTapHint,
     super.key,
   });
 
   /// What this screen is. Set in the display face.
   final String title;
+
+  /// A small picture before the title, such as a chat's avatar. Decorative:
+  /// the title names the screen.
+  final Widget? titleLeading;
+
+  /// Makes the title (with [titleLeading]) a button, for example to open
+  /// details of what the screen shows. [titleTapHint] says what it opens.
+  final VoidCallback? onTitleTap;
+  final String? titleTapHint;
 
   /// Where you are — usually the module's category. Optional, because a screen
   /// reached from one place only has nothing to disambiguate.
@@ -58,6 +71,7 @@ class ScreenHeader extends StatelessWidget {
 
   /// Keep names that must not break within a word on one ellipsized line.
   final bool singleLineTitle;
+  final bool compactTitle;
 
   /// Whether the header closes with the bar line. Off where the screen puts
   /// its own controls directly underneath and draws the rule itself.
@@ -73,7 +87,19 @@ class ScreenHeader extends StatelessWidget {
     // The controls share the title line while they fit. Once the reader
     // scales text up, the title needs the full column for a single word and
     // they step above it instead — legibility outranks the saved height.
-    final bool inlineControls = _controlsFitBesideTitle(context);
+    final TextStyle? titleStyle = compactTitle
+        ? text.titleMedium
+        : _titleStyle(context, text);
+    final bool inlineControls = _controlsFitBesideTitle(
+      context,
+      titleStyle,
+      title: singleLineTitle ? null : title,
+      back: back,
+      actionCount: trailing.length,
+      leadingWidth: titleLeading == null
+          ? 0
+          : AppSizes.listAvatar + AppSpacing.md,
+    );
     final bool stacked = (back || trailing.isNotEmpty) && !inlineControls;
 
     final Widget heading = Column(
@@ -92,7 +118,7 @@ class ScreenHeader extends StatelessWidget {
                   excludeFromSemantics: true,
                   child: Text(
                     title,
-                    style: _titleStyle(context, text),
+                    style: titleStyle,
                     maxLines: 1,
                     softWrap: false,
                     overflow: TextOverflow.ellipsis,
@@ -100,13 +126,43 @@ class ScreenHeader extends StatelessWidget {
                 )
               : Text(
                   title,
-                  style: _titleStyle(context, text),
+                  style: titleStyle,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
         ),
       ],
     );
+
+    Widget titleBlock = heading;
+    if (titleLeading != null) {
+      titleBlock = Row(
+        children: <Widget>[
+          ExcludeSemantics(child: titleLeading),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(child: heading),
+        ],
+      );
+    }
+    if (onTitleTap != null) {
+      titleBlock = Semantics(
+        button: true,
+        onTapHint: titleTapHint,
+        child: InkWell(
+          onTap: onTitleTap,
+          borderRadius: BorderRadius.circular(AppRadius.card),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minHeight: AppSizes.minTouchTarget,
+            ),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: titleBlock,
+            ),
+          ),
+        ),
+      );
+    }
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -143,7 +199,7 @@ class ScreenHeader extends StatelessWidget {
                   padding: const EdgeInsets.only(right: AppSpacing.sm),
                   child: _BackButton(enabled: backEnabled),
                 ),
-              Expanded(child: heading),
+              Expanded(child: titleBlock),
               if (!stacked && trailing.isNotEmpty) ...<Widget>[
                 const SizedBox(width: AppSpacing.sm),
                 ...trailing,
@@ -178,14 +234,41 @@ TextStyle? _titleStyle(BuildContext context, TextTheme text) {
   return text.displaySmall;
 }
 
-/// Whether the controls can sit beside the title at the reader's text size.
+/// Whether the controls leave space for the heading on this screen.
 ///
-/// The same 1.35 step at which the title gives up the display face: past it
-/// the title needs two lines for a single word, and a back glyph plus a row of
-/// icons would take the width it needs to set them. Below it the title is one
-/// short line in a large face, with room to spare.
-bool _controlsFitBesideTitle(BuildContext context) =>
-    MediaQuery.textScalerOf(context).scale(100) / 100 < 1.35;
+bool _controlsFitBesideTitle(
+  BuildContext context,
+  TextStyle? style, {
+  required String? title,
+  required bool back,
+  required int actionCount,
+  double leadingWidth = 0,
+}) {
+  final scaler = MediaQuery.textScalerOf(context);
+  if (scaler.scale(100) >= 135) return false;
+  final available =
+      MediaQuery.sizeOf(context).width -
+      MediaQuery.paddingOf(context).horizontal -
+      2 * context.metrics.screenPadding;
+  final controls =
+      (back ? AppSizes.minTouchTarget + AppSpacing.sm : 0) +
+      (actionCount > 0
+          ? AppSpacing.sm + actionCount * AppSizes.minTouchTarget
+          : 0) +
+      leadingWidth;
+  final remainder = available - controls;
+  if (remainder < scaler.scale(style?.fontSize ?? 24) * 5) return false;
+  if (title == null) return true;
+  final painter = TextPainter(
+    text: TextSpan(text: title, style: style),
+    textDirection: Directionality.of(context),
+    textScaler: scaler,
+    locale: Localizations.maybeLocaleOf(context),
+  )..layout();
+  final bool fits = painter.minIntrinsicWidth <= remainder;
+  painter.dispose();
+  return fits;
+}
 
 /// The back control, in the app's own shape rather than the platform's.
 class _BackButton extends StatelessWidget {
@@ -225,17 +308,25 @@ class ScreenScaffold extends StatelessWidget {
     this.showBack,
     this.backEnabled = true,
     this.singleLineTitle = false,
+    this.compactTitle = false,
     this.controls,
     this.floatingActionButton,
+    this.titleLeading,
+    this.onTitleTap,
+    this.titleTapHint,
     super.key,
   });
 
   final String title;
+  final Widget? titleLeading;
+  final VoidCallback? onTitleTap;
+  final String? titleTapHint;
   final String? eyebrow;
   final List<Widget>? actions;
   final bool? showBack;
   final bool backEnabled;
   final bool singleLineTitle;
+  final bool compactTitle;
 
   /// Controls that stay put while the body scrolls — a view switcher, a day
   /// navigator. They sit **below** the bar line, so the rule keeps meaning
@@ -268,6 +359,10 @@ class ScreenScaffold extends StatelessWidget {
               showBack: showBack,
               backEnabled: backEnabled,
               singleLineTitle: singleLineTitle,
+              compactTitle: compactTitle,
+              titleLeading: titleLeading,
+              onTitleTap: onTitleTap,
+              titleTapHint: titleTapHint,
             ),
             ?controls,
             Expanded(

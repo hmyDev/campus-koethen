@@ -12,9 +12,9 @@
 # ---------------------------------------------------------------------------
 # Stage 1 — install workspace dependencies (cached on manifests alone)
 # ---------------------------------------------------------------------------
-FROM node:24.21.0-alpine AS deps
+FROM node:26.14.0-alpine AS deps
 
-RUN corepack enable
+RUN npm install --global --no-audit --no-fund pnpm@11.29.0
 WORKDIR /repo
 
 # Only the manifests, so a source-only change does not bust the install cache.
@@ -57,7 +57,7 @@ RUN pnpm --filter @campus/backend deploy --prod --legacy /opt/deploy
 # ---------------------------------------------------------------------------
 # Stage 3 — runtime
 # ---------------------------------------------------------------------------
-FROM node:24.21.0-alpine AS runtime
+FROM node:26.14.0-alpine AS runtime
 
 # openssl is required by Prisma; tini gives us correct signal handling so the
 # worker's SIGTERM shutdown path actually runs.
@@ -89,8 +89,8 @@ WORKDIR /opt/app
 #
 # Everything is copied ROOT-owned (world-readable, not writable by `node`): the
 # API, the worker and the migration task only read their code, so the running
-# process cannot rewrite it. Nothing under /opt/app is written at runtime; logs
-# go to stdout and the Prisma schema engine is installed at build time.
+# process cannot rewrite it. Nothing under /opt/app is written at runtime. The
+# Prisma schema engine is installed at build time.
 COPY --from=build /opt/deploy/node_modules ./node_modules
 COPY --from=build /opt/deploy/dist ./dist
 COPY --from=build /opt/deploy/package.json ./package.json

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { ENV } from '../../config/app-config.module';
 import { Env } from '../../config/env.schema';
 import { ApiError } from '../../common/errors/api-error';
@@ -100,26 +100,11 @@ export function computeEventKey(calendarSlug: string, occurrenceKey: string): st
  * app receives only stable slugs/UUIDs and a safe `googleOpenUrl`.
  */
 @Injectable()
-export class PublicCalendarService implements OnModuleInit {
-  private readonly logger = new Logger(PublicCalendarService.name);
-
+export class PublicCalendarService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(ENV) private readonly env: Env,
   ) {}
-
-  onModuleInit(): void {
-    if (this.env.PUBLIC_CALENDAR_LOOKAHEAD_DAYS < this.env.PUBLIC_CALENDAR_API_MAX_RANGE_DAYS) {
-      this.logger.warn({
-        message:
-          `PUBLIC_CALENDAR_LOOKAHEAD_DAYS (${this.env.PUBLIC_CALENDAR_LOOKAHEAD_DAYS}) is smaller than ` +
-          `PUBLIC_CALENDAR_API_MAX_RANGE_DAYS (${this.env.PUBLIC_CALENDAR_API_MAX_RANGE_DAYS}). ` +
-          'API requests covering the full range may return no events towards the end of the window.',
-        lookaheadDays: this.env.PUBLIC_CALENDAR_LOOKAHEAD_DAYS,
-        apiMaxRangeDays: this.env.PUBLIC_CALENDAR_API_MAX_RANGE_DAYS,
-      });
-    }
-  }
 
   /** An operational status that may be served to clients. */
   private static readonly SERVABLE = ['ready', 'stale'];

@@ -11,19 +11,28 @@ import 'package:xml/xml.dart';
 
 import '../../../core/documents/app_document.dart';
 import '../domain/nextcloud_account.dart';
+import '../domain/nextcloud_contact_image.dart';
 import '../domain/nextcloud_entry.dart';
 import '../domain/nextcloud_failure.dart';
 import '../domain/nextcloud_gateway.dart';
 import '../domain/nextcloud_profile.dart';
 
-class NextcloudDavGateway implements NextcloudGateway {
+/// Sent with every request of the file explorer. Login Flow v2 names the app
+/// password after the user agent of the starting request, so this is what
+/// students see under "Geräte & Sitzungen" in Nextcloud.
+///
+/// ASCII only, hence "Koethen": dart:io sends a header's code units as raw
+/// bytes, and the university's Nextcloud answers a Latin-1 "ö" with 500.
+const String kNextcloudUserAgent = 'Campus Koethen (Dateien)';
+
+class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
   NextcloudDavGateway({
     required this._profile,
     Dio? dio,
     this.pollInterval = const Duration(seconds: 1),
     this.maxPollAttempts = 1200,
     this.loginTimeout = const Duration(minutes: 20),
-  }) : _dio = dio ?? _defaultDio();
+  }) : _dio = dio ?? defaultDio();
 
   final NextcloudProfile _profile;
   final Dio _dio;
@@ -31,13 +40,16 @@ class NextcloudDavGateway implements NextcloudGateway {
   final int maxPollAttempts;
   final Duration loginTimeout;
 
-  static Dio _defaultDio() => Dio(
+  static Dio defaultDio() => Dio(
     BaseOptions(
       connectTimeout: const Duration(seconds: 15),
       sendTimeout: const Duration(seconds: 15),
       receiveTimeout: const Duration(seconds: 30),
       followRedirects: false,
       validateStatus: (_) => true,
+      headers: <String, Object?>{
+        HttpHeaders.userAgentHeader: kNextcloudUserAgent,
+      },
     ),
   );
 
@@ -551,6 +563,22 @@ class NextcloudDavGateway implements NextcloudGateway {
     NextcloudUploadProgress? onProgress,
     Future<void>? canceled,
   }) async {
+    await _putFile(
+      credential,
+      directoryPath: directoryPath,
+      file: file,
+      onProgress: onProgress,
+      canceled: canceled,
+    );
+  }
+
+  Future<Headers> _putFile(
+    NextcloudCredential credential, {
+    required String directoryPath,
+    required NextcloudUploadFile file,
+    NextcloudUploadProgress? onProgress,
+    Future<void>? canceled,
+  }) async {
     _validateCredential(credential);
     if (file.length < 0 ||
         !_validText(file.filename, 1024) ||
@@ -612,6 +640,7 @@ class NextcloudDavGateway implements NextcloudGateway {
       if (!_successfulMutationStatus(response.statusCode)) {
         throw const NextcloudFailure(NextcloudFailureKind.uploadFailed);
       }
+      return response.headers;
     } on NextcloudFailure {
       rethrow;
     } on DioException catch (error) {
@@ -668,63 +697,295 @@ class NextcloudDavGateway implements NextcloudGateway {
   }
 
   @override
-  Future<Uri> createPublicShare(
-    NextcloudCredential credential,
-    NextcloudEntry entry,
+  Future<String?> uploadContactImage(
+    NextcloudCredential account,
+    String filename,
+    Uint8List bytes,
   ) async {
-    _validateCredential(credential);
-    try {
-      if (_profile.normalizedSegments(entry.path).isEmpty) {
-        throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
+    _validateCredential(account);
+    _contactImagePath(filename);
+    if (!isBoundedContactPng(bytes)) {
+      throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
+    }
+    for (final directory in const [contactImageParent, contactImageDirectory]) {
+      final folder = await _contactDavRequest(
+        account,
+        'MKCOL',
+        directory,
+        failure: NextcloudFailureKind.uploadFailed,
+      );
+      if (folder.statusCode != HttpStatus.created &&
+          folder.statusCode != HttpStatus.methodNotAllowed) {
+        throw const NextcloudFailure(NextcloudFailureKind.uploadFailed);
       }
-      final Response<Object?> response = await _dio.postUri<Object?>(
+    }
+    final headers = await _putFile(
+      account,
+      directoryPath: contactImageDirectory,
+      file: NextcloudUploadFile(
+        filename: filename,
+        mediaType: 'image/png',
+        length: bytes.length,
+        openRead: () => Stream.value(bytes),
+      ),
+    );
+    return contactImageEtag(headers.value(HttpHeaders.etagHeader));
+  }
+
+  @override
+  Future<NextcloudContactShare> shareContactImage(
+    NextcloudCredential account,
+    String filename,
+    ContactImageExpiry expiry,
+  ) async {
+    _validateCredential(account);
+    final path = _contactImagePath(filename);
+    final Response<Object?> response;
+    try {
+      response = await _dio.postUri<Object?>(
         _profile.sharesUri,
         data: <String, String>{
-          'path': entry.path,
+          'path': path,
           'shareType': '3',
           'permissions': '1',
+          'expireDate': expiry.value,
         },
         options: Options(
           contentType: Headers.formUrlEncodedContentType,
           responseType: ResponseType.json,
           followRedirects: false,
-          headers: _authorizedHeaders(
-            credential.loginName,
-            credential.appPassword,
-          ),
+          headers: _authorizedHeaders(account.loginName, account.appPassword),
         ),
       );
-      if (response.statusCode == HttpStatus.unauthorized ||
-          response.statusCode == HttpStatus.forbidden) {
-        throw const NextcloudFailure(NextcloudFailureKind.permissionDenied);
-      }
-      if (response.statusCode != HttpStatus.ok) {
-        throw const NextcloudFailure(NextcloudFailureKind.shareFailed);
-      }
-      final Map<String, Object?> ocs = _objectMap(
-        _objectMap(response.data)['ocs'],
-      );
-      final Object? statusCode = _objectMap(ocs['meta'])['statuscode'];
-      if (statusCode != 100 && statusCode != 200) {
-        throw const NextcloudFailure(NextcloudFailureKind.shareFailed);
-      }
-      final Uri link = _strictUri(
-        _boundedString(_objectMap(ocs['data'])['url'], max: 2048),
-      );
-      if (!_profile.allowsPublicShareUri(link)) {
-        throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
-      }
-      return link;
-    } on NextcloudFailure {
-      rethrow;
     } on DioException catch (error) {
       throw _mapDio(error, mutation: NextcloudFailureKind.shareFailed);
-    } on ArgumentError {
-      throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
-    } catch (_) {
+    }
+    final ocs = _successfulShareResponse(response);
+    final data = _objectMap(ocs['data']);
+    final url = data['url'];
+    final link = url is String ? publicContactImageUri(url) : null;
+    final id = data['id'];
+    final confirmedExpiry = expiry.confirmedBy(data['expiration']);
+    final shareId = id is int ? id : (id is String ? int.tryParse(id) : null);
+    // Nextcloud may add the federation bit to the requested read bit.
+    // These are the only two masks without file mutation rights that we accept.
+    final permissions = data['permissions'];
+    if (link == null ||
+        shareId == null ||
+        shareId <= 0 ||
+        data['share_type'] != 3 ||
+        (permissions != 1 && permissions != 17) ||
+        data['path'] != path ||
+        data['uid_file_owner'] != account.userId ||
+        data['item_type'] != 'file' ||
+        confirmedExpiry == null) {
+      throw const NextcloudFailure(NextcloudFailureKind.shareFailed);
+    }
+    return NextcloudContactShare(
+      link: link,
+      expiry: confirmedExpiry,
+      shareId: shareId,
+    );
+  }
+
+  @override
+  Future<void> revokeContactImageShare(
+    NextcloudCredential account,
+    int shareId,
+  ) async {
+    _validateCredential(account);
+    if (shareId <= 0) {
       throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
     }
+    final shares = _profile.sharesUri;
+    try {
+      final response = await _dio.deleteUri<Object?>(
+        shares.replace(path: '${shares.path}/$shareId'),
+        options: Options(
+          responseType: ResponseType.json,
+          followRedirects: false,
+          headers: _authorizedHeaders(account.loginName, account.appPassword),
+        ),
+      );
+      if (response.statusCode != HttpStatus.notFound) {
+        _successfulShareResponse(response);
+      }
+    } on DioException catch (error) {
+      throw _mapDio(error, mutation: NextcloudFailureKind.deleteFailed);
+    }
   }
+
+  @override
+  Future<void> deleteContactImage(
+    NextcloudCredential account,
+    String filename, {
+    String? expectedEtag,
+    ContactImageFolder folder = ContactImageFolder.shared,
+  }) async {
+    final path = _contactImagePath(filename, folder: folder);
+    const failure = NextcloudFailureKind.deleteFailed;
+    final head = await _contactDavRequest(
+      account,
+      'HEAD',
+      path,
+      failure: failure,
+    );
+    if (head.statusCode == HttpStatus.notFound) return;
+    if (head.statusCode != HttpStatus.ok) throw const NextcloudFailure(failure);
+
+    // A name alone cannot authorize a recursive DELETE on a replacement
+    // folder. Verify the type and condition the request on the current ETag.
+    final mediaType = _responseMediaType(head.headers);
+    if (mediaType == 'httpd/unix-directory') return;
+    final etag = contactImageEtag(head.headers.value(HttpHeaders.etagHeader));
+    if (etag == null) throw const NextcloudFailure(failure);
+    if (expectedEtag != null && etag != expectedEtag) return;
+    if (mediaType != 'image/png') throw const NextcloudFailure(failure);
+
+    final response = await _contactDavRequest(
+      account,
+      'DELETE',
+      path,
+      failure: failure,
+      ifMatch: etag,
+    );
+    if (response.statusCode != HttpStatus.notFound &&
+        !_successfulMutationStatus(response.statusCode)) {
+      throw const NextcloudFailure(failure);
+    }
+  }
+
+  String _contactImagePath(
+    String filename, {
+    ContactImageFolder folder = ContactImageFolder.shared,
+  }) {
+    if (!isContactImageName(filename)) {
+      throw const NextcloudFailure(NextcloudFailureKind.invalidFileName);
+    }
+    return '${folder.path}/$filename';
+  }
+
+  Future<Response<Object?>> _contactDavRequest(
+    NextcloudCredential account,
+    String method,
+    String path, {
+    required NextcloudFailureKind failure,
+    String? ifMatch,
+  }) async {
+    _validateCredential(account);
+    try {
+      return await _dio.requestUri<Object?>(
+        _profile.davUri(userId: account.userId, path: path),
+        options: Options(
+          method: method,
+          responseType: ResponseType.plain,
+          followRedirects: false,
+          headers: {
+            ..._authorizedHeaders(account.loginName, account.appPassword),
+            HttpHeaders.ifMatchHeader: ?ifMatch,
+          },
+        ),
+      );
+    } on DioException catch (error) {
+      throw _mapDio(error, mutation: failure);
+    }
+  }
+
+  String? _responseMediaType(Headers headers) => headers
+      .value(Headers.contentTypeHeader)
+      ?.split(';')
+      .first
+      .trim()
+      .toLowerCase();
+
+  Map<String, Object?> _successfulShareResponse(Response<Object?> response) {
+    if (!_successfulMutationStatus(response.statusCode)) {
+      throw const NextcloudFailure(NextcloudFailureKind.shareFailed);
+    }
+    final ocs = _objectMap(_objectMap(response.data)['ocs']);
+    final code = _objectMap(ocs['meta'])['statuscode'];
+    if (code != 100 && code != 200 && code != 201) {
+      throw const NextcloudFailure(NextcloudFailureKind.shareFailed);
+    }
+    return ocs;
+  }
+
+  @override
+  Future<Uint8List> downloadContactImage(Uri link) async {
+    final share = publicContactImageUri(link.toString());
+    if (share == null) {
+      throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
+    }
+    final token = share.pathSegments.last;
+    final download = share.replace(path: '${share.path}/download');
+    final davDownload = NextcloudProfile.server.resolve(
+      '/public.php/dav/files/$token',
+    );
+    final cancel = CancelToken();
+    try {
+      var response = await _publicImageRequest(download, cancel);
+      // Nextcloud 34 redirects a single-file download to its public DAV
+      // endpoint. Only follow that one exact same-origin target for this token.
+      if (response.statusCode == HttpStatus.found) {
+        final location = response.headers.value(HttpHeaders.locationHeader);
+        if (location != davDownload.toString() &&
+            location != davDownload.path) {
+          throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
+        }
+        final body = response.data;
+        if (body != null) await body.stream.listen(null).cancel();
+        response = await _publicImageRequest(davDownload, cancel);
+      }
+
+      final body = response.data;
+      if (body == null ||
+          response.statusCode != HttpStatus.ok ||
+          _responseMediaType(response.headers) != 'image/png') {
+        throw const NextcloudFailure(NextcloudFailureKind.downloadFailed);
+      }
+      final rawLength = response.headers.value(Headers.contentLengthHeader);
+      final length = rawLength == null ? null : int.tryParse(rawLength);
+      if (rawLength != null &&
+          (length == null || length < 0 || length > maxContactImageBytes)) {
+        throw const NextcloudFailure(NextcloudFailureKind.fileTooLarge);
+      }
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in body.stream) {
+        if (bytes.length + chunk.length > maxContactImageBytes) {
+          throw const NextcloudFailure(NextcloudFailureKind.fileTooLarge);
+        }
+        bytes.add(chunk);
+      }
+      final result = bytes.takeBytes();
+      if ((length != null && length != result.length) ||
+          !isBoundedContactPng(result)) {
+        throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
+      }
+      return result;
+    } on NextcloudFailure {
+      cancel.cancel();
+      rethrow;
+    } on DioException catch (error) {
+      cancel.cancel();
+      throw _mapDio(error, download: true);
+    } catch (_) {
+      cancel.cancel();
+      throw const NextcloudFailure(NextcloudFailureKind.downloadFailed);
+    }
+  }
+
+  Future<Response<ResponseBody>> _publicImageRequest(
+    Uri uri,
+    CancelToken cancel,
+  ) => _dio.getUri<ResponseBody>(
+    uri,
+    cancelToken: cancel,
+    options: Options(
+      followRedirects: false,
+      responseType: ResponseType.stream,
+      headers: const {'Accept': 'image/png'},
+    ),
+  );
 
   Map<String, String> _authorizedHeaders(String username, String password) =>
       <String, String>{

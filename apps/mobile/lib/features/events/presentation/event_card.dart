@@ -16,6 +16,8 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/content_blocks_view.dart';
 import '../../../core/widgets/panel.dart';
 import '../../../l10n/l10n.dart';
+import '../../news/data/news_models.dart';
+import '../../news/presentation/post_image_preview.dart';
 import '../application/event_ui_providers.dart';
 import '../domain/event_source_label.dart';
 import '../domain/unified_event.dart';
@@ -34,6 +36,7 @@ class EventCard extends ConsumerWidget {
   const EventCard({
     required this.event,
     this.content,
+    this.image,
     this.isPast = false,
     this.isOrphaned = false,
     super.key,
@@ -41,10 +44,14 @@ class EventCard extends ConsumerWidget {
 
   final UnifiedEvent event;
   final List<ContentBlock>? content;
+
+  /// The event post's flyer, shown with its content as in the news feed.
+  final NewsImage? image;
   final bool isPast;
   final bool isOrphaned;
 
   bool get _hasDescription =>
+      image != null ||
       (content != null && content!.isNotEmpty) ||
       (event.description != null && event.description!.trim().isNotEmpty);
 
@@ -72,13 +79,25 @@ class EventCard extends ConsumerWidget {
       toggled: _hasDescription ? expanded : null,
       container: true,
       child: Panel(
-        padding: EdgeInsets.all(context.metrics.cardPadding),
+        // A card that ends in the show-more button gives up the part of its
+        // bottom padding the button's own touch area already leaves blank, so
+        // the label sits as far from the edge as the date does from the top.
+        padding: EdgeInsets.fromLTRB(
+          context.metrics.cardPadding,
+          context.metrics.cardPadding,
+          context.metrics.cardPadding,
+          _hasDescription
+              ? context.metrics.cardPadding - _toggleSlack
+              : context.metrics.cardPadding,
+        ),
         onTap: _hasDescription ? onToggle : null,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
+            // Centred against the save button: a one-line title is shorter
+            // than its 48 dp target, and top-aligned the slack all landed
+            // under the title.
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Expanded(
                   child: Column(
@@ -147,9 +166,10 @@ class EventCard extends ConsumerWidget {
               ),
             ],
             if (_hasDescription) ...<Widget>[
-              const SizedBox(height: AppSpacing.sm),
+              const SizedBox(height: AppSpacing.xs),
               _Description(
                 content: content,
+                image: image,
                 description: event.description,
                 expanded: expanded,
                 onToggle: onToggle,
@@ -214,28 +234,38 @@ class _WhenAndSource extends StatelessWidget {
             isChannelSource: event.kind == UnifiedEventKind.postEvent,
           );
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Expanded(child: Text(when, style: type.dataSmall)),
-        if (source != null && source.trim().isNotEmpty) ...<Widget>[
-          const SizedBox(width: AppSpacing.sm),
-          Flexible(
-            child: Semantics(
+    // Side by side while both fit, the source on the right. Once they do not,
+    // the source drops whole to the line below rather than splitting the time
+    // range in two next to it.
+    return SizedBox(
+      width: double.infinity,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        spacing: AppSpacing.md,
+        runSpacing: AppSpacing.xxs,
+        children: <Widget>[
+          Text(when, style: type.dataSmall),
+          if (source != null && source.trim().isNotEmpty)
+            Semantics(
               label: l10n.eventSourceSemanticLabel(source),
               excludeSemantics: true,
-              child: Text(
-                displaySource!,
-                textAlign: TextAlign.end,
-                style: type.dataSmall,
-              ),
+              child: Text(displaySource!, style: type.dataSmall),
             ),
-          ),
         ],
-      ],
+      ),
     );
   }
 }
+
+/// The blank band above and below the toggle's label inside its 48 dp touch
+/// area. The card's padding gives this much back so the label, not the
+/// invisible target, sets the visible margin.
+const double _toggleSlack = AppSpacing.md;
+
+/// The toggle starts on the text edge: no inset before the chevron.
+final ButtonStyle _toggleStyle = TextButton.styleFrom(
+  padding: const EdgeInsetsDirectional.only(end: AppSpacing.sm),
+);
 
 class _Badge extends StatelessWidget {
   const _Badge({required this.label, this.icon, this.colour});
@@ -271,6 +301,7 @@ class _Badge extends StatelessWidget {
 class _Description extends StatelessWidget {
   const _Description({
     required this.content,
+    required this.image,
     required this.description,
     required this.expanded,
     required this.onToggle,
@@ -278,6 +309,7 @@ class _Description extends StatelessWidget {
   });
 
   final List<ContentBlock>? content;
+  final NewsImage? image;
   final String? description;
   final bool expanded;
   final VoidCallback onToggle;
@@ -295,9 +327,7 @@ class _Description extends StatelessWidget {
             size: AppSizes.iconSmall,
           ),
           label: Text(l10n.newsShowMore),
-          style: TextButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
-          ),
+          style: _toggleStyle,
         ),
       );
     }
@@ -306,17 +336,23 @@ class _Description extends StatelessWidget {
     // than parsed from markup — same reason `LinkifiedText` exists for mail
     // bodies. It only ever activates the three schemes `SafeLinkLauncher`
     // allows; anything else stays inert but selectable text.
-    final Widget body = content != null && content!.isNotEmpty
+    final String? plain = description;
+    final Widget? body = content != null && content!.isNotEmpty
         ? ContentBlocksView(blocks: content!)
-        : LinkifiedText(
-            description!,
-            style: Theme.of(context).textTheme.bodyMedium,
-          );
+        : plain != null && plain.trim().isNotEmpty
+        ? LinkifiedText(plain, style: Theme.of(context).textTheme.bodyMedium)
+        : null;
+    final NewsImage? flyer = image;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        body,
+        // The flyer first, as the feed shows a post's banner above its text.
+        if (flyer != null) ...<Widget>[
+          PostImagePreview(image: flyer),
+          if (body != null) const SizedBox(height: AppSpacing.md),
+        ],
+        ?body,
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: Padding(
@@ -328,9 +364,7 @@ class _Description extends StatelessWidget {
                 size: AppSizes.iconSmall,
               ),
               label: Text(l10n.newsShowLess),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
-              ),
+              style: _toggleStyle,
             ),
           ),
         ),

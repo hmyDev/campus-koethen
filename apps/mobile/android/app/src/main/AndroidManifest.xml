@@ -5,10 +5,13 @@
          Flutter-Vorlage deklariert INTERNET nur im Debug- und Profile-Manifest.
          Cleartext bleibt bewusst verboten: alle Ziele sind HTTPS. -->
     <uses-permission android:name="android.permission.INTERNET"/>
-    <!-- Optional NFC hardware: the rest of Campus Köthen remains usable on
-         devices without NFC. Reading starts only after the in-app action or
-         an Android TECH_DISCOVERED opening prompt. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.NFC"/>
+    <!-- Requested when the user opens the contact-card QR scanner. -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <!-- Only while the user records a chat voice message. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-feature android:name="android.hardware.nfc" android:required="false"/>
     <!-- Lokale Benachrichtigungen (ADR-0001): Nach einem Neustart des Geräts
          sind alle beim System vorgemerkten Termine verloren. Mit dieser
@@ -62,20 +65,11 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:scheme="campuskoethen" android:host="calendar"/>
             </intent-filter>
-            <!-- Android-only system dispatch. The user's tap on the system
-                 opening prompt is the explicit action that authorises the
-                 immediate, one-shot balance read in Flutter. -->
-            <intent-filter>
-                <action android:name="android.nfc.action.TECH_DISCOVERED"/>
-                <category android:name="android.intent.category.DEFAULT"/>
-            </intent-filter>
-            <meta-data
-                android:name="android.nfc.action.TECH_DISCOVERED"
-                android:resource="@xml/nfc_tech_filter" />
         </activity>
         <receiver
             android:name=".CalendarWidgetProvider"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/calendar_widget_title">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
             </intent-filter>
@@ -83,6 +77,39 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/calendar_widget_info" />
         </receiver>
+        <receiver
+            android:name=".CalendarSmallWidgetProvider"
+            android:exported="true"
+            android:label="@string/calendar_widget_small_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/calendar_widget_small_info" />
+        </receiver>
+        <receiver
+            android:name=".CalendarLargeWidgetProvider"
+            android:exported="true"
+            android:label="@string/calendar_widget_large_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/calendar_widget_large_info" />
+        </receiver>
+        <service
+            android:name=".MailNotificationJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- Generischer lokaler Hintergrundabruf (ADR-0001, Nachtrag vom
+             05.12.2026), zuerst für Talk-Gruppenbenachrichtigungen. Kein
+             Push-Dienst; nur JobScheduler darf den Dienst binden. -->
+        <service
+            android:name=".BackgroundRefreshJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- Zustellung der lokal vorausgeplanten Benachrichtigungen. Der erste
              Receiver zeigt einen fälligen Eintrag an, der zweite plant den
              gesamten Bestand nach einem Neustart oder einem App-Update neu

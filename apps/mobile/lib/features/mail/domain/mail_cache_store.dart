@@ -118,6 +118,20 @@ abstract interface class MailCacheStore {
   /// index still yields a header, reconstructed from the cached message.
   Future<List<MailMessageHeader>> searchHeaders(String query);
 
+  /// The preview line of every message whose body is cached, by id: the
+  /// first words the sender wrote (see `mailPreviewText`). Derived from the
+  /// cached body and removed together with it; messages known only by their
+  /// header have none. Reading never writes to the store.
+  Future<Map<String, String>> readPreviews();
+
+  /// The person's own order of the folder list, as IMAP paths; empty when
+  /// they never arranged it. Kept with the account's other mail data,
+  /// because folder names can be personal, and wiped with it by [clear].
+  Future<List<String>> readFolderOrder();
+
+  /// Stores the folder order; an empty list goes back to the default.
+  Future<void> saveFolderOrder(List<String> paths);
+
   /// Every address seen across cached messages (From/To/Cc), for suggestions.
   Future<List<MailAddressEntry>> knownAddresses();
 

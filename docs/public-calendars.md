@@ -114,12 +114,7 @@ alte Daten nicht bis zum nächsten Worker-Lauf ungeprüft ausgeliefert werden (K
   Expansion (`lastExpandedTo`) höchstens einen Tag hinter dem aktuellen Fensterende liegt. Sonst
   wird der Feed ohne `If-None-Match`/`If-Modified-Since` geladen und vollständig neu expandiert,
   damit Serientermine am wandernden Fensterende erscheinen.
-- **Aufbewahrung vergangener Termine: ein Jahr.** Zu Beginn jedes Event-Laufs entfernt der Worker
-  alle Termine, deren Ende mehr als ein Kalenderjahr zurückliegt (`PUBLIC_CALENDAR_RETENTION_YEARS`).
-  Die Regel hängt nur am Alter, nie an einer Feed-Antwort; ein fehlgeschlagener Download löscht
-  also weiterhin nichts. Da `PUBLIC_CALENDAR_LOOKBACK_DAYS` höchstens 365 beträgt, holt das
-  Sync-Fenster entfernte Termine nie zurück. Ein Fehler beim Aufräumen blockiert den Feed-Sync nicht
-  und wird beim nächsten Lauf wiederholt.
+- Vergangene Termine außerhalb des Importfensters bleiben gespeichert.
 - **Katalogänderungen:** Ändern sich `includeEventDescription`/`includeEventLocation`, verwirft der
   Katalog-Sync ETag, Last-Modified und `lastContentHash`; der nächste Lauf parst neu. Die API gibt
   Beschreibung/Ort ohnehin nur bei gesetztem Flag aus. Zeigt ein Slug auf eine **andere**
@@ -180,7 +175,8 @@ lastSuccessfulSyncAt, dataStale, googleOpenUrl`. `channelSlug` verknüpft einen 
 
 - **Kalender-Tab:** Die Quelle „Events“ zeigt genau, was der Reiter Events zeigt: Event-Beiträge
   und Termine der öffentlichen Kalender der **ausgewählten Channels**, mit derselben Duplikatregel
-  (eigener Strapi-Termin vor Event-Post vor Google-Termin; gleicher Titel und vollständiger Zeitraum). Anders als die Übersicht zeigt
+  (Event-Post vor eigenem Strapi-Termin vor Google-Termin; derselbe Channel und identischer Beginn
+  und identisches Ende, unabhängig vom Titel). Anders als die Übersicht zeigt
   der Kalender auch Vergangenes im betrachteten Zeitraum. Termine erhalten die Channel-Farbe
   **plus** Channel- bzw. Kalendernamen/Icon (Farbe nie alleiniges Merkmal). Fallen Beiträge oder
   Kalender aus, bleibt die jeweils andere Hälfte sichtbar; ein Fehler blendet Stundenplan/Moodle
@@ -313,11 +309,11 @@ Recurrence, invitations, attendees and reminders are not supported.
   that origin on websites hosted elsewhere. Rich descriptions are plain text.
 - Date ranges and result counts use the existing calendar limits. Check
   `meta.truncated`; a truncated response is not a complete calendar export.
-- Duplicate identity: same calendar (channel in the app), whitespace-normalised,
-  case-sensitive title, exact UTC start AND end, and same all-day flag. All-day
-  periods use civil dates; a post without an end occupies one full day.
-  Priority: **editorial appointment > event post > Google**. Keep the winning
-  entry whole. Different titles or durations are separate appointments.
+- Duplicate identity: same calendar (channel in the app), exact UTC start AND
+  end, and same all-day flag — the title does not matter. All-day periods use
+  civil dates; a post without an end occupies one full day.
+  Priority: **event post > editorial appointment > Google**. Keep the winning
+  entry whole. Different durations are separate appointments.
 - Upload downloads use `/v1/media/files/:filename` with attachment disposition,
   no redirects, strict upload-path validation and the existing 12 MiB limit.
   Supported attachments: raster images, PDF, plain text, CSV, ICS, ZIP,

@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 
 import '../../../app/app_routes.dart';
 import '../../calendar/domain/calendar_entry.dart';
+import '../../community/domain/community_flags.dart';
 import '../domain/notification_category.dart';
 import '../domain/notification_payload.dart';
 
@@ -103,6 +104,18 @@ class NotificationTapRouter {
     final NotificationPayload? payload = NotificationPayload.tryParse(raw);
     if (payload == null) return null;
     switch (payload.category) {
+      case NotificationCategory.newMail:
+        return payload.target == 'inbox'
+            ? const NotificationTapTarget(location: AppRoutes.mail)
+            : null;
+      case NotificationCategory.talkMessage:
+        // The target is a Talk conversation token. A malformed one opens the
+        // groups overview instead of guessing.
+        return NotificationTapTarget(
+          location: isValidTalkToken(payload.target)
+              ? AppRoutes.communityChat(payload.target)
+              : AppRoutes.community,
+        );
       case NotificationCategory.eventReminder:
         // The payload names a `CalendarEntry.id` and nothing else — no day,
         // no route. The day comes from the entry, which means an event moved
@@ -178,18 +191,8 @@ class NotificationTapRouter {
         );
       case NotificationCategory.gradeChange:
         return const NotificationTapTarget(location: AppRoutes.grades);
-      case NotificationCategory.newMail:
-        if (!_mailUid.hasMatch(payload.target)) {
-          return const NotificationTapTarget(
-            location: AppRoutes.mail,
-            resolved: false,
-          );
-        }
-        return const NotificationTapTarget(location: AppRoutes.mail);
     }
   }
-
-  static final RegExp _mailUid = RegExp(r'^\d{1,20}$');
 
   /// `<slug>:<YYYY-MM-DD>` with an optional `:<dish name>` tail.
   static final RegExp _canteenTarget = RegExp(

@@ -22,6 +22,7 @@ abstract final class AppIcons {
   static const IconData archive_outlined = TablerIcons.archive;
   static const IconData arrow_back = TablerIcons.arrow_left;
   static const IconData arrow_drop_down = TablerIcons.chevron_down;
+  static const IconData arrow_forward = TablerIcons.arrow_right;
   static const IconData article = TablerIcons.news;
   static const IconData article_outlined = TablerIcons.news;
   static const IconData assignment_outlined = TablerIcons.clipboard_text;
@@ -52,6 +53,7 @@ abstract final class AppIcons {
   static const IconData cloud_off_outlined = TablerIcons.cloud_off;
   static const IconData cloud_outlined = TablerIcons.cloud;
   static const IconData construction_outlined = TablerIcons.tools;
+  static const IconData credit_card_outlined = TablerIcons.credit_card;
   static const IconData contactless_outlined = TablerIcons.nfc;
   static const IconData add_reaction_outlined = TablerIcons.mood_plus;
   static const IconData radio_button_checked = TablerIcons.circle_dot;
@@ -60,6 +62,7 @@ abstract final class AppIcons {
   static const IconData delete_outline = TablerIcons.trash;
   static const IconData description_outlined = TablerIcons.file_description;
   static const IconData devices_outlined = TablerIcons.devices;
+  static const IconData directions_run = TablerIcons.run;
   static const IconData done_all = TablerIcons.checks;
   static const IconData download_outlined = TablerIcons.download;
   static const IconData drafts_outlined = TablerIcons.mail_opened;
@@ -72,12 +75,14 @@ abstract final class AppIcons {
   static const IconData event_busy_outlined = TablerIcons.calendar_x;
   static const IconData event_note_outlined = TablerIcons.calendar_event;
   static const IconData event_outlined = TablerIcons.calendar_event;
+  static const IconData event_star_outlined = TablerIcons.calendar_star;
   static const IconData filter_alt = TablerIcons.filter;
   static const IconData filter_alt_off_outlined = TablerIcons.filter_off;
   static const IconData filter_alt_outlined = TablerIcons.filter;
   static const IconData filter_list_off = TablerIcons.filter_off;
   static const IconData file_euro = TablerIcons.file_euro;
   static const IconData file_pencil = TablerIcons.file_pencil;
+  static const IconData fitness_center = TablerIcons.barbell;
   static const IconData folder_outlined = TablerIcons.folder;
   static const IconData forum_outlined = TablerIcons.messages;
   static const IconData fullscreen = TablerIcons.arrows_maximize;
@@ -85,10 +90,13 @@ abstract final class AppIcons {
   static const IconData gavel_outlined = TablerIcons.gavel;
   static const IconData grade_outlined = TablerIcons.certificate;
   static const IconData grid_on_outlined = TablerIcons.layout_grid;
+  static const IconData grip_vertical = TablerIcons.grip_vertical;
   static const IconData group_outlined = TablerIcons.users;
   static const IconData groups_outlined = TablerIcons.users_group;
   static const IconData health_and_safety_outlined = TablerIcons.first_aid_kit;
   static const IconData help_outline = TablerIcons.help_circle;
+  static const IconData home = TablerIcons.home;
+  static const IconData home_outlined = TablerIcons.home;
   static const IconData home_work_outlined = TablerIcons.building_community;
   static const IconData hourglass_empty_outlined = TablerIcons.hourglass_empty;
   static const IconData hourglass_top_outlined = TablerIcons.hourglass_high;
@@ -105,6 +113,9 @@ abstract final class AppIcons {
   static const IconData language_outlined = TablerIcons.language;
   static const IconData layers_clear_outlined = TablerIcons.layers_off;
   static const IconData layers_outlined = TablerIcons.layers_intersect;
+  static const IconData playlist_add = TablerIcons.playlist_add;
+  static const IconData unfold_less = TablerIcons.fold;
+  static const IconData unfold_more = TablerIcons.arrows_move_vertical;
   static const IconData library_outlined = TablerIcons.books;
   static const IconData link = TablerIcons.link;
   static const IconData link_off = TablerIcons.link_off;
@@ -136,19 +147,23 @@ abstract final class AppIcons {
   static const IconData person_outline = TablerIcons.user;
   static const IconData person_search_outlined = TablerIcons.user_search;
   static const IconData phone_outlined = TablerIcons.phone;
+  static const IconData photo_camera_outlined = TablerIcons.camera;
   static const IconData place = TablerIcons.map_pin_filled;
   static const IconData place_outlined = TablerIcons.map_pin;
+  static const IconData location_off_outlined = TablerIcons.map_pin_off;
   static const IconData privacy_tip_outlined = TablerIcons.shield_lock;
   static const IconData public = TablerIcons.world;
   static const IconData public_outlined = TablerIcons.world;
   static const IconData push_pin_outlined = TablerIcons.pin;
   static const IconData quiz_outlined = TablerIcons.help_hexagon;
+  static const IconData qr_code_scanner = TablerIcons.scan;
   static const IconData radio_button_unchecked = TablerIcons.circle;
   static const IconData rate_review = TablerIcons.message_2;
   static const IconData rate_review_outlined = TablerIcons.message_2;
   static const IconData receipt_long_outlined = TablerIcons.receipt;
   static const IconData refresh = TablerIcons.refresh;
   static const IconData remove_circle_outline = TablerIcons.circle_minus;
+  static const IconData forward = TablerIcons.arrow_forward_up;
   static const IconData reply = TablerIcons.arrow_back_up;
   static const IconData reply_all = TablerIcons.arrow_back_up_double;
   static const IconData reply_outlined = TablerIcons.arrow_back_up;
@@ -164,22 +179,31 @@ abstract final class AppIcons {
   static const IconData school = TablerIcons.school;
   static const IconData school_outlined = TablerIcons.school;
   static const IconData science_outlined = TablerIcons.flask;
+  static const IconData reorder = TablerIcons.arrows_sort;
   static const IconData search = TablerIcons.search;
   static const IconData search_off = TablerIcons.search_off;
   static const IconData search_off_outlined = TablerIcons.search_off;
   static const IconData send_outlined = TablerIcons.send;
+
+  /// A level paper plane: its weight sits on its centre, so it reads
+  /// centred inside a round send button, where the tilted one leans.
+  static const IconData send_message = TablerIcons.send_2;
   static const IconData settings = TablerIcons.settings_filled;
   static const IconData settings_outlined = TablerIcons.settings;
   static const IconData shield_outlined = TablerIcons.shield;
   static const IconData skip_next_outlined = TablerIcons.player_skip_forward;
   static const IconData play_outlined = TablerIcons.player_play;
+  static const IconData mic_outlined = TablerIcons.microphone;
+  static const IconData poll_outlined = TablerIcons.chart_bar;
   static const IconData pause_outlined = TablerIcons.player_pause;
   static const IconData space_dashboard_outlined = TablerIcons.layout_dashboard;
   static const IconData sports_soccer_outlined = TablerIcons.ball_football;
   static const IconData star = TablerIcons.star_filled;
   static const IconData star_border = TablerIcons.star;
   static const IconData star_outline = TablerIcons.star;
+  static const IconData style_outlined = TablerIcons.cards;
   static const IconData sort_ascending = TablerIcons.sort_ascending;
+  static const IconData sort_descending = TablerIcons.sort_descending;
   static const IconData support_agent_outlined = TablerIcons.headset;
   static const IconData swap_horiz = TablerIcons.arrows_exchange;
   static const IconData sync = TablerIcons.refresh;
@@ -195,6 +219,7 @@ abstract final class AppIcons {
   static const IconData upload_file_outlined = TablerIcons.upload;
   static const IconData view_agenda_outlined = TablerIcons.layout_list;
   static const IconData view_day_outlined = TablerIcons.layout_rows;
+  static const IconData videocam_outlined = TablerIcons.video;
   static const IconData visibility = TablerIcons.eye;
   static const IconData visibility_off = TablerIcons.eye_off;
   static const IconData visibility_off_outlined = TablerIcons.eye_off;

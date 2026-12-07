@@ -56,12 +56,14 @@ class OnboardingStepView extends StatelessWidget {
   const OnboardingStepView({
     required this.step,
     required this.notificationsEnabled,
-    required this.universityIdentifier,
+    required this.universityUsername,
+    required this.universityEmail,
     required this.universityPassword,
     required this.universityStorageConsent,
     required this.pendingUniversityIdentity,
     required this.onNotificationsEnabledChanged,
-    required this.onUniversityIdentifierChanged,
+    required this.onUniversityUsernameChanged,
+    required this.onUniversityEmailChanged,
     required this.onUniversityPasswordChanged,
     required this.onUniversityStorageConsentChanged,
     required this.onUniversityServicesBusyChanged,
@@ -70,12 +72,14 @@ class OnboardingStepView extends StatelessWidget {
 
   final OnboardingStep step;
   final bool notificationsEnabled;
-  final String universityIdentifier;
+  final String universityUsername;
+  final String universityEmail;
   final String universityPassword;
   final bool universityStorageConsent;
   final UniversityIdentity? pendingUniversityIdentity;
   final ValueChanged<bool> onNotificationsEnabledChanged;
-  final ValueChanged<String> onUniversityIdentifierChanged;
+  final ValueChanged<String> onUniversityUsernameChanged;
+  final ValueChanged<String> onUniversityEmailChanged;
   final ValueChanged<String> onUniversityPasswordChanged;
   final ValueChanged<bool> onUniversityStorageConsentChanged;
   final ValueChanged<bool> onUniversityServicesBusyChanged;
@@ -152,10 +156,12 @@ class OnboardingStepView extends StatelessWidget {
         icon: AppIcons.account_circle_outlined,
         children: <Widget>[
           OnboardingUniversityAccessStep(
-            identifier: universityIdentifier,
+            username: universityUsername,
+            email: universityEmail,
             password: universityPassword,
             consent: universityStorageConsent,
-            onIdentifierChanged: onUniversityIdentifierChanged,
+            onUsernameChanged: onUniversityUsernameChanged,
+            onEmailChanged: onUniversityEmailChanged,
             onPasswordChanged: onUniversityPasswordChanged,
             onConsentChanged: onUniversityStorageConsentChanged,
           ),
@@ -222,10 +228,7 @@ class _LanguageStep extends ConsumerWidget {
       child: Column(
         children: <Widget>[
           for (final LocaleMode mode in LocaleMode.values)
-            RadioListTile<LocaleMode>.adaptive(
-              value: mode,
-              title: Text(label(mode)),
-            ),
+            RadioListTile<LocaleMode>(value: mode, title: Text(label(mode))),
         ],
       ),
     );
@@ -256,6 +259,9 @@ class _StepScaffold extends StatelessWidget {
   Widget build(BuildContext context) {
     final TextTheme text = Theme.of(context).textTheme;
     return ListView(
+      primary: false,
+      physics: const AlwaysScrollableScrollPhysics(),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
       children: <Widget>[
         if (lead != null)
@@ -327,7 +333,7 @@ class _CanteenStep extends ConsumerWidget {
                       settingsProvider.select((AppSettings s) => s.campusSite),
                     ),
                   ))
-                    RadioListTile<String>.adaptive(
+                    RadioListTile<String>(
                       value: canteen.slug,
                       title: Text(canteen.displayName),
                     ),
@@ -423,7 +429,7 @@ class _ContentPickers extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         _StepLabel(l10n.onboardingOpenChannels),
-        const ChannelPickerList(),
+        const ChannelPickerList(embedded: true),
       ],
     );
   }
@@ -516,7 +522,7 @@ class _NotificationStep extends StatelessWidget {
           hint: enabled
               ? l10n.notificationsSwitchHintDisable
               : l10n.notificationsSwitchHintEnable,
-          child: SwitchListTile.adaptive(
+          child: SwitchListTile(
             contentPadding: EdgeInsets.zero,
             secondary: const Icon(AppIcons.notifications_outlined),
             title: Text(l10n.onboardingNotificationsEnable),

@@ -107,7 +107,7 @@ describe('/v1/timetable (integration)', () => {
       expect(res.body.data[0].shortName).toBe('AIN2 - BT');
       expect(res.body.meta.pagination).toEqual({
         page: 1,
-        pageSize: 20,
+        pageSize: 500,
         total: 2,
         totalPages: 1,
       });

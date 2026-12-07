@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
 
-import '../../../core/dev/tap_streak.dart';
 import '../../../core/links/safe_link_launcher.dart';
 import '../../../core/theme/app_metrics.dart';
 import '../../../core/theme/app_dimensions.dart';
@@ -49,30 +48,23 @@ class _GradeSetupScreenState extends ConsumerState<GradeSetupScreen> {
   bool _busy = false;
   bool _reuseForOtherServices = false;
 
-  /// Ten quick taps on the headline switch the legacy HIS-QIS portal back on
-  /// for this installation (developer option), so setup tries it again.
-  final TapStreak _legacyQisUnlockTaps = TapStreak();
-
-  void _countLegacyQisUnlockTap() {
-    if (!_legacyQisUnlockTaps.tap()) return;
-    unawaited(
-      ref.read(gradesLegacyQisDeveloperUnlockProvider.notifier).unlock(),
-    );
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(context.l10n.gradesLegacyQisDeveloperOptionUnlocked),
-      ),
-    );
-  }
-
   @override
   void initState() {
     super.initState();
-    final String? identifier = ref
-        .read(universityAccountControllerProvider)
-        .value
-        ?.identifier;
-    if (identifier != null) _usernameController.text = identifier;
+    unawaited(_prefillUsername());
+  }
+
+  Future<void> _prefillUsername() async {
+    try {
+      final UniversityIdentity identity = await ref
+          .read(universityAccountControllerProvider.notifier)
+          .requireIdentity();
+      if (mounted && _usernameController.text.isEmpty) {
+        _usernameController.text = identity.username;
+      }
+    } on UniversityAccountFailure {
+      // Keep the service login available without a saved identity.
+    }
   }
 
   @override
@@ -118,7 +110,7 @@ class _GradeSetupScreenState extends ConsumerState<GradeSetupScreen> {
           .connectWithIdentity(
             DirectService.grades,
             UniversityIdentity(
-              identifier: _usernameController.text,
+              username: _usernameController.text,
               password: _passwordController.text,
             ),
             retainIdentity: _reuseForOtherServices,
@@ -178,14 +170,7 @@ class _GradeSetupScreenState extends ConsumerState<GradeSetupScreen> {
               child: ListView(
                 padding: EdgeInsets.all(context.metrics.screenPadding),
                 children: <Widget>[
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _countLegacyQisUnlockTap,
-                    child: Text(
-                      l10n.gradeSetupHeadline,
-                      style: text.titleLarge,
-                    ),
-                  ),
+                  Text(l10n.gradeSetupHeadline, style: text.titleLarge),
                   const SizedBox(height: AppSpacing.md),
                   _InfoCard(
                     icon: AppIcons.lock_outline,
@@ -218,7 +203,7 @@ class _GradeSetupScreenState extends ConsumerState<GradeSetupScreen> {
                         ? null
                         : l10n.gradeSetupUsernameRequired,
                   ),
-                  const SizedBox(height: AppSpacing.md),
+                  const SizedBox(height: AppSpacing.fieldGap),
                   TextFormField(
                     controller: _passwordController,
                     focusNode: _passwordFocus,

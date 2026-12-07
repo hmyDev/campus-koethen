@@ -3,7 +3,10 @@
 
 /// All route paths and names of the app in one place.
 abstract final class AppRoutes {
-  /// The news feed — the app's entry point and the first default tab.
+  /// The configurable overview — the first default tab of a new install.
+  static const String start = '/start';
+
+  /// The news feed.
   ///
   /// The feed itself has no detail route: it carries the full article and
   /// expands it in place. A channel, unlike an article, does get a page of
@@ -35,27 +38,16 @@ abstract final class AppRoutes {
   static const String canteenFavouritesPath = 'favourites';
   static const String canteenFavourites = '/canteen/favourites';
 
-  /// Non-sensitive Android NFC dispatch marker. It contains neither a card
-  /// identifier nor a balance; the changing launch token merely retriggers
-  /// the sheet when two tags arrive while the canteen route is already open.
-  static const String canteenBalanceParam = 'balance';
-  static const String canteenBalanceLaunchParam = 'launch';
-
-  static String canteenExternalBalanceLocation(int launch) => Uri(
-    path: canteen,
-    queryParameters: <String, String>{
-      canteenBalanceParam: 'external',
-      canteenBalanceLaunchParam: '$launch',
-    },
-  ).toString();
-
   static const String contacts = '/contacts';
   static const String contactAreaName = 'contact-area';
   static const String contactAreaPath = ':slug';
 
-  /// "Mehr" is the fixed fifth destination. Settings and the about page live
-  /// underneath it and can never be pinned to the bar.
+  /// "Mehr" is the fixed fifth destination. The contact card and settings
+  /// keep their paths under it, also when pinned; the about page can never
+  /// be pinned.
   static const String more = '/more';
+  static const String contactCardPath = 'contact-card';
+  static const String contactCard = '$more/$contactCardPath';
 
   // Student email client, nested under More.
   static const String mail = '/more/mail';
@@ -67,18 +59,23 @@ abstract final class AppRoutes {
   // Student grades (HIS-QIS), nested under More.
   static const String grades = '/more/grades';
 
-  /// Read-only HISinOne functions (Bescheinigungen, Personen-/Kontaktdaten,
-  /// Studiengangsübersicht). Rides on the grades connection — no sign-in of
-  /// its own, see `AGENTS.md` §2.
-  static const String studentService = '/more/student-service';
-
-  /// Encrypted, device-local PDFs saved explicitly from HISinOne.
-  static const String documentWallet = '/more/document-wallet';
-
   // Moodle (direct integration), nested under More.
   static const String moodle = '/more/moodle';
   static const String moodleCourseName = 'moodle-course';
   static const String moodleCoursePath = 'course/:id';
+
+  // Community groups in Nextcloud Talk (direct integration), under More.
+  static const String community = '/more/chats';
+  static const String communityChatName = 'community-chat';
+  static const String communityChatPath = 'chat/:token';
+  static const String communityCreatePath = 'create';
+  static String communityChat(String token) =>
+      '$community/chat/${Uri.encodeComponent(token)}';
+  static const String communityCreate = '$community/$communityCreatePath';
+  static const String communityArchivePath = 'archive';
+  static const String communityArchive = '$community/$communityArchivePath';
+  static const String communityDirectoryPath = 'directory';
+  static const String communityDirectory = '$community/$communityDirectoryPath';
 
   // Hochschule Anhalt Nextcloud file explorer (direct WebDAV integration).
   static const String nextcloud = '/more/nextcloud';
@@ -86,10 +83,6 @@ abstract final class AppRoutes {
   // Local, on-device to-do list, nested under More.
   static const String todosPath = 'todos';
   static const String todos = '/more/todos';
-
-  /// HSA-GPT (HAWKI) chat, nested under More. Direct integration, see
-  /// `AGENTS.md` §2.
-  static const String hsaKi = '/more/hsa-ki';
 
   // Campus map, nested under More.
   static const String campusMapPath = 'campus-map';
@@ -110,6 +103,9 @@ abstract final class AppRoutes {
 
   // The library's catalogues, nested under More.
   static const String library = '/more/library';
+
+  // The university sports course list, nested under More.
+  static const String sports = '/more/sports';
 
   static String campusMapForBuilding(String buildingKey) =>
       '$campusMapFloors?$campusMapBuildingParam=${Uri.encodeQueryComponent(buildingKey)}';

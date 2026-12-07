@@ -1,19 +1,30 @@
 # ADR-0001 — Benachrichtigungen aus lokal vorhandenen Daten, ohne Push-Server
 
-> **Ergänzung vom 16. Oktober 2026:** Die Aussagen „keine Hintergrundausführung“, „kein WorkManager“
-> und „keine Background Modes“ sind durch [ADR-0002](0002-hintergrund-abgleich.md) ersetzt: Ein
-> periodischer, rein geräteseitiger Abgleich für E-Mail, Moodle und Veranstaltungen ist jetzt
-> beschlossen. Kein Push-Server, keine Gerätekennung und kein Konto bleiben unverändert.
-
-> **Ergänzung vom 7. Oktober 2026:** Die spätere Produktentscheidung zur Mail-Erweiterung ergänzt
-> die drei vorausgeplanten Kategorien um **N4 `mail.new`**. N4 ist ein sofortiger, rein lokaler und
-> inhaltlich neutraler Hinweis, nachdem IMAP IDLE im Vordergrund und ein anschließender Sync eine
-> neue UID bestätigt haben. Er verwendet weder S2 noch Hintergrundausführung und verspricht keine
-> Zustellung bei pausierter oder geschlossener App. Damit sind die früheren Aussagen „genau drei“
-> und „K10 nicht Bestandteil“ für den aktuellen Produktstand überholt; die ursprüngliche Abwägung
-> bleibt darunter als Entscheidungsverlauf erhalten. Technischer Vertrag: [notifications.md](../notifications.md).
+> **Aktueller Stand:** N6 `mail.new` ist ein neutraler lokaler Hinweis. Ein separater
+> nativer Hintergrundjob prüft nur das Mailkonto und öffnet beim Antippen den
+> Posteingang. IMAP IDLE im Vordergrund kann die Prüfung frühzeitig anstoßen.
+> N7 `talk.message` nutzt seit dem 05.12.2026 einen generischen lokalen
+> Hintergrundabruf (Nachtrag unten), ebenfalls ohne Push-Dienst.
+> [Technischer Vertrag](../notifications.md)
 
 Campus Köthen App · `AGPL-3.0-only` · Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+
+**Nachtrag vom 05.12.2026 — lokaler Hintergrundabruf:** Für die Community-Gruppen
+([`../community-groups.md`](../community-groups.md) § 8) ist ein zweiter, **generischer** lokaler
+Hintergrundabruf freigegeben. Er nutzt dieselben Systemfunktionen wie der Mailabruf: Android
+`JobScheduler` (die Systemfunktion, auf der auch WorkManager aufsetzt; keine zusätzliche
+Abhängigkeit) mit 15 Minuten Mindestintervall und Apple `BGAppRefreshTask` (Background App
+Refresh, Background Mode `fetch`). Er führt registrierte, lokal implementierte Aufgaben aus; heute
+ist das nur der Abruf der Nextcloud-Talk-Benachrichtigungen (N7 `talk.message`). Mail und Moodle
+können ihn später mitnutzen, ihre Anbindung ist nicht Teil dieses Nachtrags. Unverändert gilt:
+**kein Push-Dienst, kein APNs, kein FCM, kein Gerätetoken, kein Server, keine Registrierung.** Die
+App fragt direkt beim Anbieter, merkt sich bereits gemeldete Kennungen lokal und zeigt eine lokale
+Meldung über `flutter_local_notifications`. Die Kategorie ist ein eigener Opt-in und standardmäßig
+**aus**. Die App weist darauf hin, dass Hinweise je nach Betriebssystem 15 bis 60 Minuten und
+länger verzögert sein können und die offizielle Talk-App für sofortige Hinweise besser geeignet
+ist. Für in Talk als sensibel markierte Unterhaltungen erscheint nur ein allgemeiner Text ohne
+Inhalt. Die früheren Aussagen „kein Code bei geschlossener App“ (S1) und „Hintergrund-Sync
+ausgeschlossen“ sind für diese freigegebenen Aufgaben ersetzt.
 
 **Änderung vom 24.09.2026:** Die Uhrzeit der Tagesübersicht N2 ist nun im Onboarding und in den
 Benachrichtigungseinstellungen frei wählbar (Standard 08:00 Uhr, Ortszeit). Das allgemeine
@@ -216,7 +227,14 @@ damit die Entscheidung nachvollziehbar bleibt und nicht erneut von vorn untersuc
 
 ## 6. Entscheidung
 
-**S1 wird umgesetzt. S2 wird ausdrücklich offengehalten und erst nach S1 getrennt entschieden.**
+**S1 gilt für Kalender, Tagesübersicht und Mensa. Für den Posteingang ist ein eigener lokaler Hintergrundabruf freigegeben.**
+
+Der Mailabruf nutzt Android `JobScheduler` mit 15 Minuten Wiederholungsintervall und Apple
+`BGAppRefreshTask` mit 15 Minuten frühestem Start. Das Betriebssystem entscheidet über den
+Ausführungszeitpunkt. Im Vordergrund gilt der bestehende Zehn-Minuten-Takt. Die App prüft den
+Posteingang direkt per IMAPS bei `mail.hs-anhalt.de` und speichert den UID-Stand verschlüsselt auf
+dem Gerät. Seit dem letzten Abruf neu hinzugekommene E-Mails erhalten jeweils eine lokale Meldung
+ohne Absender, Betreff oder Vorschau. Die Kategorie ist nach dem globalen Opt-in standardmäßig an.
 
 Begründung:
 
@@ -245,7 +263,7 @@ technische Festlegung in § 7 nennt die Regel, aus der sie folgt.
 
 | #   | Freigegebene Regel                                                                                                                                                                                                                                       |
 | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P1  | Ausschließlich lokale Vorausplanung. Kein externer Push-Anbieter, kein Benachrichtigungs-Backend, keine Hintergrundaktualisierung                                                                                                                        |
+| P1  | Lokale Vorausplanung für Termine, Tagesübersicht und Mensa. Für neue E-Mails gilt der lokale Hintergrundabruf aus § 6. Zustellung ausschließlich über lokale Betriebssystem-Benachrichtigungen.                                                          |
 | P2  | Alle Benachrichtigungskategorien sind nach dem globalen Opt-in **standardmäßig aktiv**; die Zustellung setzt die Betriebssystem-Berechtigung voraus                                                                                                      |
 | P3  | Für öffentliche Events **genau eine** Erinnerung **exakt 24 Stunden** vor dem Termin — nur für Events aus vom Nutzer aktivierten Kalendern und für selbst gemerkte Events                                                                                |
 | P4  | Um **08:00 Uhr** eine Tagesübersicht mit den heutigen Mensa-Inhalten, Events, Lehrveranstaltungen und Moodle-Abgabefristen                                                                                                                               |
