@@ -1,13 +1,14 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_dimensions.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../l10n/l10n.dart';
+import '../../university_account/application/university_service_connector.dart';
 import '../application/mail_account_controller.dart';
 import 'mail_error_messages.dart';
 
@@ -47,10 +48,14 @@ class _MailAccountSettingsState
     });
     try {
       await ref
-          .read(mailAccountControllerProvider.notifier)
-          .updateSettings(
-            displayName: _name.text,
-            password: _password.text.isEmpty ? null : _password.text,
+          .read(universityServiceOperationGateProvider)
+          .run<void>(
+            () => ref
+                .read(mailAccountControllerProvider.notifier)
+                .updateSettings(
+                  displayName: _name.text,
+                  password: _password.text.isEmpty ? null : _password.text,
+                ),
           );
       if (mounted) Navigator.of(context).pop();
     } catch (error) {
@@ -105,9 +110,8 @@ class _MailAccountSettingsState
               const SizedBox(height: AppSpacing.xs),
               Text(
                 l10n.mailAccountPasswordHint,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: context.colors.textSecondary,
-                ),
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: context.colors.textSecondary),
               ),
               if (_error case final String error) ...[
                 const SizedBox(height: AppSpacing.md),

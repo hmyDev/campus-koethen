@@ -1,10 +1,10 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
 
@@ -136,6 +136,12 @@ class _MailComposeScreenState extends ConsumerState<MailComposeScreen> {
   /// Ephemeral compose-only state — like the text controllers, this never
   /// leaves the screen except mapped into an [OutgoingMessage] at send time.
   final List<_DraftAttachment> _attachments = <_DraftAttachment>[];
+
+  /// True from the tap on "send" until the send has ended. Reading the
+  /// attachments and formatting a large quote take a while before the
+  /// controller marks the send as running; a second tap meanwhile prepared,
+  /// and sent, the message again.
+  bool _preparing = false;
 
   @override
   void initState() {
@@ -285,7 +291,8 @@ class _MailComposeScreenState extends ConsumerState<MailComposeScreen> {
 
   Future<void> _send() async {
     final AppLocalizations l10n = context.l10n;
-    if (ref.read(mailComposeControllerProvider)) return; // already sending
+    // Already preparing or sending.
+    if (_preparing || ref.read(mailComposeControllerProvider)) return;
     if (!(_formKey.currentState?.validate() ?? false)) {
       // In a scrolled compose form the invalid field is often off screen, so
       // pressing "send" looked like it did nothing whatsoever.
@@ -297,6 +304,16 @@ class _MailComposeScreenState extends ConsumerState<MailComposeScreen> {
     // the send and even outlive the closing screen.
     FocusManager.instance.primaryFocus?.unfocus();
 
+    setState(() => _preparing = true);
+    try {
+      await _submit(l10n);
+    } finally {
+      if (mounted) setState(() => _preparing = false);
+    }
+  }
+
+  /// Reads the attachments, formats the quote and sends the message.
+  Future<void> _submit(AppLocalizations l10n) async {
     final NavigatorState navigator = Navigator.of(context);
     final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
     final MailComposeController controller = ref.read(
@@ -330,13 +347,19 @@ class _MailComposeScreenState extends ConsumerState<MailComposeScreen> {
 
     final ReplyQuote? quote = _quote;
     final String reply = _bodyController.text;
+    // Everything the screen holds is read before the quote is formatted:
+    // a large original is prepared in the background.
+    final List<String> to = _parseRecipients(_toController.text);
+    final List<String> cc = _parseRecipients(_ccController.text);
+    final String subject = _subjectController.text;
+    final ReplyQuoteParts? quoted = await quote?.formatted(reply);
     final OutgoingMessage message = OutgoingMessage(
-      to: _parseRecipients(_toController.text),
-      cc: _parseRecipients(_ccController.text),
-      subject: _subjectController.text,
+      to: to,
+      cc: cc,
+      subject: subject,
       text: quote?.plainText(reply) ?? reply,
-      html: quote?.html(reply),
-      inlineImages: quote?.inlineImages ?? const <OutgoingInlineImage>[],
+      html: quoted?.html,
+      inlineImages: quoted?.inlineImages ?? const <OutgoingInlineImage>[],
       attachments: attachments,
     );
 
@@ -394,7 +417,7 @@ class _MailComposeScreenState extends ConsumerState<MailComposeScreen> {
     final AppLocalizations l10n = context.l10n;
     final NavigatorState navigator = Navigator.of(context);
 
-    if (ref.read(mailComposeControllerProvider)) {
+    if (_preparing || ref.read(mailComposeControllerProvider)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.mailComposeSendingBlocksBack)),
       );
@@ -441,7 +464,7 @@ class _MailComposeScreenState extends ConsumerState<MailComposeScreen> {
   @override
   Widget build(BuildContext context) {
     final AppLocalizations l10n = context.l10n;
-    final bool sending = ref.watch(mailComposeControllerProvider);
+    final bool sending = ref.watch(mailComposeControllerProvider) || _preparing;
     final String? email = ref
         .watch(mailAccountControllerProvider)
         .value
@@ -497,9 +520,8 @@ class _MailComposeScreenState extends ConsumerState<MailComposeScreen> {
                         email,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: context.colors.textSecondary,
-                        ),
+                        style: Theme.of(context).textTheme.bodyMedium
+                            ?.copyWith(color: context.colors.textSecondary),
                       ),
                     ),
                   ),
@@ -534,9 +556,8 @@ class _MailComposeScreenState extends ConsumerState<MailComposeScreen> {
                     enabled: !sending,
                     textInputAction: TextInputAction.next,
                     textCapitalization: TextCapitalization.sentences,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
                     decoration: _lineDecoration(
                       context,
                       hint: l10n.mailComposeSubject,
@@ -572,15 +593,13 @@ class _MailComposeScreenState extends ConsumerState<MailComposeScreen> {
                             l10n.mailComposeAttachmentTotal(
                               humanFileSize(
                                 _attachmentTotalBytes,
-                                locale: Localizations.localeOf(
-                                  context,
-                                ).languageCode,
+                                locale: Localizations.localeOf(context)
+                                    .languageCode,
                               ),
                               humanFileSize(
                                 MailAttachmentLimits.maxTotalBytes,
-                                locale: Localizations.localeOf(
-                                  context,
-                                ).languageCode,
+                                locale: Localizations.localeOf(context)
+                                    .languageCode,
                               ),
                             ),
                             style: Theme.of(context).textTheme.bodySmall
@@ -648,9 +667,8 @@ class _QuotedOriginal extends StatelessWidget {
         children: <Widget>[
           Text(
             quote.attribution,
-            style: Theme.of(
-              context,
-            ).textTheme.bodySmall?.copyWith(color: colors.textSecondary),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: colors.textSecondary),
           ),
           const SizedBox(height: AppSpacing.sm),
           DecoratedBox(
@@ -726,9 +744,8 @@ class _HeaderLine extends StatelessWidget {
               child: ExcludeSemantics(
                 child: Text(
                   name,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodyMedium?.copyWith(color: colors.textSecondary),
+                  style: Theme.of(context).textTheme.bodyMedium
+                      ?.copyWith(color: colors.textSecondary),
                 ),
               ),
             ),

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:ui' show Tristate;
@@ -13,7 +13,7 @@ import 'package:campus_koethen/features/events/data/saved_events_store.dart';
 import 'package:campus_koethen/features/news/data/news_models.dart';
 import 'package:campus_koethen/features/news/presentation/article_block.dart';
 import 'package:campus_koethen/l10n/l10n.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -23,6 +23,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../support/news_harness.dart';
 import '../../support/pump_app.dart';
+import '../../support/tooltip_finder.dart';
 
 ParagraphBlock _p(String text) =>
     ParagraphBlock(<InlineNode>[InlineText(text: text)]);
@@ -231,6 +232,37 @@ void main() {
     expect(find.textContaining('All day'), findsOneWidget);
   });
 
+  testWidgets('treats exclusive all-day eventEnd as inclusive display end', (
+    WidgetTester tester,
+  ) async {
+    await _pumpCard(
+      tester,
+      _article(
+        eventStart: DateTime.utc(2026, 10, 8),
+        eventEnd: DateTime.utc(2026, 10, 9),
+        eventAllDay: true,
+      ),
+      locale: AppLocales.english,
+    );
+
+    expect(find.textContaining('October 8, 2026'), findsOneWidget);
+    expect(find.textContaining('October 9, 2026'), findsNothing);
+
+    await _pumpCard(
+      tester,
+      _article(
+        eventStart: DateTime.utc(2026, 10, 8),
+        eventEnd: DateTime.utc(2026, 10, 10),
+        eventAllDay: true,
+      ),
+      locale: AppLocales.english,
+    );
+
+    expect(find.textContaining('October 8, 2026'), findsOneWidget);
+    expect(find.textContaining('October 9, 2026'), findsOneWidget);
+    expect(find.textContaining('October 10, 2026'), findsNothing);
+  });
+
   testWidgets('omits the event line for ordinary news', (
     WidgetTester tester,
   ) async {
@@ -271,11 +303,11 @@ void main() {
     await container.read(savedEventsControllerProvider.future);
     await tester.pump();
 
-    await tester.tap(find.byTooltip('Event merken'));
+    await tester.tap(findTooltip('Event merken'));
     await tester.pump();
     expect((await saved.readAll()).single.eventRef, 'post:campus-event');
 
-    await tester.tap(find.byTooltip('Event nicht mehr merken'));
+    await tester.tap(findTooltip('Event nicht mehr merken'));
     await tester.pump();
     expect(await saved.readAll(), isEmpty);
   });
@@ -436,12 +468,12 @@ void main() {
     );
 
     expect(find.text('Mehr anzeigen'), findsOneWidget);
-    await tester.tap(find.byTooltip('Bild im Vollbild öffnen'));
+    await tester.tap(findTooltip('Bild im Vollbild öffnen'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.byTooltip('Bildansicht schließen'), findsOneWidget);
+    expect(findTooltip('Bildansicht schließen'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Bildansicht schließen'));
+    await tester.tap(findTooltip('Bildansicht schließen'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Mehr anzeigen'), findsOneWidget);

@@ -1,4 +1,4 @@
-<!-- Campus Köthen App · AGPL-3.0-only · Copyright © 2026 Leviora Studio and Jona Loreen Sommer -->
+<!-- Campi Anhalt App · AGPL-3.0-only · Copyright © 2026 Leviora Studio and Jona Loreen Sommer -->
 
 # Lokale Benachrichtigungen — Umsetzung, Plattformkonfiguration und Gerätematrix
 
@@ -375,7 +375,10 @@ Mailserver auf neue E-Mails. Betriebssystem und Energiespareinstellungen
 bestimmen den tatsächlichen Ausführungszeitpunkt. Der Hinweis ist neutral und
 führt zum Posteingang. Er enthält weder Absender noch Betreff, Vorschau oder
 Nachrichtenkennung. Der Abgleich verwendet einen lokalen verschlüsselten
-IMAP-Zählerstand, um doppelte Meldungen zu vermeiden.
+IMAP-Zählerstand, um doppelte Meldungen zu vermeiden. Je Lauf erscheinen
+höchstens fünf Hinweise, für die neuesten E-Mails; ältere aus demselben Rückstand
+gelten als gemeldet. So wird ein Rückstand nach Tagen ohne Hintergrundlauf
+nicht zu einer Reihe gleichlautender Hinweise.
 
 Andere Quellen werden beim Öffnen, bei expliziter Aktualisierung oder im
 Vordergrund abgeglichen. Die lokale Vorschauplanung kann bereits geplante
@@ -405,8 +408,11 @@ Neben dem Mailjob gibt es einen zweiten nativen Läufer, der nicht an einen Dien
   die Unterhaltung in Talk als sensibel markiert oder unbekannt, erscheint nur ein allgemeiner Text.
   Der erste Lauf nach dem Einschalten merkt sich nur die vorhandenen Kennungen (keine Hinweise);
   danach höchstens fünf Hinweise pro Lauf.
-  Bereits gemeldete Benachrichtigungskennungen merkt sich die App verschlüsselt lokal (höchstens
-  500).
+  Bereits gemeldete Benachrichtigungskennungen merkt sich die App im Keychain/Keystore neben dem
+  Talk-App-Passwort (höchstens 500); sie werden beim Trennen von Talk mitgelöscht. Der
+  Hintergrundabruf öffnet keinen Hive-Cache, weil die App denselben Cache gleichzeitig in ihrem
+  eigenen Isolate geöffnet haben kann. Ob eine Unterhaltung sensibel ist, erfährt er bei Bedarf
+  aus Talks Raumliste; sie bleibt nur im Arbeitsspeicher.
 - Die tatsächliche Verzögerung bestimmt das Betriebssystem: Android meist 15 bis 60 Minuten, im
   Energiesparmodus länger; iOS ohne festes Intervall und nach dem Wegwischen im App-Umschalter
   gar nicht. Die Einstellung sagt das offen und empfiehlt für sofortige Hinweise die offizielle

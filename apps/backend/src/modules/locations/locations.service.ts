@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import { Injectable } from '@nestjs/common';
@@ -42,7 +42,12 @@ export class LocationsService {
       }
       throw new ApiError('UPSTREAM_UNAVAILABLE');
     }
-    const entries = Array.isArray(response?.data) ? response.data : [];
+    // A body that is not a list is a broken answer, not "no locations":
+    // served as an empty success, it would replace the app's last good list.
+    if (!Array.isArray(response?.data)) {
+      throw new ApiError('UPSTREAM_UNAVAILABLE');
+    }
+    const entries: unknown[] = response.data;
     const seen = new Set<string>();
     const locations: LocationDto[] = [];
     for (const entry of entries) {
@@ -50,6 +55,11 @@ export class LocationsService {
       if (!location || seen.has(location.slug)) continue;
       seen.add(location.slug);
       locations.push(location);
+    }
+    // Entries came back, so locations exist; a list of which none is usable
+    // is a broken answer for the same reason.
+    if (entries.length > 0 && locations.length === 0) {
+      throw new ApiError('UPSTREAM_UNAVAILABLE');
     }
     return locations.sort(
       (a, b) => a.name.localeCompare(b.name, 'de') || a.slug.localeCompare(b.slug),

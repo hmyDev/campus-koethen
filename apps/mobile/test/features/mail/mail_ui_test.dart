@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -13,23 +13,26 @@ import 'package:campus_koethen/features/mail/application/mail_providers.dart';
 import 'package:campus_koethen/features/mail/data/mail_attachment_picker.dart';
 import 'package:campus_koethen/features/mail/data/mail_cache.dart';
 import 'package:campus_koethen/features/mail/data/mail_local_data_coordinator.dart';
+import 'package:campus_koethen/features/mail/data/mail_notification_runtime.dart';
 import 'package:campus_koethen/features/mail/domain/mail_cache_store.dart';
 import 'package:campus_koethen/features/mail/domain/mail_credentials.dart';
 import 'package:campus_koethen/features/mail/domain/mail_failure.dart';
 import 'package:campus_koethen/features/mail/domain/mail_folder.dart';
 import 'package:campus_koethen/features/mail/domain/mail_message.dart';
 import 'package:campus_koethen/features/mail/presentation/compose_draft.dart';
+import 'package:campus_koethen/features/mail/presentation/mail_account_settings_dialog.dart';
 import 'package:campus_koethen/features/mail/presentation/mail_compose_screen.dart';
 import 'package:campus_koethen/features/mail/presentation/mail_message_screen.dart';
 import 'package:campus_koethen/features/mail/presentation/mail_screen.dart';
 import 'package:campus_koethen/features/mail/presentation/mail_search_screen.dart';
 import 'package:campus_koethen/features/mail/presentation/mail_setup_screen.dart';
 import 'package:campus_koethen/features/more/presentation/more_screen.dart';
+import 'package:campus_koethen/features/university_account/application/university_service_connector.dart';
 import 'package:campus_koethen/features/university_account/domain/university_identity.dart';
 import 'package:campus_koethen/features/university_account/domain/university_identity_store.dart';
 import 'package:campus_koethen/core/widgets/screen_scaffold.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -39,6 +42,7 @@ import "package:campus_koethen/core/theme/app_icons.dart";
 import '../../support/fake_mail.dart';
 import '../../support/pump_app.dart';
 import '../../support/layout_audit.dart';
+import '../../support/tooltip_finder.dart';
 
 const MailCredentials _creds = MailCredentials(
   emailAddress: 'stud@hs-anhalt.de',
@@ -186,6 +190,16 @@ MailMessageHeader _header({String id = '1'}) => MailMessageHeader(
 DateTime _testClock() => DateTime.utc(2026, 7, 26);
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(mailNotificationsChannel, (_) async => null);
+  });
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(mailNotificationsChannel, null);
+  });
+
   group('MoreScreen', () {
     testWidgets('does not repeat mail, which is a default tab', (
       WidgetTester tester,
@@ -571,7 +585,7 @@ void main() {
         tester
             .widget<IconButton>(
               find.ancestor(
-                of: find.byTooltip('Passwort anzeigen'),
+                of: findTooltip('Passwort anzeigen'),
                 matching: find.byType(IconButton),
               ),
             )
@@ -935,6 +949,68 @@ void main() {
       expect(find.text('Datum'), findsOneWidget);
     });
 
+    testWidgets('a subject, sender and address with no place to break are '
+        'laid out at once', (WidgetTester tester) async {
+      // Any sender writes the headers, of any length. The line breaker
+      // searches an unbreakable run again for every line it cuts from it.
+      final String subject = 'S' * (256 * 1024);
+      final String name = 'N' * (256 * 1024);
+      final String email = '${'e' * (64 * 1024)}@example.test';
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      Finder shownWithBreaks(String header) => find.byWidgetPredicate(
+        (Widget widget) =>
+            widget is Text &&
+            (widget.data?.contains('\u200b') ?? false) &&
+            widget.data!.replaceAll('\u200b', '').contains(header),
+        skipOffstage: false,
+      );
+      Future<void> open(MailMessageDetail detail) async {
+        final Stopwatch watch = Stopwatch()..start();
+        await pumpScreen(
+          tester,
+          const MailMessageScreen(id: '1'),
+          overrides: _mail(FakeMailGateway(detail: detail), store),
+        );
+        await tester.pumpAndSettle();
+        expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+        expect(tester.takeException(), isNull);
+      }
+
+      await open(
+        MailMessageDetail(
+          id: '1',
+          subject: subject,
+          from: const MailAddress(email: 'demo@hs-anhalt.de'),
+          to: const <MailAddress>[MailAddress(email: 'stud@hs-anhalt.de')],
+          date: null,
+          body: 'Demo Text',
+        ),
+      );
+      expect(shownWithBreaks(subject), findsOneWidget);
+
+      await open(
+        MailMessageDetail(
+          id: '1',
+          subject: 'Demo',
+          from: MailAddress(email: email, name: name),
+          to: const <MailAddress>[MailAddress(email: 'stud@hs-anhalt.de')],
+          date: null,
+          body: 'Demo Text',
+        ),
+      );
+      expect(shownWithBreaks(name), findsWidgets);
+      expect(shownWithBreaks(email), findsWidgets);
+      final Stopwatch watch = Stopwatch()..start();
+      await tester.ensureVisible(find.textContaining('An mich'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('An mich'));
+      await tester.pumpAndSettle();
+      expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+      expect(tester.takeException(), isNull);
+      // The details name the sender with the address.
+      expect(shownWithBreaks('$name <$email>'), findsOneWidget);
+    });
+
     testWidgets('hides reply all when it would reach nobody else', (
       WidgetTester tester,
     ) async {
@@ -959,7 +1035,7 @@ void main() {
       expect(find.text('Antworten'), findsOneWidget);
       expect(find.text('Allen antworten'), findsNothing);
       // Forwarding is always offered, as an icon beside the answers.
-      expect(find.byTooltip('Weiterleiten'), findsOneWidget);
+      expect(findTooltip('Weiterleiten'), findsOneWidget);
       // Quoted history of a plain-text reply is collapsed too.
       expect(find.textContaining('Demo alt'), findsNothing);
       await tester.tap(find.text('Verlauf anzeigen'));
@@ -986,7 +1062,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('E-Mail löschen'));
+      await tester.tap(findTooltip('E-Mail löschen'));
       await tester.pumpAndSettle();
       expect(gateway.deletedMessages, isEmpty);
       await tester.tap(find.widgetWithText(FilledButton, 'Löschen'));
@@ -1136,9 +1212,8 @@ void main() {
       },
     );
 
-    testWidgets('an https link in the body opens via the safe launcher', (
-      WidgetTester tester,
-    ) async {
+    testWidgets('an https link in the body opens via the safe launcher, '
+        'once the reader saw where it leads', (WidgetTester tester) async {
       final store = InMemoryMailCredentialStore()..write(_creds);
       final gateway = FakeMailGateway(
         detail: MailMessageDetail(
@@ -1180,6 +1255,18 @@ void main() {
       recognizer!.onTap!();
       await tester.pumpAndSettle();
 
+      // A sender's link asks first, naming its host.
+      expect(launcher.opened, isEmpty);
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('hs-anhalt.de'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Öffnen'));
+      await tester.pumpAndSettle();
+
       expect(launcher.opened, <String>['https://hs-anhalt.de/mensa']);
     });
   });
@@ -1188,9 +1275,16 @@ void main() {
     testWidgets('keeps Posteingang on the same header row as the actions', (
       WidgetTester tester,
     ) async {
-      await (FontLoader('AlbertSans')
-            ..addFont(rootBundle.load('assets/fonts/AlbertSans-Variable.ttf')))
-          .load();
+      await tester.runAsync(() async {
+        await (FontLoader(
+              'AlbertSans',
+            )..addFont(rootBundle.load('assets/fonts/AlbertSans-Variable.ttf')))
+            .load();
+        // The engine announces a new font on the system channel. Let that
+        // message arrive now: delivered after the test, the relayout it
+        // schedules outlives the widget tree and fails the test.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      });
       tester.view.physicalSize = const Size(390, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -1214,7 +1308,7 @@ void main() {
         isFalse,
       );
       expect(
-        (tester.getCenter(find.byTooltip('Ordner wählen')).dy -
+        (tester.getCenter(findTooltip('Ordner wählen')).dy -
                 tester.getCenter(title).dy)
             .abs(),
         lessThan(30),
@@ -1248,7 +1342,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('Ordner wählen'));
+      await tester.tap(findTooltip('Ordner wählen'));
       await tester.pumpAndSettle();
       final Text pickerName = tester.widget<Text>(find.text(longName));
       expect(pickerName.maxLines, 1);
@@ -1263,7 +1357,7 @@ void main() {
       final Text titleText = tester.widget<Text>(title);
       expect(titleText.maxLines, 1);
       expect(titleText.overflow, TextOverflow.ellipsis);
-      expect(find.byTooltip(longName), findsOneWidget);
+      expect(findTooltip(longName), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -1786,7 +1880,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byTooltip('Anhang entfernen'));
+      await tester.tap(findTooltip('Anhang entfernen'));
       await tester.pumpAndSettle();
       expect(find.text('demo-plan.pdf'), findsNothing);
 
@@ -1836,6 +1930,48 @@ void main() {
 
       expect(find.text('foto.png'), findsOneWidget);
       expect(picker.calls, 1);
+    });
+
+    testWidgets('a second tap while the first send still reads its '
+        'attachments sends nothing more', (WidgetTester tester) async {
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final gateway = FakeMailGateway();
+      final FakePickedMailFile file = FakePickedMailFile(
+        filename: 'foto.png',
+        mediaType: 'image/png',
+        bytes: Uint8List.fromList(_pngBytes),
+      );
+      final picker = FakeMailAttachmentPicker(
+        results: <MailFilePickResult>[
+          MailFilesPicked(<PickedMailFile>[file]),
+        ],
+      );
+      await pumpScreen(
+        tester,
+        const MailComposeScreen(),
+        overrides: <Override>[
+          ..._mail(gateway, store),
+          mailAttachmentPickerProvider.overrideWithValue(picker),
+        ],
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(AppIcons.attach_file));
+      await tester.pumpAndSettle();
+      await fillRecipientAndSubject(tester);
+      final Completer<void> first = Completer<void>();
+      final Completer<void> second = Completer<void>();
+      file.readGates.addAll(<Completer<void>>[first, second]);
+
+      await tester.tap(findTooltip('Senden'));
+      await tester.pump();
+      await tester.tap(findTooltip('Senden'));
+      await tester.pump();
+      first.complete();
+      await tester.pumpAndSettle();
+      second.complete();
+      await tester.pumpAndSettle();
+
+      expect(gateway.sendCalls, 1);
     });
 
     testWidgets('rejects an oversized file before reading it', (
@@ -2018,58 +2154,59 @@ void main() {
       expect(tester.testTextInput.isVisible, isFalse);
     });
 
-    testWidgets('a read failure at send time keeps the screen and draft intact', (
-      WidgetTester tester,
-    ) async {
-      final store = InMemoryMailCredentialStore()..write(_creds);
-      final gateway = FakeMailGateway();
-      final picker = FakeMailAttachmentPicker(
-        results: <MailFilePickResult>[
-          MailFilesPicked(<PickedMailFile>[
-            FakePickedMailFile(
-              filename: 'foto.png',
-              mediaType: 'image/png',
-              bytes: Uint8List.fromList(_pngBytes),
-              readError: Exception('vanished'),
-            ),
-          ]),
-        ],
-      );
-      await pumpScreen(
-        tester,
-        const MailComposeScreen(),
-        overrides: <Override>[
-          ..._mail(gateway, store),
-          mailAttachmentPickerProvider.overrideWithValue(picker),
-        ],
-      );
-      await tester.pumpAndSettle();
-      await fillRecipientAndSubject(tester);
-      await tester.tap(find.byIcon(AppIcons.attach_file));
-      await tester.pumpAndSettle();
+    testWidgets(
+      'a read failure at send time keeps the screen and draft intact',
+      (WidgetTester tester) async {
+        final store = InMemoryMailCredentialStore()..write(_creds);
+        final gateway = FakeMailGateway();
+        final picker = FakeMailAttachmentPicker(
+          results: <MailFilePickResult>[
+            MailFilesPicked(<PickedMailFile>[
+              FakePickedMailFile(
+                filename: 'foto.png',
+                mediaType: 'image/png',
+                bytes: Uint8List.fromList(_pngBytes),
+                readError: Exception('vanished'),
+              ),
+            ]),
+          ],
+        );
+        await pumpScreen(
+          tester,
+          const MailComposeScreen(),
+          overrides: <Override>[
+            ..._mail(gateway, store),
+            mailAttachmentPickerProvider.overrideWithValue(picker),
+          ],
+        );
+        await tester.pumpAndSettle();
+        await fillRecipientAndSubject(tester);
+        await tester.tap(find.byIcon(AppIcons.attach_file));
+        await tester.pumpAndSettle();
 
-      await tester.tap(find.byIcon(AppIcons.send_outlined));
-      await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(AppIcons.send_outlined));
+        await tester.pumpAndSettle();
 
-      expect(
-        find.text(
-          'Eine ausgewählte Datei konnte nicht gelesen werden. Bitte prüfe sie und versuche es erneut.',
-        ),
-        findsOneWidget,
-      );
-      expect(gateway.sendCalls, 0, reason: 'no automatic retry, no send');
-      expect(find.byType(MailComposeScreen), findsOneWidget);
-      expect(
-        find.text('foto.png'),
-        findsOneWidget,
-        reason: 'attachment stays listed',
-      );
-      expect(
-        find.text('x@y.de'),
-        findsOneWidget,
-        reason: 'recipient stays intact',
-      );
-    });
+        expect(
+          find.text(
+            'Eine ausgewählte Datei konnte nicht gelesen werden. Bitte prüfe sie und versuche es erneut.',
+          ),
+          findsOneWidget,
+        );
+        expect(gateway.sendCalls, 0, reason: 'no automatic retry, no send');
+        expect(find.byType(MailComposeScreen), findsOneWidget);
+        expect(
+          find.text('foto.png'),
+          findsOneWidget,
+          reason: 'attachment stays listed',
+        );
+        expect(
+          find.text('x@y.de'),
+          findsOneWidget,
+          reason: 'recipient stays intact',
+        );
+      },
+    );
 
     testWidgets('sending disables attach and remove controls', (
       WidgetTester tester,
@@ -2119,5 +2256,44 @@ void main() {
       gateway.sendGate!.complete();
       await tester.pumpAndSettle();
     });
+
+    testWidgets(
+      'mail account settings save runs inside universityServiceOperationGateProvider',
+      (WidgetTester tester) async {
+        final store = InMemoryMailCredentialStore()..write(_creds);
+        final gateway = FakeMailGateway();
+        final gate = UniversityServiceOperationGate();
+        await gate.beginCompleteDeletion();
+        addTearDown(gate.finishCompleteDeletion);
+
+        await pumpScreen(
+          tester,
+          Builder(
+            builder: (BuildContext context) => FilledButton(
+              onPressed: () => showMailAccountSettings(context),
+              child: const Text('Open'),
+            ),
+          ),
+          overrides: <Override>[
+            ..._mail(gateway, store),
+            universityServiceOperationGateProvider.overrideWithValue(gate),
+          ],
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField).first, 'New Name');
+        await tester.tap(find.byType(FilledButton).last);
+        await tester.pumpAndSettle();
+
+        expect(
+          (await store.read())?.displayName,
+          isNull,
+          reason: 'settings save must be blocked while complete deletion runs',
+        );
+        expect(find.byType(AlertDialog), findsOneWidget);
+      },
+    );
   });
 }

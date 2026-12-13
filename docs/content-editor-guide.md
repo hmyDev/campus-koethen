@@ -1,6 +1,6 @@
 # Redaktionsleitfaden
 
-Campus Köthen App · für Redaktion und Herausgeber:innen im Strapi-Admin
+Campi Anhalt App · für Redaktion und Herausgeber:innen im Strapi-Admin
 
 ---
 
@@ -16,7 +16,7 @@ Diese Punkte sind nicht verhandelbar — sie schützen das Projekt rechtlich.
 | Personenbezogene Daten und Fotos nur **mit Einwilligung** der Person.                                        | DSGVO            |
 | Die App ist **unabhängig und inoffiziell**. Nie im Namen der Hochschule sprechen.                            | Projektidentität |
 
-> Campus Köthen ist eine unabhängige, inoffizielle Campus-App. Sie wird weder von
+> Campi Anhalt ist eine unabhängige, inoffizielle Campus-App. Sie wird weder von
 > der Hochschule Anhalt entwickelt oder betrieben noch von ihr offiziell
 > unterstützt.
 
@@ -69,7 +69,7 @@ Oben rechts im Editor wird die Locale umgeschaltet. Wichtig:
 | `colorHex`          | `#RRGGBB`; Farbe der Beiträge **und** der Kalendertermine                                 |
 | `sortOrder`         | kleinere Zahl steht weiter oben                                                           |
 | `isActive`          | sichtbar in der App                                                                       |
-| `defaultSubscribed` | beim **ersten** Auftauchen automatisch abonniert                                          |
+| `defaultSubscribed` | ohne Wirkung in der aktuellen App (jeder neue Kanal ist zunächst abonniert)               |
 | `publicCalendar`    | optional, 1:1-Zuordnung zu einem redaktionellen Kalender (Google-Import optional)         |
 | `location`          | optional, Standort des Kanals (z. B. Köthen); siehe [Standort anlegen](#standort-anlegen) |
 
@@ -88,9 +88,10 @@ Ein neuer Kanal erscheint **ohne App-Update und ohne Code-Änderung**. Vor der
 Veröffentlichung die englische Beschreibung ergänzen und beide Sprachfassungen
 prüfen.
 
-> `defaultSubscribed` wirkt pro Kanal **genau einmal** — beim ersten Mal, wenn
-> die App den Slug sieht. Wer den Kanal danach abwählt, behält das. Ein
-> nachträgliches Umschalten holt niemanden zurück.
+> Die App abonniert jeden Kanal **genau einmal** — beim ersten Mal, wenn sie
+> den Slug sieht, unabhängig von `defaultSubscribed`. Wer den Kanal danach
+> abwählt, behält das. Ein neuer Kanal erscheint daher bei allen zunächst
+> ausgewählt.
 
 ### Kanal stilllegen
 
@@ -166,8 +167,16 @@ sofort nach dem Speichern. Kanäle und Kalender wählen ihren Standort im Feld
 | `sourceName`, `sourceUrl` | Pflicht bei jeder Zusammenfassung fremder Inhalte; `sourceUrl` muss `https://` sein  |
 | `heroImage`               | optional, nur eigene/freigegebene Bilder                                             |
 | `validFrom`, `validUntil` | optionales Zeitfenster                                                               |
+| `poll`                    | optionale Umfrage mit 2–8 Optionen; stabile Umfrage- und Optionsschlüssel            |
 
 Ein Beitrag in **mehreren** Kanälen erscheint in der App trotzdem **nur einmal**.
+
+> **Umfragen und Reaktionen sind ein Stimmungsbild, keine Abstimmung.** Sie sind
+> anonym: Die App zählt eine Auswahl pro Installation, nicht pro Person. Wer die
+> App neu installiert oder einen eigenen HTTP-Client nutzt, kann mehrfach
+> abstimmen. Für Wahlen, satzungsgemäße Beschlüsse oder andere verbindliche
+> Entscheidungen deshalb ein geeignetes Verfahren nutzen und die Umfrage höchstens
+> als Hinweis darauf verlinken.
 
 **Unterstützte Inhaltsblöcke:** Absatz, Überschrift, Liste, Zitat, Link, Bild.
 Andere Blocktypen werden von der API entfernt, damit die Detailseite nicht

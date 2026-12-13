@@ -21,7 +21,40 @@ const area = (slug: string, over: Record<string, unknown> = {}) => ({
 const de = { requestedLocale: 'de', resolvedLocale: 'de' } as const;
 const en = { requestedLocale: 'en', resolvedLocale: 'en' } as const;
 
+/** A fake Strapi serving [entries] in pages of `pagination[pageSize]`, as Strapi 5 does. */
+function pagedClient(entries: Array<Record<string, unknown>>) {
+  return makeClient((query) => {
+    const pagination = (query['pagination'] ?? {}) as { page?: number; pageSize?: number };
+    const page = pagination.page ?? 1;
+    const pageSize = Math.min(pagination.pageSize ?? 25, 100);
+    return {
+      data: entries.slice((page - 1) * pageSize, page * pageSize),
+      meta: {
+        pagination: {
+          page,
+          pageSize,
+          pageCount: Math.ceil(entries.length / pageSize),
+          total: entries.length,
+        },
+      },
+    };
+  });
+}
+
+const manyAreas = Array.from({ length: 130 }, (_, index) =>
+  area(`bereich-${String(index).padStart(3, '0')}`, { sortOrder: index }),
+);
+
 describe('ContactsService', () => {
+  it('lists and indexes every area of a catalogue larger than one Strapi page', async () => {
+    // Three locations together can pass 100 contact areas; one page of 100
+    // dropped the rest without any error.
+    const service = new ContactsService(pagedClient(manyAreas));
+
+    expect((await service.listAreas(de)).data).toHaveLength(130);
+    expect((await service.searchIndex(de)).data).toHaveLength(130);
+  });
+
   describe('listAreas', () => {
     it('sorts by sortOrder then name', async () => {
       const client = makeClient(() => ({
@@ -329,6 +362,20 @@ describe('ContactsService', () => {
 
       expect(result.data.persons.map((p) => p.name)).toEqual(['Alpha', 'Zeta']);
       expect(result.data.description).toHaveLength(1);
+    });
+
+    it('answers a slug no area can have with CONTACT_AREA_NOT_FOUND, without asking the CMS', async () => {
+      // Every distinct path used to become a CMS query and a cache entry.
+      const get = jest.fn(async () => ({ data: [area('x')] }));
+      const service = new ContactsService({ get } as unknown as StrapiClient);
+
+      for (const slug of ['X', 'x_1', '-x', 'x--y', '', 'a'.repeat(121)]) {
+        await expect(service.getArea(de, slug)).rejects.toMatchObject({
+          code: 'CONTACT_AREA_NOT_FOUND',
+        });
+      }
+      expect(get).not.toHaveBeenCalled();
+      await expect(service.getArea(de, 'a'.repeat(120))).resolves.toBeDefined();
     });
 
     it('works for an area with no persons at all', async () => {
@@ -898,6 +945,76 @@ describe('ContactsService', () => {
         'Demo-Sekretariat',
       ]);
       expect(result.translationFallback).toBe(false);
+    });
+  });
+
+  describe('negative caching', () => {
+    it('caches missing contact area slugs briefly so repeated 404 probes do not amplify Strapi calls', async () => {
+      let calls = 0;
+      const client = makeClient(() => {
+        calls += 1;
+        return { data: [] };
+      });
+      const service = new ContactsService(client);
+
+      await expect(service.getArea(en, 'nonexistent-area')).rejects.toMatchObject({
+        code: 'CONTACT_AREA_NOT_FOUND',
+      });
+      await expect(service.getArea(en, 'nonexistent-area')).rejects.toMatchObject({
+        code: 'CONTACT_AREA_NOT_FOUND',
+      });
+
+      // Only the first request queries Strapi (de + en); the second is served from the negative cache.
+      expect(calls).toBe(2);
+    });
+  });
+
+  describe('security hardening', () => {
+    it('drops MMI/USSD/DTMF phone strings and unsafe email delimiters', async () => {
+      const client = makeClient(() => ({
+        data: [
+          area('ssc', {
+            phone: '*#06#',
+            generalEmail: 'info@example.org?attach=/etc/passwd',
+            persons: [
+              {
+                name: 'Beratung',
+                isActive: true,
+                phone: '+493496,1234#',
+                email: '<bad@example.org>',
+              },
+              {
+                name: 'Gültig',
+                isActive: true,
+                phone: '+49 (3496) 67-1000',
+                email: 'beratung@hs-anhalt.de',
+              },
+            ],
+          }),
+        ],
+      }));
+
+      const result = await new ContactsService(client).getArea(de, 'ssc');
+      expect(result.data.phone).toBeNull();
+      expect(result.data.generalEmail).toBeNull();
+      expect(result.data.persons[0]?.phone).toBeNull();
+      expect(result.data.persons[0]?.email).toBeNull();
+      expect(result.data.persons[1]?.phone).toBe('+49 (3496) 67-1000');
+      expect(result.data.persons[1]?.email).toBe('beratung@hs-anhalt.de');
+    });
+
+    it('negatively caches missing contact area slugs to prevent Strapi probe amplification', async () => {
+      const client = makeClient(() => ({ data: [] }));
+      const service = new ContactsService(client);
+
+      await expect(service.getArea(de, 'nonexistent-area')).rejects.toMatchObject({
+        code: 'CONTACT_AREA_NOT_FOUND',
+      });
+      await expect(service.getArea(de, 'nonexistent-area')).rejects.toMatchObject({
+        code: 'CONTACT_AREA_NOT_FOUND',
+      });
+
+      expect((client.get as jest.Mock).mock.calls).toHaveLength(1);
     });
   });
 });

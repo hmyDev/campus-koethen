@@ -1,10 +1,10 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/links/safe_link_launcher.dart';
 import 'package:campus_koethen/core/widgets/brand_mark.dart';
 import 'package:campus_koethen/features/about/presentation/about_screen.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -85,7 +85,7 @@ void main() {
     expect((image.image as ResizeImage).width, 192);
   });
 
-  testWidgets('the source code section opens the Campus Köthen repository', (
+  testWidgets('the source code section opens the Campi Anhalt repository', (
     WidgetTester tester,
   ) async {
     final _RecordingLauncher launcher = _RecordingLauncher();
@@ -102,13 +102,56 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final Finder original = find.text('Campus Köthen auf GitHub');
+    final Finder original = find.text('Campi Anhalt auf GitHub');
     await tester.scrollUntilVisible(original, 200);
     await tester.tap(original);
     await tester.pumpAndSettle();
     expect(launcher.opened, <String>[
       'https://github.com/Leviora-Studio/campus-koethen',
     ]);
+  });
+
+  testWidgets('the licence section thanks further contributors', (
+    WidgetTester tester,
+  ) async {
+    await pumpScreen(
+      tester,
+      const AboutScreen(),
+      overrides: <Override>[
+        appVersionProvider.overrideWith(
+          (ref) async =>
+              const AppVersionInfo(version: '1.0.0', buildNumber: '1'),
+        ),
+      ],
+    );
+    await tester.pumpAndSettle();
+
+    final Finder thanks = find.textContaining('weiteren Mitwirkenden');
+    await tester.scrollUntilVisible(thanks, 200);
+    final String text = tester.widget<Text>(thanks).data!;
+    expect(
+      text,
+      contains(
+        'Jeremy Becker – Nextcloud, personalisierter Stundenplan sowie '
+        'Verbesserungen an Kalender und Moodle',
+      ),
+    );
+    expect(
+      text,
+      contains('Luisa Marlen Eichler – Ideenfindung und Namensgebung'),
+    );
+    expect(
+      text.indexOf('Luisa Marlen Eichler'),
+      lessThan(text.indexOf('Jeremy Becker')),
+    );
+    // The copyright line itself stays as it is.
+    expect(
+      find.text(
+        'Copyright © 2026 Erik Engler, handelnd unter „Leviora Studio“, '
+        'und Jona Loreen Sommer',
+      ),
+      findsOneWidget,
+    );
   });
 }
 

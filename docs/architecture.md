@@ -1,6 +1,6 @@
 # Architektur
 
-Campus Köthen App · `AGPL-3.0-only` · Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+Campi Anhalt App · `AGPL-3.0-only` · Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 ---
 
@@ -68,10 +68,11 @@ Besonderheiten, die aus dem Diagramm allein nicht hervorgehen:
 
 - Der **Notenspiegel** ermittelt HISinOne oder HIS-QIS beim Einrichten. Bestehende Konten
   bleiben auf ihrem Portal mit einer getrennten Host-Policy ([grades.md](grades.md)).
-- Die **Antragstellung** ist als einzige der sechs **nicht nutzerauthentifiziert**. Ausschlaggebend
-  ist hier der Inhalt statt der Anmeldung: eine Einreichung trägt den Namen der antragstellenden
-  Person und eine **Kopie des Studierendenausweises**. Der zurückgegebene **Statuslink ist ein
-  Geheimnis** und der einzige Zugang zum Vorgang ([requests.md](requests.md)).
+- Der **Antrags- und Feedbackdienst** ist als einziger der sechs **nicht nutzerauthentifiziert**.
+  Ausschlaggebend ist hier der Inhalt statt der Anmeldung: Feedback kann einen Namen und persönliche
+  Angaben im Text tragen. Der zurückgegebene **Statuslink ist ein Geheimnis** und der einzige Zugang
+  zum Vorgang. Neue Finanzanträge stellt die Person im Browser; die App sendet dafür nichts
+  ([requests.md](requests.md)).
 - **Nextcloud** übernimmt das zentrale Hochschulpasswort nicht. Die App startet Login Flow v2 im
   Systembrowser und speichert nur das danach ausgegebene, widerrufbare App-Passwort im
   Keychain/Keystore. Dateien und Verzeichnislisten bleiben ohne Offline-Cache im Arbeitsspeicher
@@ -94,6 +95,13 @@ nach ausdrücklichem Opt-in angesprochen; die Termine bleiben im Arbeitsspeicher
 keinen Inhaltscache. Weil Homescreen-Widgets und geplante Betriebssystem-Benachrichtigungen ihre
 Payloads persistieren, erhalten sie keine Exchange-Inhalte. Einen ICS-Export oder ein Teilen der
 zusammengeführten Termine gibt es nicht.
+
+Das URL-Schema `campuskoethen://` existiert nur für den Kalender-Widget-Link
+`campuskoethen://calendar?homeWidget=1`. Jede Website (iOS) und jede App (Android) kann eine
+solche URL öffnen. Deshalb wählt nur dieser Link einen Screen: Jede andere URL von außen öffnet
+den eingestellten Startbereich statt eines Formulars, eines Chats oder der Einstellungen. Auf Android
+erhält der Router keine URL von außen (`flutter_deeplinking_enabled=false`); den Widget-Start
+liest `home_widget` aus dem Intent.
 
 ## 2. Harte Systemgrenzen
 
@@ -137,7 +145,8 @@ Verstöße gegen diese Regeln sind Blocker, keine Stilfragen.
   nie mit Strapi (G2), und der lokale Provider veröffentlicht ohnehin nur relative URLs. Der
   Endpunkt lässt ausschließlich Bilder aus genau diesem Verzeichnis durch.
 - Upload-Grenzen (`apps/cms/config/plugins.ts`): `sizeLimit` ist **explizit** gesetzt
-  (`UPLOAD_SIZE_LIMIT_BYTES`, Default 25 MB) — ohne den Wert gilt der Plugin-Default von 1 GB pro
+  (`UPLOAD_SIZE_LIMIT_BYTES`, Default 12 MiB wie die Obergrenze des Medien-Proxys der Campus API;
+  größere Dateien kämen nie in der App an) — ohne den Wert gilt der Plugin-Default von 1 GB pro
   Datei gegen ein Volume ohne Quota. `plugin.upload.security.allowedTypes`/`deniedTypes` wird
   serverseitig durchgesetzt (Inhaltsprüfung über die ersten 4100 Bytes); das ist gegen die
   installierte Strapi-Version durch `apps/cms/test/upload-security.test.ts` belegt, nicht nur
@@ -153,10 +162,10 @@ Verstöße gegen diese Regeln sind Blocker, keine Stilfragen.
 
 Eine Codebasis, zwei Einstiegspunkte:
 
-| Einstiegspunkt | Start                 | Aufgabe                                                       |
-| -------------- | --------------------- | ------------------------------------------------------------- |
-| API            | `node dist/main.js`   | HTTP-Server auf `0.0.0.0:3000`                                |
-| Worker         | `node dist/worker.js` | Zeitgesteuerte Synchronisierung: Mensa, Stundenplan, Kalender |
+| Einstiegspunkt | Start                 | Aufgabe                                                                                                                                 |
+| -------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| API            | `node dist/main.js`   | HTTP-Server auf `0.0.0.0:3000`                                                                                                          |
+| Worker         | `node dist/worker.js` | Zeitgesteuerte Synchronisierung: Mensa, Stundenplan, Kalender, Hochschulsport; nächtliches Aufräumen der Reaktionen gelöschter Beiträge |
 
 Module:
 
@@ -187,6 +196,19 @@ Der Worker läuft als **eigener Container** aus demselben Image. Er teilt sich d
 API, aber nicht den Prozess — ein Sync-Fehler kann die API nicht blockieren. Jeder Job hat einen
 eigenen Overlap-Guard; Mensa, Stundenplan, Kalender und Hochschulsport sind unabhängig voneinander
 schaltbar.
+
+Ein abgeschalteter Bereich bekommt gar keinen Job. Alle Cron-Ausdrücke werden schon beim Start
+gegen dasselbe Format geprüft, das der Worker nutzt; ein Tippfehler bricht den Start mit dem Namen
+der Variablen ab (nie mit ihrem Wert). Bei `SIGTERM`/`SIGINT` startet der Worker keinen neuen Lauf
+mehr, lässt laufende Jobs bis zu 25 s zu Ende laufen (Compose gewährt 30 s) und schließt die
+Datenbankverbindung erst danach. Läufe, die trotzdem `running` geblieben sind (Absturz, Kill),
+schließt der nächste Start als `failed` mit Klassifikation `interrupted`.
+
+Die Sync-Läufe sind die einzige Diagnose (es gibt keine Logs). Der Worker löscht einmal pro Nacht
+(`SYNC_RUN_RETENTION_CRON`, Standard `50 3 * * *`) Läufe, die älter als
+`SYNC_RUN_RETENTION_DAYS` (Standard 30) sind. Der jüngste erfolgreiche Lauf jeder Quelle bleibt
+unabhängig vom Alter erhalten, weil die API `lastSuccessfulSyncAt` und beim Stundenplan das
+bestätigte Fenster aus ihm liest.
 
 ### 3.3 `apps/mobile` — Flutter
 
@@ -312,10 +334,10 @@ Bedrohungsmodell, Sicherheitszusagen und manueller Testcheckliste.
 | Anträge/Feedback | `REQUESTS_BASE_URL` (Build-Environment, **nie** Quellcode-Konstante, **muss** HTTPS sein)                                                                                                                                                                                                                                                 | HTTPS, öffentliche JSON-API                         | Feedback einreichen und Status bestehender Vorgänge per `POST` abrufen. Finanzanträge öffnen im Browser; Entwürfe und Statuslink bleiben auf dem Gerät                                                                                                                                                                                                                                                                                                                 | [requests.md](requests.md)         |
 
 Der Antragsdienst ist **nicht nutzerauthentifiziert**. Er steht hier trotzdem, weil die Begründung
-dieselbe ist wie bei den übrigen Direktdiensten: die Einreichung trägt den Namen der antragstellenden Person
-und eine Kopie des Studierendenausweises, und genau solche Daten sollen kein Campus-Köthen-Backend
-erreichen. Es gibt hier keine Sitzung zum Beenden — der entsprechende Weg heißt daher „lokale Daten
-löschen" und nicht „abmelden".
+dieselbe ist wie bei den übrigen Direktdiensten: Feedback kann einen Namen und persönliche Angaben
+tragen, und der Statuslink eines Vorgangs ist ein Geheimnis — genau solche Daten sollen kein
+Campi-Anhalt-Backend erreichen. Es gibt hier keine Sitzung zum Beenden — der entsprechende Weg heißt
+daher „lokale Daten löschen" und nicht „abmelden".
 
 Die Mensakartenprüfung startet erst nach einer Aktion in der App. Android nutzt
 ISO-DEP und iOS Core NFC im Vordergrund. Von der letzten erfolgreichen Lesung
@@ -341,7 +363,8 @@ Gemeinsame, nicht verhandelbare Zusagen (G10–G12):
   Erfolg erst nach bestätigter Abwesenheit der persistenten Artefakte gemeldet. Ein Teilfehler
   hält die Sitzung gesperrt und wird beim Retry oder nächsten Start fortgesetzt.
 - „Hochschulzugang vollständig löschen“ ruft für alle verbundenen Dienste genau diese kanonischen
-  Wipes auf. Erst wenn jeder erfolgreich war, wird die zentrale Identität zuletzt verifiziert
+  Wipes auf, zusätzlich das Abmelden von Nextcloud Talk (eigener Login Flow, aber ebenfalls ein
+  persönlicher Zugang). Erst wenn jeder erfolgreich war, wird die zentrale Identität zuletzt verifiziert
   gelöscht. Bei Teilfehlern bleiben erfolgreiche Dienst-Wipes bestehen, fehlgeschlagene Dienste
   werden benannt, und die zentrale Identität bleibt für den Retry erhalten.
 - „Passwort für alle Dienste ändern“ aktualisiert die bestehenden Anmeldungen für E-Mail,
@@ -459,8 +482,10 @@ Durchgehende Regeln:
 | Talk-Unterhaltungen, letzte Nachrichten, lokale Chat-Ordner, gemeldete Hinweis-IDs | verschlüsselte `hive_ce`-Box `campus_talk_cache_v1` (Schlüssel `talk.cache.key.v1`)                  |
 | E-Mail-Kopfzeilen, begrenzte Inhalte, Adress-/Suchindex, optionale Anhänge         | verschlüsselte `hive_ce`-Box (Retention: 500 Header, 200 Bodies, 100 MiB)                            |
 | Antragsentwürfe, eingereichte Vorgänge, **Statuslinks**                            | verschlüsselte `hive_ce`-Box `campus_requests_secure_v1` (Schlüssel `campus_requests_secure_key_v1`) |
-| Hochgeladene Nachweise inkl. **Kopie des Studierendenausweises**                   | verschlüsselte `hive_ce`-Box `campus_request_files_v1` (Schlüssel `campus_request_files_key_v1`)     |
-| Aufgabenliste                                                                      | `hive_ce`, rein lokal, ohne Netz                                                                     |
+| Frühere Antragsnachweise inkl. **Kopie des Studierendenausweises** (nur löschbar)  | verschlüsselte `hive_ce`-Box `campus_request_files_v1` (Schlüssel `campus_request_files_key_v1`)     |
+| Aufgabenliste                                                                      | verschlüsselte `hive_ce`-Box `campus_todos_secure_v1` (Schlüssel `todos.key.v1`)                     |
+| Gemerkte Events                                                                    | verschlüsselte `hive_ce`-Box `campus_saved_events_secure_v1` (Schlüssel `savedEvents.key.v1`)        |
+| Eigene Chat-Hintergrundbilder                                                      | Dateien im App-Support-Ordner, unter iOS vom Gerätebackup ausgenommen                                |
 | News, Kanäle, Kontakte, Mensadaten, Kalender-/Stundenplanfenster                   | `hive_ce` (Inhaltscache; 128 Einträge/20 MiB, Namespace-LRU, 90-Tage-Fenster-Retention)              |
 | Kanal-Abos, Kalenderquellen einschließlich Exchange-Opt-in, Sprache, Theme, Mensa  | `SharedPreferences` (kleine Skalare)                                                                 |
 | Benachrichtigungs-Opt-in und Kategorieschalter                                     | `SharedPreferences` (vier kleine Skalare)                                                            |
@@ -472,6 +497,32 @@ Sie ist **gerätegebunden** (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`)
 gelangt in ein Gerätebackup oder den iCloud-Schlüsselbund und lässt sich auf einem anderen
 Gerät wiederherstellen. Der Preis ist bewusst gewählt — beim Gerätewechsel werden die Konten
 erneut angemeldet. Ein Test verhindert, dass eine einzelne Stelle wieder eigene Optionen setzt.
+
+Aufgabenliste und gemerkte Events lagen bis Dezember 2026 in unverschlüsselten Boxen
+(`campus_todos_v1`, `campus_saved_events_v1`), die unter iOS auch ins Gerätebackup gingen. Beim
+ersten Öffnen kopiert die App sie in die verschlüsselten Boxen, markiert die Kopie und löscht die
+alte Box; ein fehlgeschlagenes Löschen wird beim nächsten Öffnen nachgeholt, ohne erneut zu
+kopieren (`apps/mobile/lib/core/cache/encrypted_user_box.dart`). Hive verschlüsselt nur Werte,
+nicht die Schlüssel der Einträge: Gemerkte Events stehen deshalb unter einem HMAC-SHA-256 der
+Event-Referenz mit einem zufälligen Salz, das selbst verschlüsselt in der Box liegt, und die Box
+wird nach dem Umschlüsseln verdichtet, damit die alten Schlüssel aus der Datei verschwinden. Weil
+der Boxschlüssel gerätegebunden ist, beginnen beide Listen nach der Wiederherstellung eines
+iOS-Backups auf einem anderen Gerät leer. Eigene Chat-Hintergrundbilder sind unter iOS vor dem
+ersten Bild vom Backup ausgenommen (`isExcludedFromBackup`); ohne diese Ausnahme speichert die App
+kein Bild. Android erlaubt für die App ohnehin kein Backup.
+
+Die Klartextregeln der Plattformen (iOS ATS, Android `usesCleartextTraffic=false`) gelten nur für
+deren eigene Netzwerkschichten. dio und enough_mail verbinden sich über `dart:io`, das keine der
+beiden Regeln erreicht. Jeder Client lehnt Klartext deshalb selbst ab, bevor etwas gesendet wird:
+die Campus-API (außer zu diesem Gerät während der Entwicklung), die Exchange-Sitzung, Moodle,
+Nextcloud, Talk, die Prüfungsportale, das Antragsportal und Mail. Die Tests dazu stehen in
+`apps/mobile/test/core/network/cleartext_refusal_test.dart` und den dort genannten Dateien.
+
+Die Android-Netzwerkkonfiguration der Release- und Profile-Builds
+(`apps/mobile/android/app/src/main/res/xml/network_security_config.xml`) liegt versioniert im
+Repository und erlaubt nur HTTPS gegen die Zertifizierungsstellen des Systems, ohne Ausnahme für
+einzelne Hosts. Nur die Debug-Variante erlaubt HTTP zu diesem Rechner (`localhost`, `127.0.0.1`,
+`10.0.2.2`). `apps/mobile/test/tool/android_network_security_config_test.dart` sichert beides ab.
 
 Der Mailcache nutzt `campus_mail_cache_secure_v2`; sein gerätegebundener Schlüssel
 `mail.cache.key.v2` liegt im Keychain/Keystore. Beim Upgrade wird der unverschlüsselte
@@ -558,8 +609,10 @@ Zwei getrennte Jobs, beide über `WEBUNTIS_ENABLED` schaltbar (Default `false`):
 - **Gruppenkatalog** (`WEBUNTIS_GROUP_SYNC_CRON`, Default `0 2 * * *`) — eine Gruppe wird erst
   nach einem **vollständig** erfolgreichen Katalogimport deaktiviert, nie aufgrund eines Teillaufs.
   Derselbe Lauf pflegt transaktional die Semester↔Gruppen-Zuordnung für
-  `GET /v1/timetable/periods`; eine verdächtig leere Semesterantwort lässt den letzten guten Stand
-  vollständig unangetastet.
+  `GET /v1/timetable/periods`. Ein Schuljahr mit leerem Katalog (WebUntis listet das nächste
+  Schuljahr Wochen, bevor es Klassen hat) wird übersprungen: Seine Gruppen und Zuordnungen bleiben
+  unverändert, die übrigen Schuljahre werden trotzdem aktualisiert. Erst wenn kein Schuljahr eine
+  Klasse liefert, endet der Lauf als `empty` und lässt den letzten guten Stand vollständig unangetastet.
 - **Einträge** (`WEBUNTIS_ENTRY_SYNC_CRON`, Default `15 2 * * *`) — die öffentliche Ansicht
   verlangt inzwischen genau eine Klasse pro Request. Der Worker lädt die Klassen aller Schuljahre,
   die das Zeitfenster schneiden, und übernimmt die Ergebnisse erst nach einem vollständigen Lauf.
@@ -638,10 +691,23 @@ beachtet `Retry-After`. `SportsSyncRun` speichert nur Zähler und einen Fehlerco
 | ----------------------------------------------- | -------------- | --------------------------------------- | -------- |
 | `ghcr.io/leviora-studio/campus-koethen/cms`     | `0.0.0.0:1337` | `GET /_health`                          | non-root |
 | `ghcr.io/leviora-studio/campus-koethen/backend` | `0.0.0.0:3000` | `GET /health/live`, `GET /health/ready` | non-root |
-| `postgres:16-alpine` (offiziell, gepinnt)       | intern         | `pg_isready`                            | —        |
+| `postgres:16.16-alpine` (offiziell, gepinnt)    | intern         | `pg_isready`                            | —        |
 
 Der Worker nutzt dasselbe Backend-Image mit abweichendem Startkommando. Zielplattform der
 veröffentlichten Images: **ausschließlich `linux/amd64`**.
+
+**Härtung:** Basis-Images (Node in beiden Dockerfiles, Postgres in Compose und CI) sind über den
+Digest ihres Multi-Plattform-Index gepinnt, nicht nur über den Tag; Tag und Digest werden nur
+gemeinsam geändert. Alle Dienste der Server-Compose-Dateien laufen mit `no-new-privileges`, ohne
+Linux-Capabilities (`cap_drop: [ALL]`) und auf einem schreibgeschützten Root-Dateisystem. Schreiben
+dürfen sie nur in ihre Volumes und in begrenzte `tmpfs`-Verzeichnisse: `/tmp` überall, zusätzlich
+`/opt/app/.tmp` im CMS und das Socket-Verzeichnis von Postgres. Auch Postgres läuft von Anfang an
+als Benutzer `postgres` (`user: postgres`) statt mit einem Root-Entrypoint und braucht damit keine
+einzige Capability mehr; geprüft mit dem gepinnten Image auf einem frischen Volume und auf einem,
+das noch mit Root-Entrypoint angelegt wurde (Daten bleiben erhalten). Geprüft mit der
+Server-Compose-Datei und lokal gebauten Images: Erstinitialisierung und Neustart der Datenbank,
+`db-init`, Migration, API, Worker, CMS mit Bild-Upload samt Bildvarianten, `rooms-sync --dry-run`
+und der Testdaten-Dry-Run.
 
 **Wie diese Images entstehen:** `.github/workflows/ci.yml` ruft
 `.github/workflows/images.yml` erst auf, nachdem Backend, CMS, Flutter, Kartenpaket und
@@ -650,7 +716,7 @@ auf alle nicht begründet ausgenommenen, behebbaren HIGH/CRITICAL-CVEs geprüft.
 Build wird mit SBOM und maximaler Build-Provenance nach GHCR veröffentlicht.
 
 `main` erhält die Tags `main` und `sha-<voller Commit SHA>`. Ein Git-Tag erhält zusätzlich seinen
-eigenen Namen, für diesen Release also `1.3.1`. Deployments verwenden ausschließlich den
+eigenen Namen, für diesen Release also `2.0.3`. Deployments verwenden ausschließlich den
 unveränderlichen `sha-`-Tag; CI verbindet sich nie mit einem Server und deployt nichts.
 
 ### 7.2 Health-Semantik
@@ -659,6 +725,9 @@ unveränderlichen `sha-`-Tag; CI verbindet sich nie mit einem Server und deployt
   sonst würde ein Datenbankausfall unnötige Container-Neustarts auslösen.
 - `/health/ready` prüft kontrolliert und **mit Timeout** die Datenbank und die erreichbare
   Strapi-Instanz.
+- Jeder Datenbankzugriff hat ein Zeitlimit für die Verbindung und für die einzelne Anweisung;
+  API und Worker haben getrennte Werte. Details: [operations.md](operations.md), Abschnitt
+  „Zeitlimits der Datenbank“.
 
 ### 7.3 Umgebungswechsel
 
@@ -680,7 +749,7 @@ Die Campus API ist öffentlich und unauthentifiziert. Ihre **Eingabegrenzen** si
 (`pageSize` ≤ 50, ≤ 25 Filterwerte, begrenzte Datumsbereiche, gedeckelte Ergebnismengen), aber
 die _Kosten pro Anfrage_ waren unbegrenzt oft abrufbar — insbesondere
 `GET /v1/media/uploads/:filename` (bis 12 MB je Anfrage durch den API-Prozess) und
-`GET /v1/calendars/events` (bis 2000 Termine über 50 Kalender). Ein Rate Limit im Node-Prozess
+`GET /v1/calendars/events` (bis 2000 Termine über 100 Kalender). Ein Rate Limit im Node-Prozess
 griffe erst, nachdem die Anfrage ihn bereits beschäftigt.
 
 Der Vertrag über die Kante liegt deshalb versioniert im Repository:
@@ -729,3 +798,19 @@ speichert den Hash der zufälligen Installationskennung. Die App aktualisiert di
 sichtbarer Beiträge nach einer Auswahl und während der Anzeige alle fünf Sekunden. Der
 Schreibzugang liegt außerhalb der öffentlichen API-Dokumentation. Die Installationskennung
 identifiziert die Auswahl und kann von einem eigenen HTTP-Client nachgebildet werden.
+
+Weil jede neue Kennung eine Zeile anlegt, nimmt ein Beitrag höchstens
+`POST_ENGAGEMENT_MAX_PER_POST` Reaktionen an (Standard 10.000, ein Mehrfaches der erwarteten 3.000
+Studierenden), jede Umfrage ebenso viele Stimmen. Darüber hinaus antwortet die API neuen Kennungen
+mit `409 ENGAGEMENT_LIMIT_REACHED`; bereits gezählte Installationen können ihre Auswahl weiter
+ändern oder zurücknehmen. Die Grenze zählt Installationen, keine Adressen: Studierende hinter einer
+gemeinsamen Campus-NAT-Adresse bremst sie nicht. Die Schreibgrenze pro Adresse am Edge ist aus
+demselben Grund großzügig bemessen (30 Anfragen pro Sekunde, Burst 300).
+
+Der Worker entfernt einmal pro Nacht (`POST_ENGAGEMENT_CLEANUP_CRON`, Standard `40 3 * * *`;
+abschaltbar mit `POST_ENGAGEMENT_CLEANUP_ENABLED=false`) die Reaktionen und Stimmen von Beiträgen,
+die Strapi nicht mehr veröffentlicht. Ein zurückgezogener Beitrag zählt dabei als gelöscht: Wird er
+später erneut veröffentlicht, beginnen seine Anzahlen bei null, und ein neuer Beitrag mit demselben
+Slug übernimmt keine alten Stimmen. Gelöscht wird nur auf Grundlage einer vollständigen, nicht
+leeren Beitragsliste. Eine leere Antwort, eine ungültige Seite, eine Liste kürzer als Strapis
+eigene Gesamtzahl oder ein fehlgeschlagener Abruf löschen nichts (§6).

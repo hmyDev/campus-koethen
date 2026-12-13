@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { TtlCache } from '../../common/cache/ttl-cache';
 import { ApiError } from '../../common/errors/api-error';
 import { LocaleResolution } from '../../common/locale/locale';
+import { isSlug } from '../../common/validation/slug';
 import { ENV } from '../../config/app-config.module';
 import { Env } from '../../config/env.schema';
 import type { Prisma } from '../../generated/prisma/client';
@@ -219,6 +220,9 @@ export class CanteenService {
     lastSuccessfulSyncAt: string | null;
     dataStale: boolean;
   }> {
+    if (!isSlug(slug, 100)) {
+      throw new ApiError('CANTEEN_NOT_FOUND', locale.resolvedLocale);
+    }
     const canteen = await this.prisma.canteen.findFirst({
       where: { slug, active: true },
       select: {
@@ -332,7 +336,6 @@ export class CanteenService {
         },
         select: {
           id: true,
-          sourcePlanId: true,
           date: true,
           counterId: true,
           isSprint: true,
@@ -432,7 +435,8 @@ export class CanteenService {
       }
 
       byDate.get(date)?.push({
-        id: String(meal.sourcePlanId),
+        // The row's own id: meine-mensa's plan id stays internal (AGENTS.md §7).
+        id: meal.id,
         name: meal.name,
         subtitle: meal.subtitle,
         // Honest signal: this text was not translated.

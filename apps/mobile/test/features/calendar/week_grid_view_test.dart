@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/theme/app_dimensions.dart';
@@ -7,7 +7,7 @@ import 'package:campus_koethen/features/calendar/domain/calendar_entry.dart';
 import 'package:campus_koethen/features/calendar/domain/week_layout.dart';
 import 'package:campus_koethen/features/calendar/presentation/calendar_entry_sheet.dart';
 import 'package:campus_koethen/features/calendar/presentation/week_grid_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -337,9 +337,9 @@ void main() {
     await pumpGrid(tester, <CalendarEntry>[]);
 
     final Divider line = tester.widget<Divider>(find.byType(Divider).first);
-    final Color outline = Theme.of(
-      tester.element(find.byType(WeekGridView)),
-    ).colorScheme.outline;
+    final Color outline = Theme.of(tester.element(find.byType(WeekGridView)))
+        .colorScheme
+        .outline;
     expect(line.color, outline.withValues(alpha: 0.36));
   });
 

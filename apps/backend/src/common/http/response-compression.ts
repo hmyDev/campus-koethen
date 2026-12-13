@@ -1,3 +1,4 @@
+import { constants as zlibConstants, type BrotliOptions } from 'node:zlib';
 import compression from 'compression';
 import type { Request, RequestHandler, Response } from 'express';
 
@@ -57,12 +58,42 @@ export const COMPRESSION_THRESHOLD_BYTES = 1024;
  * the well-understood one: JSON, text, the OpenAPI document, the docs page.
  */
 export function shouldCompress(request: Request, response: Response): boolean {
+  const path = typeof request.path === 'string' ? request.path.toLowerCase() : '';
+  if (path.startsWith('/v1/media/')) {
+    return false;
+  }
   const contentType = response.getHeader('Content-Type');
   if (typeof contentType === 'string' && contentType.trim().toLowerCase().startsWith('image/')) {
     return false;
   }
+  const disposition = response.getHeader('Content-Disposition');
+  if (
+    typeof disposition === 'string' &&
+    disposition.trim().toLowerCase().startsWith('attachment')
+  ) {
+    return false;
+  }
+  const cacheControl = response.getHeader('Cache-Control');
+  if (typeof cacheControl === 'string' && /\b(?:private|no-store)\b/i.test(cacheControl)) {
+    return false;
+  }
   return compression.filter(request, response);
 }
+
+/**
+ * Dynamic Brotli compression options.
+ *
+ * Node's default Brotli quality is 11 (designed for static build-time assets),
+ * which costs hundreds of milliseconds to seconds of CPU per large JSON
+ * response and can saturate the libuv threadpool under `Accept-Encoding: br`.
+ * Quality 4 in text mode is ~200x faster while preserving high JSON ratios.
+ */
+export const BROTLI_COMPRESSION_OPTIONS: BrotliOptions = {
+  params: {
+    [zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+    [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+  },
+};
 
 /**
  * The middleware, registered ahead of every route in `main.ts`.
@@ -75,5 +106,6 @@ export function createResponseCompression(): RequestHandler {
   return compression({
     threshold: COMPRESSION_THRESHOLD_BYTES,
     filter: shouldCompress,
+    brotli: BROTLI_COMPRESSION_OPTIONS,
   });
 }

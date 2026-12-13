@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -149,8 +149,19 @@ Future<List<MailMessageHeader>> _visibleInboxHeaders(Ref ref) async {
 /// and the list rebuilds via [mailCacheRevisionProvider]. Other folders are
 /// fetched online on demand — they are not cached.
 class MailInboxController extends AsyncNotifier<List<MailMessageHeader>> {
+  /// Counts the lists asked for — every build and [refresh] — so only the
+  /// latest may be shown: a slower, older answer would bring back what a
+  /// newer one no longer holds.
+  int _lists = 0;
+
+  /// The fetch of the latest [refresh]. A build that was overtaken by it
+  /// answers with this instead of its own, older list: Riverpod would
+  /// otherwise publish the build's result over the newer one.
+  Future<List<MailMessageHeader>>? _latestRefresh;
+
   @override
   Future<List<MailMessageHeader>> build() async {
+    final int list = ++_lists;
     final account = ref.watch(mailAccountControllerProvider).value;
     if (account == null || !account.isSignedIn) {
       return const <MailMessageHeader>[];
@@ -169,17 +180,29 @@ class MailInboxController extends AsyncNotifier<List<MailMessageHeader>> {
     // already refused; [refresh] is the explicit retry.
     final MailFailure? rejected = ref.watch(mailCredentialsRejectionProvider);
     if (rejected != null) throw rejected;
-    final credentials = await ref
-        .read(mailAccountControllerProvider.notifier)
-        .requireCredentials();
-    final MailHeaderPage page = await ref
-        .read(mailGatewayProvider)
-        .fetchHeaders(
-          credentials,
-          mailboxPath: folder.path,
-          limit: kInboxLimit,
-        );
-    return page.headers;
+    // A refresh that began after this build answers instead of it, success
+    // or failure alike: its answer is the newer one. (A newer build would
+    // supersede this one anyway.)
+    Future<List<MailMessageHeader>>? overtakenBy() =>
+        list != _lists ? _latestRefresh : null;
+    try {
+      final credentials = await ref
+          .read(mailAccountControllerProvider.notifier)
+          .requireCredentials();
+      final MailHeaderPage page = await ref
+          .read(mailGatewayProvider)
+          .fetchHeaders(
+            credentials,
+            mailboxPath: folder.path,
+            limit: kInboxLimit,
+          );
+      return await (overtakenBy() ??
+          Future<List<MailMessageHeader>>.value(page.headers));
+    } catch (_) {
+      final Future<List<MailMessageHeader>>? newer = overtakenBy();
+      if (newer == null) rethrow;
+      return newer;
+    }
   }
 
   /// Manual refresh. For the INBOX this triggers a background sync (which
@@ -193,11 +216,14 @@ class MailInboxController extends AsyncNotifier<List<MailMessageHeader>> {
       return;
     }
     ref.read(mailPaginationProvider.notifier).reset();
+    final MailAccountController account = ref.read(
+      mailAccountControllerProvider.notifier,
+    );
+    final int generation = account.sessionGeneration;
+    final int list = ++_lists;
     state = const AsyncLoading<List<MailMessageHeader>>();
-    state = await AsyncValue.guard(() async {
-      final credentials = await ref
-          .read(mailAccountControllerProvider.notifier)
-          .requireCredentials();
+    final Future<List<MailMessageHeader>> fetching = () async {
+      final credentials = await account.requireCredentials();
       final MailHeaderPage page = await ref
           .read(mailGatewayProvider)
           .fetchHeaders(
@@ -206,7 +232,21 @@ class MailInboxController extends AsyncNotifier<List<MailMessageHeader>> {
             limit: kInboxLimit,
           );
       return page.headers;
-    });
+    }();
+    _latestRefresh = fetching;
+    final AsyncValue<List<MailMessageHeader>> result = await AsyncValue.guard(
+      () => fetching,
+    );
+    // The list is read as UIDs of the folder selected NOW: another folder's
+    // answer would make a tap open — and a delete remove — the message that
+    // has the same UID there.
+    if (list != _lists ||
+        !ref.mounted ||
+        !account.isSessionCurrent(generation) ||
+        ref.read(selectedMailboxProvider).path != folder.path) {
+      return;
+    }
+    state = result;
   }
 
   /// Loads the next 100 headers older than every currently visible message.
@@ -394,7 +434,7 @@ class MailInboxController extends AsyncNotifier<List<MailMessageHeader>> {
       }
       ref.read(mailOlderInboxHeadersProvider.notifier).remove(message.id);
       ref.read(mailCacheRevisionProvider.notifier).bump();
-    } else {
+    } else if (ref.read(selectedMailboxProvider).path == message.mailboxPath) {
       state = AsyncData<List<MailMessageHeader>>(
         (state.value ?? const <MailMessageHeader>[])
             .where((MailMessageHeader header) => header.id != message.id)

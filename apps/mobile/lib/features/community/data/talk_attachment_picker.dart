@@ -1,5 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+
+import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:image_picker/image_picker.dart';
@@ -49,6 +51,7 @@ class TalkAttachment {
     this.localPath,
     this.hasLocation = false,
     this.sendLocation = false,
+    this.discard,
   });
 
   final TalkUploadFile file;
@@ -67,6 +70,10 @@ class TalkAttachment {
   /// on: a photo with a location is sent without it by default.
   final bool sendLocation;
 
+  /// Removes a private temporary copy owned by the composer (e.g. a photo just
+  /// captured by the chat camera) once it has been sent, removed or dropped.
+  final Future<void> Function()? discard;
+
   bool get isImage => file.mediaType.startsWith('image/');
 
   /// Whether the location has to come out before the upload.
@@ -79,6 +86,7 @@ class TalkAttachment {
         localPath: localPath,
         hasLocation: hasLocation ?? this.hasLocation,
         sendLocation: sendLocation ?? this.sendLocation,
+        discard: discard,
       );
 }
 
@@ -92,12 +100,13 @@ abstract interface class TalkAttachmentPicker {
 
   /// A photo taken now with the camera; `null` when the user cancels.
   /// Throws when there is no camera or access to it was refused.
-  Future<TalkAttachment?> takePhoto();
+  /// A photo taken with the chat camera, ready for the composer.
+  Future<TalkAttachment> photoFrom(XFile shot);
 }
 
 /// The system pickers. The photo picker gives the app only the items chosen,
-/// no access to the rest of the library. The camera is the system camera
-/// screen; the app sees only the photo the user accepts there.
+/// no access to the rest of the library. Photos come from the chat's own
+/// camera screen (`ChatCameraScreen`), which offers the gallery as well.
 class SystemTalkAttachmentPicker implements TalkAttachmentPicker {
   const SystemTalkAttachmentPicker();
 
@@ -133,23 +142,27 @@ class SystemTalkAttachmentPicker implements TalkAttachmentPicker {
   }
 
   @override
-  Future<TalkAttachment?> takePhoto() async {
-    final XFile? photo = await ImagePicker().pickImage(
-      source: ImageSource.camera,
-      requestFullMetadata: false,
-    );
-    if (photo == null) return null;
-    return _attachment(
-      photo,
-      name: chatMediaName(photo.name, at: DateTime.now(), index: 0),
-      preview: true,
-    );
+  Future<TalkAttachment> photoFrom(XFile shot) => _attachment(
+    shot,
+    name: chatMediaName(shot.name, at: DateTime.now(), index: 0),
+    preview: true,
+    discard: shot.path.isEmpty ? null : () => _deleteIfExists(shot.path),
+  );
+
+  static Future<void> _deleteIfExists(String path) async {
+    try {
+      final File file = File(path);
+      if (await file.exists()) await file.delete();
+    } catch (_) {
+      // Best effort: the startup temporary-copies sweep removes any leftover.
+    }
   }
 
   static Future<TalkAttachment> _attachment(
     XFile file, {
     required String name,
     required bool preview,
+    Future<void> Function()? discard,
   }) async {
     final TalkUploadFile upload = TalkUploadFile(
       filename: name,
@@ -161,6 +174,7 @@ class SystemTalkAttachmentPicker implements TalkAttachmentPicker {
       file: upload,
       previewPath: preview && !name.startsWith('VID_') ? file.path : null,
       localPath: file.path.isEmpty ? null : file.path,
+      discard: discard,
     );
   }
 }

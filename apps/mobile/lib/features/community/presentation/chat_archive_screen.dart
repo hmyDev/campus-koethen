@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_colors.dart';
@@ -33,7 +33,8 @@ class ChatArchiveScreen extends ConsumerWidget {
       title: l10n.chatsArchiveTitle,
       body: rooms.when(
         skipLoadingOnRefresh: true,
-        skipLoadingOnReload: true,
+        // Reloaded only for another Talk session: its list is still loading.
+        skipLoadingOnReload: false,
         loading: () => const LoadingView(),
         error: (Object error, StackTrace _) => EmptyView(
           icon: AppIcons.error_outline,
@@ -143,9 +144,8 @@ class _ArchiveListState extends ConsumerState<_ArchiveList> {
             ),
             child: Text(
               l10n.chatsArchiveHint,
-              style: Theme.of(
-                context,
-              ).textTheme.bodySmall?.copyWith(color: colors.textSecondary),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: colors.textSecondary),
             ),
           ),
           for (final TalkRoom room in widget.rooms)

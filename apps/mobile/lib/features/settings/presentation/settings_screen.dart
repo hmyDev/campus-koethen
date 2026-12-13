@@ -1,7 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -25,6 +27,8 @@ import '../../canteen/presentation/canteen_picker_sheet.dart';
 import '../../campusmap/presentation/default_building_picker.dart';
 import 'campus_site_picker.dart';
 import '../../news/application/channel_subscriptions.dart';
+import '../../news/application/news_providers.dart';
+import '../../news/data/news_models.dart';
 import 'legal_section.dart';
 import '../../mail/presentation/mail_list_density_choice.dart';
 import '../../mail/application/mail_providers.dart';
@@ -33,6 +37,8 @@ import '../../timetable/application/timetable_providers.dart';
 import '../../timetable/data/timetable_models.dart';
 import '../../timetable/presentation/timetable_group_picker_sheet.dart';
 import '../../calendar/presentation/calendar_source_sheets.dart';
+import '../../community/application/chat_appearance_controller.dart';
+import '../../community/domain/chat_look.dart';
 
 /// Local settings. Everything here stays on the device — the app works
 /// entirely without a user account.
@@ -43,10 +49,16 @@ class SettingsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final AppLocalizations l10n = context.l10n;
     final AppSettings settings = ref.watch(settingsProvider);
-    final int selectedChannels = ref
-        .watch(channelSubscriptionProvider)
-        .selectedSlugs
-        .length;
+    final ChannelSubscriptionState subscriptions = ref.watch(
+      channelSubscriptionProvider,
+    );
+    final List<NewsChannel> channels =
+        ref.watch(newsChannelsProvider).value?.value ?? const <NewsChannel>[];
+    // Only channels offered right now count. The stored selection keeps
+    // retired ones too, so without the list there is no honest number.
+    final int? selectedChannels = channels.isEmpty
+        ? null
+        : subscriptions.selectedAmong(channels).length;
     final List<Canteen> canteens =
         ref.watch(canteensProvider).value?.value ?? const <Canteen>[];
     final String? canteenSlug = ref.watch(selectedCanteenSlugProvider);
@@ -110,7 +122,11 @@ class SettingsScreen extends ConsumerWidget {
           ListTile(
             leading: const Icon(AppIcons.rss_feed_outlined),
             title: Text(l10n.settingsChannels),
-            subtitle: Text(l10n.newsChannelCountLabel(selectedChannels)),
+            subtitle: Text(
+              selectedChannels == null
+                  ? l10n.settingsChannelsSubtitle
+                  : l10n.newsChannelCountLabel(selectedChannels),
+            ),
             trailing: const Icon(AppIcons.chevron_right),
             onTap: () => context.push(AppRoutes.channels),
           ),
@@ -346,9 +362,21 @@ class _ResetTile extends ConsumerWidget {
             false;
         if (!confirmed || !context.mounted) return;
         final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
-        final bool complete = await ref
+        // The container, not `ref`: the reset awaits storage, and a tile
+        // that left the screen meanwhile may no longer use its `ref`. The
+        // reset and its message are still owed.
+        final ProviderContainer container = ProviderScope.containerOf(
+          context,
+          listen: false,
+        );
+        final bool complete = await container
             .read(settingsProvider.notifier)
             .resetLocalPreferences();
+        unawaited(
+          container
+              .read(chatLooksProvider.future)
+              .catchError((_) => const <String, ChatLookOverride>{}),
+        );
         // A half reset that reports "done" is how old values reappear after
         // the next start with nothing having warned about it.
         messenger.showSnackBar(

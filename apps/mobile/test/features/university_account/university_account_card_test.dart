@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -10,7 +10,7 @@ import 'package:campus_koethen/features/university_account/application/universit
 import 'package:campus_koethen/features/university_account/domain/university_identity.dart';
 import 'package:campus_koethen/features/university_account/domain/university_identity_store.dart';
 import 'package:campus_koethen/features/university_account/presentation/university_account_card.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
@@ -408,6 +408,48 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'completing a missing username via + on Moodle keeps Mail connected',
+    (WidgetTester tester) async {
+      final _MemoryIdentityStore store = _MemoryIdentityStore()
+        ..value = const UniversityIdentity(
+          email: 'student@hs-anhalt.de',
+          password: 'secret',
+        );
+      final Map<DirectService, _Adapter> adapters = <DirectService, _Adapter>{
+        for (final DirectService service in DirectService.values)
+          service: _Adapter(),
+      };
+      await _pump(
+        tester,
+        store: store,
+        adapters: adapters,
+        connected: const <DirectService>[DirectService.mail],
+      );
+      await tester.pump();
+
+      await tester.tap(find.byTooltip('Moodle verbinden'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Benutzername'),
+        'student',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Hochschul-Passwort'),
+        'secret',
+      );
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.ensureVisible(find.text('Zugangsdaten speichern'));
+      await tester.tap(find.text('Zugangsdaten speichern'));
+      await tester.pumpAndSettle();
+
+      expect(adapters[DirectService.mail]!.disconnects, 0);
+      expect(adapters[DirectService.moodle]!.identity?.username, 'student');
+      expect(store.value, _identity);
+    },
+  );
 
   testWidgets(
     'the account sheet offers Nextcloud and the other direct services',

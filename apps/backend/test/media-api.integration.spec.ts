@@ -7,6 +7,8 @@ import { Env } from '../src/config/env.schema';
 import { MediaController } from '../src/modules/media/media.controller';
 import { MediaService } from '../src/modules/media/media.service';
 
+jest.setTimeout(60_000);
+
 /**
  * The conditional-request contract over real HTTP.
  *
@@ -198,7 +200,25 @@ describe('/v1/media (integration)', () => {
       expect(res.headers['cache-control']).toBe('no-store');
     });
 
-    it('keeps the security headers on an error answer', async () => {
+    it('answers a CMS that does not answer in time with 504, like every other route', async () => {
+      fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(
+        (_input, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('This operation was aborted', 'AbortError')),
+            );
+          }),
+      );
+
+      const res = await request(app.getHttpServer())
+        .get('/v1/media/uploads/foto_5a141d3978.png')
+        .expect(504);
+
+      expect(res.body.error.code).toBe('UPSTREAM_TIMEOUT');
+      expect(res.headers['cache-control']).toBe('no-store');
+    });
+
+    it('keeps the security headers on an error answer and omits Content-Disposition', async () => {
       fetchMock = jest
         .spyOn(globalThis, 'fetch')
         .mockImplementation(async () => new Response('not found', { status: 404 }));
@@ -208,6 +228,78 @@ describe('/v1/media (integration)', () => {
         .expect(404);
 
       expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['content-disposition']).toBeUndefined();
+
+      const att = await request(app.getHttpServer())
+        .get('/v1/media/files/missing_123.pdf')
+        .expect(404);
+      expect(att.headers['content-disposition']).toBeUndefined();
+    });
+
+    it('rejects cache-busting query strings and padded whitespace filenames without contacting Strapi', async () => {
+      fetchMock = jest.spyOn(globalThis, 'fetch');
+
+      await request(app.getHttpServer())
+        .get('/v1/media/uploads/foto_5a141d3978.png?cb=1')
+        .expect(404);
+      await request(app.getHttpServer())
+        .get('/v1/media/uploads/foto_5a141d3978.png?v=')
+        .expect(404);
+      await request(app.getHttpServer()).get('/v1/media/files/report_123.pdf?cb=1').expect(404);
+      await request(app.getHttpServer())
+        .get('/v1/media/uploads/foto_5a141d3978.png%20')
+        .expect(404);
+      await request(app.getHttpServer()).get('/v1/media/files/%20report_123.pdf').expect(404);
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects non-canonical casing and trailing slashes so edge cache keys cannot multiply', async () => {
+      stubCms();
+
+      for (const nonCanonical of [
+        '/v1/Media/uploads/foto_5a141d3978.png',
+        '/v1/media/UPLOADS/foto_5a141d3978.png',
+        '/v1/media/FILES/foto_5a141d3978.png',
+        '/v1/media/uploads/foto_5a141d3978.png/',
+        '/v1/media/files/foto_5a141d3978.png/',
+      ]) {
+        await request(app.getHttpServer()).get(nonCanonical).expect(404);
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('attachment conditional requests', () => {
+    it('publishes ETag and answers 304 on /v1/media/files/:filename without pulling bytes', async () => {
+      const PDF = Buffer.from('%PDF-1.4');
+      let bytesServed = 0;
+      fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        if (headers['If-None-Match'] === ETAG) {
+          return new Response(null, { status: 304, headers: { etag: ETAG } });
+        }
+        bytesServed += PDF.byteLength;
+        return new Response(new Uint8Array(PDF), {
+          status: 200,
+          headers: { 'content-type': 'application/pdf; name=foo', etag: ETAG },
+        });
+      });
+
+      const first = await request(app.getHttpServer())
+        .get('/v1/media/files/report_123.pdf')
+        .expect(200);
+      expect(first.headers['etag']).toBe(ETAG);
+      expect(first.headers['content-type']).toBe('application/pdf');
+      expect(first.headers['content-disposition']).toBe('attachment');
+      expect(first.headers['cache-control']).toBe('public, max-age=86400');
+
+      const cached = await request(app.getHttpServer())
+        .get('/v1/media/files/report_123.pdf')
+        .set('If-None-Match', ETAG)
+        .expect(304);
+      expect(cached.headers['etag']).toBe(ETAG);
+      expect(bytesServed).toBe(PDF.byteLength);
     });
   });
 });

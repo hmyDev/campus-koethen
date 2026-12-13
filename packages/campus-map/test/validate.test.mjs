@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import assert from 'node:assert/strict';
@@ -148,6 +148,24 @@ test('rejects bounds that leave the viewBox', () => {
   f.catalog.rooms[0].bounds = { x: 95, y: 95, width: 50, height: 50 };
   f.svgs['b/l1.svg'] = svgFor(f.catalog.rooms);
   assert.match(run(f).problems.join('\n'), /bounds/i);
+});
+
+// `'100' > 0` is true in JavaScript. The generated catalogue would then hand
+// the app a string where it reads a number, and the map would not open.
+test('rejects a viewBox whose size is not a number', () => {
+  for (const patch of [{ width: '100' }, { height: '100' }, { width: 0 }, { height: -1 }]) {
+    const f = fixture();
+    Object.assign(f.catalog.floors[0].viewBox, patch);
+    assert.match(run(f).problems.join('\n'), /invalid viewBox/, JSON.stringify(patch));
+  }
+});
+
+test('rejects room bounds whose size is not a number', () => {
+  for (const patch of [{ width: '10' }, { height: '10' }, { width: 0 }, { height: -1 }]) {
+    const f = fixture();
+    Object.assign(f.catalog.rooms[0].bounds, patch);
+    assert.match(run(f).problems.join('\n'), /invalid bounds/, JSON.stringify(patch));
+  }
 });
 
 test('rejects a room count that differs from the declared expectation', () => {
@@ -305,4 +323,23 @@ test('a room-less floor still rejects stray room elements', () => {
     problems.some((p) => p.includes('expected 0 rooms, found 2')),
     'the zero expectation must still be enforced',
   );
+});
+
+test('rejects empty data-focus-x/y strings even when catalogue focus is 0', () => {
+  const f = fixture();
+  f.catalog.rooms[0].focus = { x: 0, y: 0 };
+  f.svgs['b/l1.svg'] = svgFor(f.catalog.rooms).replace('data-focus-x="0"', 'data-focus-x=""');
+  assert.match(run(f).problems.join('\n'), /data-focus-x/);
+});
+
+test('validate does not invoke readSvg for traversal paths', () => {
+  const f = fixture();
+  f.catalog.floors[0].svgPath = '../../etc/passwd';
+  const readPaths = [];
+  const { problems } = validate(f.catalog, (p) => {
+    readPaths.push(p);
+    return undefined;
+  });
+  assert.deepEqual(readPaths, []);
+  assert.match(problems.join('\n'), /invalid svgPath/i);
 });

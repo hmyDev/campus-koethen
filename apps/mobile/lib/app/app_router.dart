@@ -1,10 +1,11 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../core/network/uri_segments.dart';
 import '../features/about/presentation/about_screen.dart';
 import '../features/campusmap/presentation/campus_map_screen.dart';
 import '../features/campusmap/presentation/campus_overview_screen.dart';
@@ -23,6 +24,7 @@ import '../features/mail/presentation/mail_screen.dart';
 import '../features/mail/presentation/mail_search_screen.dart';
 import '../features/grades/presentation/grades_screen.dart';
 import '../features/community/presentation/chat_archive_screen.dart';
+import '../features/community/presentation/chat_message_hits.dart';
 import '../features/community/presentation/chat_new_sheet.dart';
 import '../features/community/presentation/community_group_form_screen.dart';
 import '../features/community/presentation/community_screen.dart';
@@ -96,7 +98,16 @@ GoRouter createAppRouter({
       final bool onOnboarding = state.matchedLocation == AppRoutes.onboarding;
       if (pending && !onOnboarding) return AppRoutes.onboarding;
       if (!pending && onOnboarding) return home();
-      if (isCalendarHomeWidgetLaunch(state.uri)) return AppRoutes.calendar;
+      // A location with a scheme came from outside the app: iOS hands every
+      // campuskoethen:// URL to the router, and any website can open one. In-
+      // app navigation never carries a scheme. Only the home-screen widget's
+      // calendar link chooses a screen; any other outside URL lands on the
+      // home screen instead of a compose form, a chat or settings.
+      if (state.uri.hasScheme) {
+        return isCalendarHomeWidgetLaunch(state.uri)
+            ? AppRoutes.calendar
+            : home();
+      }
       return null;
     },
     routes: <RouteBase>[
@@ -105,12 +116,11 @@ GoRouter createAppRouter({
         builder: (BuildContext _, GoRouterState _) => const OnboardingScreen(),
       ),
       StatefulShellRoute.indexedStack(
-        builder:
-            (
-              BuildContext context,
-              GoRouterState state,
-              StatefulNavigationShell navigationShell,
-            ) => AppShell(navigationShell: navigationShell),
+        builder: (
+          BuildContext context,
+          GoRouterState state,
+          StatefulNavigationShell navigationShell,
+        ) => AppShell(navigationShell: navigationShell),
         branches: <StatefulShellBranch>[
           // AppModule.start
           StatefulShellBranch(
@@ -293,8 +303,9 @@ GoRouter createAppRouter({
               GoRoute(
                 path: AppRoutes.campusMap,
                 builder: (BuildContext _, GoRouterState state) {
-                  final String? room =
-                      state.uri.queryParameters[AppRoutes.campusMapRoomParam];
+                  final String? room = decodedQueryParameters(
+                    state.uri,
+                  )?[AppRoutes.campusMapRoomParam];
                   return room == null || room.isEmpty
                       ? const CampusOverviewScreen()
                       : CampusMapScreen(
@@ -306,9 +317,9 @@ GoRouter createAppRouter({
                   GoRoute(
                     path: AppRoutes.campusMapFloorsPath,
                     builder: (BuildContext _, GoRouterState state) {
-                      final String? building = state
-                          .uri
-                          .queryParameters[AppRoutes.campusMapBuildingParam];
+                      final String? building = decodedQueryParameters(
+                        state.uri,
+                      )?[AppRoutes.campusMapBuildingParam];
                       return CampusMapScreen(
                         key: ValueKey<String?>(building),
                         initialBuildingKey: building,
@@ -352,7 +363,7 @@ GoRouter createAppRouter({
                     name: AppRoutes.requestFeedbackName,
                     builder: (BuildContext _, GoRouterState state) =>
                         FeedbackFormScreen(
-                          draftId: state.uri.queryParameters['draft'],
+                          draftId: decodedQueryParameters(state.uri)?['draft'],
                         ),
                   ),
                   GoRoute(
@@ -412,6 +423,10 @@ GoRouter createAppRouter({
                         AppNoticeFrame(
                           child: TalkChatScreen(
                             token: state.pathParameters['token'] ?? '',
+                            openAtMessage: switch (state.extra) {
+                              final ChatOpenAt at => at.messageId,
+                              _ => null,
+                            },
                           ),
                         ),
                   ),

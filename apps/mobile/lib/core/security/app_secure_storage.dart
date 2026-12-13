@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -34,9 +34,24 @@ const IOSOptions _appIosOptions = IOSOptions(
   accessibility: appKeychainAccessibility,
 );
 
-/// The keychain/keystore every store and cache key of this app uses.
+/// Android: the plugin's default is an AES key held by the Android Keystore,
+/// which is already device bound. Only `resetOnError` is changed.
 ///
-/// Android needs no counterpart option: the plugin's default there is an
-/// AES key held by the Android Keystore, which is already device bound.
-FlutterSecureStorage appSecureStorage() =>
-    const FlutterSecureStorage(iOptions: _appIosOptions);
+/// ## Why `resetOnError: false`
+///
+/// The plugin's default deletes a key whose read fails and answers `null`.
+/// One Keystore hiccup then read as "no key": the encrypted box under it
+/// (request status links, contact cards, attachments) was discarded for good
+/// and a credential signed out. With the default turned off the read fails,
+/// the stores report the storage as unavailable and keep their data, and the
+/// next read tries again. A Keystore that stays broken is left by deleting
+/// the app's data on purpose ("Überall abmelden"); deleting needs no read.
+/// A change of the Keystore algorithm still migrates the data
+/// (`migrateOnAlgorithmChange`, the default).
+const AndroidOptions _appAndroidOptions = AndroidOptions(resetOnError: false);
+
+/// The keychain/keystore every store and cache key of this app uses.
+FlutterSecureStorage appSecureStorage() => const FlutterSecureStorage(
+  iOptions: _appIosOptions,
+  aOptions: _appAndroidOptions,
+);

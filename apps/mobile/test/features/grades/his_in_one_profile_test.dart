@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/grades/domain/his_in_one_profile.dart';
@@ -29,6 +29,26 @@ void main() {
       expect(route(Uri.parse(_bounce)), isTrue);
       expect(route(Uri.parse(_entry)), isTrue);
       expect(route(Uri.parse(_redirect)), isTrue);
+    });
+
+    test('a query that cannot be decoded is refused, never thrown', () {
+      // `Uri.parse` accepts `%FF`; decoding the query then throws. The host
+      // is checked first, so a foreign host stays a host rejection.
+      final bool Function(Uri) route = profile.examReportDownloadRoute();
+      expect(
+        route(Uri.parse('https://evil.example/qisserver/rds?state=%FF')),
+        isFalse,
+      );
+      expect(
+        route(
+          Uri.parse(
+            'https://sscportal.ssc.hs-anhalt.de/qisserver/rds?state=%FF',
+          ),
+        ),
+        isFalse,
+      );
+      // Still usable afterwards.
+      expect(route(Uri.parse(_entry)), isTrue);
     });
 
     test('the bounce is optional', () {

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/contact_card/contact_card.dart';
@@ -27,6 +27,17 @@ void main() {
       final scanned = ContactCard.decode(card.encode());
       expect(scanned.fields[ContactField.webex], demoLink);
     }
+  });
+
+  test('a Webex web link whose path does not decode is not accepted', () {
+    // The form validator asks accepts() directly: it must answer, not throw.
+    for (final demoLink in [
+      'https://demo.webex.com/%FF',
+      'https://webex.com/meet/k%F6then',
+    ]) {
+      expect(ContactField.webex.accepts(demoLink), isFalse, reason: demoLink);
+    }
+    expect(ContactField.webex.accepts('https://webex.com/meet/demo'), isTrue);
   });
 
   test('Webex app links accept only the one-to-one email action', () {
@@ -98,7 +109,14 @@ void main() {
       'CKC:1:{"image":"https://cloud.hs-anhalt.de/s/DemoToken?q=1"}',
       'CKC:1:{"image":"https://cloud.hs-anhalt.de/s/%2F"}',
       'CKC:1:{"image":"https://cloud.hs-anhalt.de/remote.php/dav/files/demo"}',
+      'CKC:1:{"email":"evil?subject=x@example.org"}',
+      'CKC:1:{"email":"a,b@example.org"}',
+      'CKC:1:{"email":"a<b@example.org"}',
       'CKC:1:{"name":"${'x' * 2000}"}',
+      'CKC:1:{"email":"a@b.de,victim@evil.example"}',
+      'CKC:1:{"email":"a@b.de;victim@evil.example"}',
+      'CKC:1:{"email":"<a@b.de>"}',
+      'CKC:1:{"email":"a%2Cb@c.de"}',
     ]) {
       expect(() => ContactCard.decode(raw), throwsFormatException, reason: raw);
     }

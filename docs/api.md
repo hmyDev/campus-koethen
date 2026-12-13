@@ -1,6 +1,6 @@
 # Campus API — Vertrag
 
-Campus Köthen App · `AGPL-3.0-only` · Basis-Pfad `/v1`
+Campi Anhalt App · `AGPL-3.0-only` · Basis-Pfad `/v1`
 
 Dies ist der **verbindliche Vertrag** zwischen Campus API und Flutter-Client. Die maschinenlesbare
 Fassung liegt in [`packages/openapi/openapi.json`](../packages/openapi/openapi.json) und wird aus
@@ -93,8 +93,10 @@ Preisgruppen-Labels, Fehlermeldungen) sind zweisprachig.
 }
 ```
 
-`message` ist in der aufgelösten Locale. Es werden **nie** interne Details, Stacktraces,
-Upstream-URLs oder Tokens ausgegeben.
+`message` ist in der aufgelösten Locale der Anfrage (§2: `locale`, dann `Accept-Language`, dann
+`de`) — auch dann, wenn der Fehler tief in einem Dienst entsteht, der die Anfrage nicht kennt. Nennt
+`locale` selbst keine unterstützte Sprache (`UNSUPPORTED_LOCALE`), entscheidet `Accept-Language`.
+Es werden **nie** interne Details, Stacktraces, Upstream-URLs oder Tokens ausgegeben.
 
 | Code                                                                         | Status |
 | ---------------------------------------------------------------------------- | ------ |
@@ -104,6 +106,7 @@ Upstream-URLs oder Tokens ausgegeben.
 | `POST_NOT_FOUND` / `CONTACT_AREA_NOT_FOUND` / `CANTEEN_NOT_FOUND`            | 404    |
 | `TIMETABLE_GROUP_NOT_FOUND` / `PUBLIC_CALENDAR_NOT_FOUND` / `ROOM_NOT_FOUND` | 404    |
 | `MEDIA_NOT_FOUND`                                                            | 404    |
+| `ENGAGEMENT_LIMIT_REACHED` (Reaktionen und Stimmen, siehe Architektur)       | 409    |
 | `UPSTREAM_UNAVAILABLE`                                                       | 503    |
 | `UPSTREAM_TIMEOUT`                                                           | 504    |
 | `INTERNAL_ERROR`                                                             | 500    |
@@ -111,6 +114,17 @@ Upstream-URLs oder Tokens ausgegeben.
 Die vollständige, maßgebliche Liste steht in
 [`apps/backend/src/common/errors/api-error.ts`](../apps/backend/src/common/errors/api-error.ts);
 jede Meldung liegt dort zweisprachig vor.
+
+Die Statuscodes folgen in allen Bereichen denselben Regeln:
+
+- **Zeitüberschreitung ⇒ `504 UPSTREAM_TIMEOUT`**, **nicht erreichbar oder unbrauchbare Antwort ⇒
+  `503 UPSTREAM_UNAVAILABLE`.** Das gilt für Strapi (einschließlich Kalender und Medien) ebenso wie
+  für die operative Datenbank: Ein vom Zeitlimit abgebrochenes Statement oder ein Pool ohne freie
+  Verbindung ist `504`, eine nicht erreichbare Datenbank `503`. `500 INTERNAL_ERROR` bleibt echten
+  Fehlern vorbehalten.
+- **Kennung im Pfad ⇒ `404`**, auch wenn sie syntaktisch ungültig ist (Slug, Campus-UUID): Ein Pfad
+  benennt eine Ressource, und eine unmögliche Kennung benennt keine. **Ungültiger Query-Parameter ⇒
+  `400 VALIDATION_FAILED`.**
 
 ## 4. Technische Endpunkte
 
@@ -208,8 +222,9 @@ Nur **aktive** Kanäle, sortiert nach `sortOrder`, dann `name`.
 }
 ```
 
-`slug` ist stabil und **nicht** lokalisiert. `defaultSubscribed` wird vom Client pro Slug
-**genau einmal** ausgewertet — beim erstmaligen Auftauchen. `publicCalendarSlug` verknüpft einen
+`slug` ist stabil und **nicht** lokalisiert. Die App wählt jeden Kanal beim erstmaligen Auftauchen
+**genau einmal** an; eine bewusste Abwahl bleibt erhalten. `defaultSubscribed` bleibt zur
+Kompatibilität im DTO, wird von der aktuellen App aber nicht mehr ausgewertet. `publicCalendarSlug` verknüpft einen
 Kanal 1:1 mit einem öffentlichen Google-Kalender.
 
 `location` ist der Standort des Kanals, oder `null`, solange keiner (oder nur ein stillgelegter)
@@ -233,6 +248,10 @@ von `GET /v1/posts/channels`, `GET /v1/calendars` und `GET /v1/calendars/all`.
 Der Name ist ein Ortsname und in allen Sprachen gleich; `translationFallback` ist daher immer
 `false`. `slug` ist stabil und **nicht** lokalisiert.
 
+Einzelne fehlerhafte Einträge entfallen. Liefert das CMS keine Liste oder eine Liste, von der kein
+einziger Eintrag verwendbar ist, antwortet die API mit `UPSTREAM_UNAVAILABLE` statt mit einer leeren
+Liste: Eine leere Erfolgsantwort würde die zuletzt gültige Liste der App ersetzen.
+
 ### `GET /v1/posts/tags`
 
 Nur **aktive** Tags, sortiert nach `name`, dann `slug`. Tags sind vollständig dynamisch: ein
@@ -255,13 +274,13 @@ in Strapi angelegter Tag erscheint hier — und damit in der App — ohne Codeä
 
 ### `GET /v1/posts`
 
-| Parameter  | Typ             | Standard | Regeln                                                         |
-| ---------- | --------------- | -------- | -------------------------------------------------------------- |
-| `channels` | CSV von Slugs   | _fehlt_  | max. 25 Werte, je max. 100 Zeichen ⇒ sonst `400` · siehe unten |
-| `tags`     | CSV von Slugs   | _fehlt_  | max. 25 Werte, je max. 100 Zeichen ⇒ sonst `400` · siehe unten |
-| `page`     | Integer 1–10000 | `1`      | Werte > 10000 ⇒ `400`                                          |
-| `pageSize` | Integer 1–50    | `20`     | Werte > 50 ⇒ `400`                                             |
-| `locale`   | `de` \| `en`    | `de`     |                                                                |
+| Parameter  | Typ             | Standard | Regeln                                                                              |
+| ---------- | --------------- | -------- | ----------------------------------------------------------------------------------- |
+| `channels` | CSV von Slugs   | _fehlt_  | max. 300 Werte, je max. 100 Zeichen, gesamt max. 24 KiB ⇒ sonst `400` · siehe unten |
+| `tags`     | CSV von Slugs   | _fehlt_  | max. 300 Werte, je max. 100 Zeichen, gesamt max. 24 KiB ⇒ sonst `400` · siehe unten |
+| `page`     | Integer 1–10000 | `1`      | Werte > 10000 ⇒ `400`                                                               |
+| `pageSize` | Integer 1–50    | `20`     | Werte > 50 ⇒ `400`                                                                  |
+| `locale`   | `de` \| `en`    | `de`     |                                                                                     |
 
 **Verhalten von `channels` — vertraglich festgeschrieben:**
 
@@ -332,7 +351,7 @@ Reiner Event-Feed für Beiträge mit dem Tag `event`.
 | ---------- | --------------- | ----------------------- | ----------------------------------------------------------------------------- |
 | `from`     | `YYYY-MM-DD`    | heute                   | optional; „heute“ ist der Kalendertag in `Europe/Berlin`                      |
 | `to`       | `YYYY-MM-DD`    | `from` + Maximalbereich | optional, `to >= from`, Spanne max. Server-Maximalbereich (Standard 400 Tage) |
-| `channels` | CSV von Slugs   | _fehlt_                 | max. 25 Werte, je max. 100 Zeichen                                            |
+| `channels` | CSV von Slugs   | _fehlt_                 | max. 300 Werte, je max. 100 Zeichen, gesamt max. 24 KiB                       |
 | `page`     | Integer 1–10000 | `1`                     | Werte > 10000 ⇒ `400`                                                         |
 | `pageSize` | Integer 1–50    | `20`                    | Werte > 50 ⇒ `400`                                                            |
 | `locale`   | `de` \| `en`    | `de`                    |                                                                               |
@@ -350,7 +369,10 @@ Liefert genau denselben Aufbau wie ein Listeneintrag.
 Es gelten dieselben Sichtbarkeitsregeln wie im Feed: Der Beitrag muss zeitlich gültig sein
 (`validFrom` <= jetzt <= `validUntil`) und in mindestens einem **aktiven** Kanal liegen.
 Unbekannter, gesperrter (Embargo), abgelaufener oder nur in inaktiven Kanälen liegender Slug ⇒
-`404 POST_NOT_FOUND` — bewusst ununterscheidbar.
+`404 POST_NOT_FOUND` — bewusst ununterscheidbar. Ein Pfad, der kein Slug sein kann (anderes Format
+als `^[a-z0-9]+(?:-[a-z0-9]+)*$` oder länger als 100 Zeichen), wird ebenso beantwortet, ohne das
+CMS zu fragen. Für Kontaktbereiche gilt dasselbe mit `CONTACT_AREA_NOT_FOUND` und höchstens 120
+Zeichen.
 
 ```jsonc
 {
@@ -722,9 +744,9 @@ die Dublettenprüfung ausgeblendeter Alt-Alias liefert seinen sichtbaren
 Vertreter aus demselben Semesterkatalog, nie eine gleichnamige Gruppe eines
 anderen Semesters; der Client kann die lokale Campus-UUID darauf migrieren. Die Antwort
 hat dieselbe öffentliche Gruppenform und dieselben Zeitraum-/Freshness-Metadaten
-wie der Katalog, aber keinen Pagination-Block. Unbekannte oder syntaktisch
-ungültige UUIDs liefern den unten beschriebenen Fehlervertrag. Externe IDs
-werden auch hier nie ausgegeben.
+wie der Katalog, aber keinen Pagination-Block. Unbekannte und syntaktisch
+ungültige UUIDs liefern beide `404 TIMETABLE_GROUP_NOT_FOUND` (Kennung im Pfad,
+siehe §3). Externe IDs werden auch hier nie ausgegeben.
 
 ### `GET /v1/timetable/periods`
 
@@ -911,10 +933,10 @@ Fehlerdetails der Quelle.
 
 ### Fehlercodes
 
-| Code                        | Status                                                |
-| --------------------------- | ----------------------------------------------------- |
-| `TIMETABLE_GROUP_NOT_FOUND` | 404                                                   |
-| `VALIDATION_FAILED`         | 400 (ungültiges Datum, `to < from`, Spanne > 42 Tage) |
+| Code                        | Status                                                                                |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| `TIMETABLE_GROUP_NOT_FOUND` | 404 (unbekannte Gruppe; im Pfad auch eine Kennung, die keine UUID ist)                |
+| `VALIDATION_FAILED`         | 400 (ungültiges Datum, `to < from`, Spanne > 42 Tage, Query-`groupId` ist keine UUID) |
 
 ## 9. Öffentliche Kalender
 
@@ -966,7 +988,7 @@ gleiche Regeln wie bei `GET /v1/posts/channels`).
     "from": "2026-07-30",
     "to": "2027-01-26", // Ende des konfigurierten Kalender-Importfensters
     "maxRangeDays": 120, // größte Spanne je Terminabfrage
-    "maxCalendars": 50, // größte Kalenderzahl je Terminabfrage
+    "maxCalendars": 100, // größte Kalenderzahl je Terminabfrage
   },
 }
 ```
@@ -1083,10 +1105,10 @@ Stundenplan und Moodle sind keine Google-Quellen und niemals Teil dieser kombini
 
 ### Fehlercodes
 
-| Code                        | Status                                                                                         |
-| --------------------------- | ---------------------------------------------------------------------------------------------- |
-| `PUBLIC_CALENDAR_NOT_FOUND` | 404                                                                                            |
-| `VALIDATION_FAILED`         | 400 (ungültiger Slug, ungültiges Datum, mehr als konfigurierter Maximalbereich, > 50 Kalender) |
+| Code                        | Status                                                                                                            |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_CALENDAR_NOT_FOUND` | 404                                                                                                               |
+| `VALIDATION_FAILED`         | 400 (ungültiger Slug, ungültiges Datum, mehr als konfigurierter Maximalbereich, mehr Kalender als `maxCalendars`) |
 
 ## 10. Räume (Lageplan)
 
@@ -1239,6 +1261,7 @@ Ohne `If-None-Match` verhält sich der Endpunkt unverändert.
 | ---------------------- | ------ |
 | `MEDIA_NOT_FOUND`      | 404    |
 | `UPSTREAM_UNAVAILABLE` | 503    |
+| `UPSTREAM_TIMEOUT`     | 504    |
 
 ## 11a. Community-Gruppen
 

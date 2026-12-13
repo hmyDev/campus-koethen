@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -50,8 +50,11 @@ class ContactsRepository {
     required String slug,
   }) {
     return _endpoint.load<ContactArea>(
-      path: '/contact-areas/$slug',
+      path: '/contact-areas/${Uri.encodeComponent(slug)}',
       cacheKey: CacheKeys.contactArea(locale, slug),
+      sameResourceCacheKeys: CacheKeys.inEveryLocale(
+        (String other) => CacheKeys.contactArea(other, slug),
+      ),
       locale: locale,
       parse: (Object? data) {
         final ContactArea? area = ContactArea.fromJson(data);

@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
 
@@ -150,9 +150,9 @@ class _EventOverviewScreenState extends ConsumerState<EventOverviewScreen>
               child: Text(material.cancelButtonLabel),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(
-                context,
-              ).pop(DateTime(selectedYear, selectedMonth)),
+              onPressed: () =>
+                  Navigator.of(context)
+                      .pop(DateTime(selectedYear, selectedMonth)),
               child: Text(material.okButtonLabel),
             ),
           ],
@@ -317,10 +317,13 @@ class _MonthEventsBody extends ConsumerWidget {
               children: [
                 if (loaded.fromCache) const OfflineNotice(),
                 if (loaded.meta.truncated || loaded.meta.dataStale)
-                  StatusBanner(
-                    tone: StatusTone.info,
-                    title: l10n.eventTruncatedWarningTitle,
-                    message: l10n.eventTruncatedWarningMessage,
+                  Padding(
+                    padding: EdgeInsets.only(bottom: context.metrics.cardGap),
+                    child: StatusBanner(
+                      tone: StatusTone.info,
+                      title: l10n.eventTruncatedWarningTitle,
+                      message: l10n.eventTruncatedWarningMessage,
+                    ),
                   ),
                 if (events.isEmpty)
                   EmptyView(

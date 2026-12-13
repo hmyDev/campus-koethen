@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -69,6 +69,9 @@ class FakeNextcloudGateway implements NextcloudGateway {
   final List<String> listedPaths = <String>[];
   final List<String> deletedPaths = <String>[];
   final List<String> uploadedDirectories = <String>[];
+
+  /// When set, a delete fails with it instead of removing the entry.
+  Object? deleteError;
   @override
   Future<NextcloudLoginStart> startLogin() async => NextcloudLoginStart(
     loginUri: Uri.parse('https://cloud.hs-anhalt.de/login/v2/flow/test'),
@@ -76,11 +79,26 @@ class FakeNextcloudGateway implements NextcloudGateway {
     pollToken: 'fake-poll-token',
   );
 
+  /// When set, a login waits for it, as for someone still in the browser.
+  /// Its cancellation ends it as Login Flow v2 does.
+  Completer<NextcloudCredential>? pendingLogin;
+
   @override
   Future<NextcloudCredential> completeLogin(
     NextcloudLoginStart start, {
     required Future<void> canceled,
-  }) async => loginCredential ?? (throw StateError('No fake login configured'));
+  }) async {
+    final Completer<NextcloudCredential>? pending = pendingLogin;
+    if (pending != null) {
+      return Future.any(<Future<NextcloudCredential>>[
+        pending.future,
+        canceled.then<NextcloudCredential>(
+          (_) => throw const NextcloudFailure(NextcloudFailureKind.canceled),
+        ),
+      ]);
+    }
+    return loginCredential ?? (throw StateError('No fake login configured'));
+  }
 
   @override
   Future<void> revoke(NextcloudCredential credential) async {
@@ -127,6 +145,7 @@ class FakeNextcloudGateway implements NextcloudGateway {
     NextcloudCredential credential,
     NextcloudEntry entry,
   ) async {
+    if (deleteError != null) throw deleteError!;
     deletedPaths.add(entry.path);
   }
 }

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/app/app_router.dart';
@@ -15,12 +15,14 @@ import 'package:campus_koethen/core/network/api_client.dart';
 import 'package:campus_koethen/core/network/network_providers.dart';
 import 'package:campus_koethen/core/theme/app_theme.dart';
 import 'package:campus_koethen/features/calendar/presentation/calendar_screen.dart';
+import 'package:campus_koethen/features/mail/presentation/mail_compose_screen.dart';
 import 'package:campus_koethen/features/news/presentation/news_list_screen.dart';
 import 'package:campus_koethen/features/contact_card/contact_card_screen.dart';
 import 'package:campus_koethen/features/settings/presentation/settings_screen.dart';
+import 'package:campus_koethen/features/start/presentation/start_screen.dart';
 import 'package:campus_koethen/features/timetable/presentation/timetable_screen.dart';
 import 'package:campus_koethen/l10n/l10n.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:dio/dio.dart';
@@ -103,6 +105,25 @@ void main() {
       settle: false,
     );
     expect(find.byType(CalendarScreen), findsOneWidget);
+  });
+
+  testWidgets('a URL from outside opens no other screen than the start', (
+    tester,
+  ) async {
+    // Any website (iOS) or app (Android) can open a campuskoethen:// URL; only
+    // the home-screen widget's calendar link may choose the screen.
+    for (final String outside in <String>[
+      'campuskoethen://x/more/mail/compose',
+      'campuskoethen://calendar/more/contact-card',
+      'campuskoethen://calendar/settings',
+    ]) {
+      await pumpApp(tester, initialLocation: outside);
+      // The router's home in this harness is the start screen.
+      expect(find.byType(StartScreen), findsOneWidget, reason: outside);
+      expect(find.byType(MailComposeScreen), findsNothing, reason: outside);
+      expect(find.byType(ContactCardScreen), findsNothing, reason: outside);
+      expect(find.byType(SettingsScreen), findsNothing, reason: outside);
+    }
   });
 
   testWidgets('the app opens on News', (WidgetTester tester) async {
@@ -313,9 +334,8 @@ void main() {
           supportedLocales: AppLocales.supported,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           builder: (BuildContext context, Widget? child) => MediaQuery(
-            data: MediaQuery.of(
-              context,
-            ).copyWith(textScaler: const TextScaler.linear(2)),
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
             child: child ?? const SizedBox.shrink(),
           ),
           routerConfig: createAppRouter(initialLocation: AppRoutes.news),

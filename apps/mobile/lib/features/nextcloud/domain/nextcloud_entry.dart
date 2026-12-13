@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:meta/meta.dart';
@@ -12,6 +12,7 @@ class NextcloudEntry {
     this.sizeBytes,
     this.mediaType,
     this.modifiedAt,
+    this.etag,
   });
 
   /// Normalized path relative to the account's DAV root, starting with `/`.
@@ -21,4 +22,15 @@ class NextcloudEntry {
   final int? sizeBytes;
   final String? mediaType;
   final DateTime? modifiedAt;
+
+  /// The version the listing showed, as a strong ETag; a delete is bound to
+  /// it so nothing that changed after the confirmation is removed.
+  final String? etag;
 }
+
+/// A strong ETag as WebDAV sends it, or null: weak or malformed values are
+/// never used to bind a change.
+String? strongEtag(Object? value) =>
+    value is String && RegExp(r'^"[\x21\x23-\x7e]{1,128}"$').hasMatch(value)
+    ? value
+    : null;

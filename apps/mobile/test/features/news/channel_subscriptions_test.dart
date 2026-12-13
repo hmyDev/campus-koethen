@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/prefs/key_value_store.dart';
@@ -90,7 +90,7 @@ void main() {
       expect(state.selectedSlugs, <String>{'fb5-news'});
     });
 
-    test('prunes slugs that disappeared from the API', () {
+    test('keeps a vanished channel selected, but counts only offered ones', () {
       ChannelSubscriptionState state = ChannelSubscriptionRules.reconcile(
         ChannelSubscriptionState.empty,
         <NewsChannel>[
@@ -100,16 +100,38 @@ void main() {
       );
       expect(state.selectedSlugs, hasLength(2));
 
-      state = ChannelSubscriptionRules.reconcile(state, <NewsChannel>[
+      final List<NewsChannel> offered = <NewsChannel>[
         channel('campus-news', defaultSubscribed: true),
-      ]);
+      ];
+      state = ChannelSubscriptionRules.reconcile(state, offered);
 
-      expect(state.selectedSlugs, <String>{'campus-news'});
+      expect(
+        state.selectedSlugs,
+        <String>{'campus-news', 'fb5-news'},
+        reason: 'a channel away for a day must come back as the reader left it',
+      );
+      expect(state.selectedAmong(offered), <String>{'campus-news'});
       expect(
         state.seenSlugs,
         contains('fb5-news'),
         reason: 'the ledger is kept so the default is not re-applied later',
       );
+    });
+
+    test('a selected channel that comes back is selected again', () {
+      ChannelSubscriptionState state = ChannelSubscriptionRules.reconcile(
+        ChannelSubscriptionState.empty,
+        <NewsChannel>[channel('campus-news'), channel('fb5-news')],
+      );
+      state = ChannelSubscriptionRules.reconcile(state, <NewsChannel>[
+        channel('campus-news'),
+      ]);
+      state = ChannelSubscriptionRules.reconcile(state, <NewsChannel>[
+        channel('campus-news'),
+        channel('fb5-news'),
+      ]);
+
+      expect(state.selectedSlugs, <String>{'campus-news', 'fb5-news'});
     });
 
     test('an empty channel list never wipes the stored selection', () {
@@ -232,12 +254,12 @@ void main() {
       final InMemoryKeyValueStore store = InMemoryKeyValueStore();
 
       final ProviderContainer first = containerWith(store);
-      await first
-          .read(channelSubscriptionProvider.notifier)
-          .reconcile(<NewsChannel>[
-            channel('campus-news', defaultSubscribed: true),
-            channel('fb5-news', defaultSubscribed: true),
-          ]);
+      await first.read(channelSubscriptionProvider.notifier).reconcile(
+        <NewsChannel>[
+          channel('campus-news', defaultSubscribed: true),
+          channel('fb5-news', defaultSubscribed: true),
+        ],
+      );
       await first
           .read(channelSubscriptionProvider.notifier)
           .setSubscribed('fb5-news', subscribed: false);
@@ -250,12 +272,12 @@ void main() {
       });
 
       // A later fetch must not bring the deselected channel back.
-      await second
-          .read(channelSubscriptionProvider.notifier)
-          .reconcile(<NewsChannel>[
-            channel('campus-news', defaultSubscribed: true),
-            channel('fb5-news', defaultSubscribed: true),
-          ]);
+      await second.read(channelSubscriptionProvider.notifier).reconcile(
+        <NewsChannel>[
+          channel('campus-news', defaultSubscribed: true),
+          channel('fb5-news', defaultSubscribed: true),
+        ],
+      );
       expect(second.read(channelSubscriptionProvider).selectedSlugs, <String>{
         'campus-news',
       });

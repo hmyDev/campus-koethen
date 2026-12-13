@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
@@ -140,7 +140,7 @@ class _FeedMasthead extends ConsumerWidget {
         ref.watch(newsLocationFilterProvider) != null ||
         ref.watch(newsTagFilterProvider) != null ||
         (channels.isNotEmpty &&
-            subscriptions.selectedSlugs.length < channels.length);
+            subscriptions.selectedAmong(channels).length < channels.length);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -362,7 +362,7 @@ class _EmptyFeed extends ConsumerWidget {
         title: l10n.newsNoChannelsAvailableTitle,
         message: l10n.newsNoChannelsAvailableMessage,
       );
-    } else if (subscriptions.selectedSlugs.isEmpty) {
+    } else if (subscriptions.selectedAmong(channels).isEmpty) {
       empty = EmptyView(
         icon: AppIcons.filter_list_off,
         title: l10n.newsNoChannelsSelectedTitle,
@@ -485,9 +485,8 @@ class _NewsLoadMoreFooterState extends State<NewsLoadMoreFooter> {
             Text(
               l10n.newsLoadMoreFailed,
               textAlign: TextAlign.center,
-              style: Theme.of(
-                context,
-              ).textTheme.bodyMedium?.copyWith(color: colors.textSecondary),
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: colors.textSecondary),
             ),
             const SizedBox(height: AppSpacing.sm),
             OutlinedButton.icon(

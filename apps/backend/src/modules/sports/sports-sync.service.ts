@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SYNC_TRANSACTION } from '../../prisma/sync-transaction';
 import { AnnyCatalog, AnnyClient, AnnySourceError } from './anny.client';
 import {
   SportsCardRecord,
@@ -94,9 +95,14 @@ export class SportsSyncService {
 
     const offers: SportsOfferRecord[] = [];
     const cards: SportsCardRecord[] = [];
-    for (const result of toEntries(catalog).map(classifyEntry)) {
-      if (result.type === 'card') cards.push(result.card);
-      else offers.push(result.offer);
+    try {
+      for (const result of toEntries(catalog).map(classifyEntry)) {
+        if (result.type === 'card') cards.push(result.card);
+        else offers.push(result.offer);
+      }
+    } catch {
+      // Recorded like every other failure; a run must never stay 'running'.
+      return unchanged('failed', 'mapping', catalog.resources.length);
     }
 
     let deactivated: number;
@@ -180,8 +186,8 @@ export class SportsSyncService {
 
         return goneOffers.count + goneCards.count;
       },
-      // About 75 small upserts; generous, but bounded.
-      { timeout: 30_000 },
+      // About 75 small upserts.
+      SYNC_TRANSACTION,
     );
   }
 

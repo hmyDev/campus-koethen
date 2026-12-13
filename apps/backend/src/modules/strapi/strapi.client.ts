@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import { BodyTooLargeError, readBoundedText } from '../../common/http/bounded-body';
+import { BodyTooLargeError, readBoundedText, releaseBody } from '../../common/http/bounded-body';
 import { ENV } from '../../config/app-config.module';
 import { Env } from '../../config/env.schema';
 
@@ -118,6 +118,17 @@ export class StrapiClient {
    */
   static readonly maxResponseBytes = 16 * 1024 * 1024;
 
+  /**
+   * Hard ceiling on simultaneous outbound Strapi reads so cache-busting bursts
+   * cannot exhaust sockets or overwhelm the single CMS container.
+   */
+  static readonly maxConcurrentRequests = 32;
+
+  /** Hard ceiling on encoded upstream URL length, staying below Strapi's head limit. */
+  static readonly maxUrlLength = 60 * 1024;
+
+  private activeRequests = 0;
+
   constructor(@Inject(ENV) private readonly env: Env) {
     // Normalise once so callers never worry about a trailing slash.
     this.baseUrl = env.STRAPI_BASE_URL.replace(/\/+$/, '');
@@ -175,6 +186,21 @@ export class StrapiClient {
    */
   async get<T>(path: string, query?: StrapiQuery): Promise<T> {
     const url = this.buildUrl(path, query);
+    if (url.length > StrapiClient.maxUrlLength) {
+      throw new StrapiRequestError('rejected', 'Strapi query exceeds maximum URL length');
+    }
+    if (this.activeRequests >= StrapiClient.maxConcurrentRequests) {
+      throw new StrapiRequestError('unavailable', 'Strapi request concurrency limit reached');
+    }
+    this.activeRequests += 1;
+    try {
+      return await this.getWithRetries<T>(url);
+    } finally {
+      this.activeRequests -= 1;
+    }
+  }
+
+  private async getWithRetries<T>(url: string): Promise<T> {
     const attempts = this.env.STRAPI_RETRY_ATTEMPTS + 1;
 
     let lastError: StrapiRequestError = new StrapiRequestError(
@@ -185,9 +211,10 @@ export class StrapiClient {
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), this.env.STRAPI_TIMEOUT_MS);
+      let response: Response | undefined;
 
       try {
-        const response = await fetch(url, {
+        response = await fetch(url, {
           method: 'GET',
           signal: controller.signal,
           headers: {
@@ -240,6 +267,7 @@ export class StrapiClient {
           throw new StrapiRequestError('malformed', 'Strapi returned a non-JSON body');
         }
       } catch (error) {
+        if (response) await releaseBody(response);
         lastError = this.toStrapiError(error);
 
         const retryable = lastError.kind === 'timeout' || lastError.kind === 'unavailable';
@@ -293,8 +321,9 @@ export class StrapiClient {
   async probe(timeoutMs: number): Promise<void> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response | undefined;
     try {
-      const response = await fetch(`${this.baseUrl}/_health`, {
+      response = await fetch(`${this.baseUrl}/_health`, {
         method: 'GET',
         signal: controller.signal,
         // Same reason as the read path above, and it was missed here at first:
@@ -313,7 +342,57 @@ export class StrapiClient {
     } catch (error) {
       throw this.toStrapiError(error);
     } finally {
+      if (response) await releaseBody(response);
       clearTimeout(timer);
     }
   }
+}
+
+/** Strapi's own page limit (`api.rest.maxLimit`); {@link listAll} reads in pages of it. */
+export const STRAPI_LIST_PAGE_SIZE = 100;
+
+/**
+ * Most pages {@link listAll} reads: 2,000 catalogue entries, several times
+ * what three locations need. A bound, not an expectation — beyond it the
+ * catalogue is cut rather than read without end.
+ */
+export const STRAPI_MAX_LIST_PAGES = 20;
+
+/**
+ * Reads every entry of an editor-maintained catalogue, page by page.
+ *
+ * A single request returns at most {@link STRAPI_LIST_PAGE_SIZE} entries; a
+ * catalogue that outgrew one page lost every entry after it without any
+ * error. Each page is validated (AGENTS.md §4); a failed page fails the whole
+ * read, so a partial catalogue is never cached as if it were complete.
+ *
+ * The same holds for a page that does not say how many there are: a full one
+ * may have a successor, so it is refused as malformed. Only a short page is
+ * known to be the last without that count.
+ */
+export async function listAll(
+  strapi: Pick<StrapiClient, 'get'>,
+  path: string,
+  query: StrapiQuery,
+): Promise<Record<string, unknown>[]> {
+  const rows: Record<string, unknown>[] = [];
+  for (let page = 1; page <= STRAPI_MAX_LIST_PAGES; page += 1) {
+    const response = parseStrapiList(
+      await strapi.get<unknown>(path, {
+        ...query,
+        pagination: { page, pageSize: STRAPI_LIST_PAGE_SIZE },
+      }),
+    );
+    rows.push(...response.data);
+    const pageCount = response.meta?.pagination?.pageCount;
+    if (typeof pageCount !== 'number' || !Number.isInteger(pageCount)) {
+      if (response.data.length < STRAPI_LIST_PAGE_SIZE) return rows;
+      throw new StrapiRequestError(
+        'malformed',
+        'Strapi returned a full page without saying whether more follow',
+      );
+    }
+    if (page >= pageCount) return rows;
+  }
+  return rows;
 }

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:intl/intl.dart';
@@ -164,9 +164,8 @@ abstract final class MoneyFormatter {
     final String decimalSeparator = currency.symbols.DECIMAL_SEP;
 
     // Grouping of the integer part: exact, because `integerValue` is an int.
-    final String integerText = _cachedDecimal(
-      locale,
-    ).format(parts.integerValue);
+    final String integerText = _cachedDecimal(locale)
+        .format(parts.integerValue);
 
     final StringBuffer number = StringBuffer();
     if (parts.isNegative) number.write(currency.symbols.MINUS_SIGN);

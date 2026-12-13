@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/app/app_routes.dart';
@@ -10,7 +10,7 @@ import 'package:campus_koethen/features/contact_card/contact_card_store.dart';
 import 'package:campus_koethen/features/contact_card/contact_preview_screen.dart';
 import 'package:campus_koethen/features/mail/presentation/compose_draft.dart';
 import 'package:campus_koethen/l10n/l10n.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,8 +55,8 @@ void main() {
     expect(store.saved?.imageLink, card.imageLink);
     expect(store.picture, isNull);
     expect(calls, 0);
-    await tester.ensureVisible(find.text('Chat in Campus Köthen'));
-    await tester.tap(find.text('Chat in Campus Köthen'));
+    await tester.ensureVisible(find.text('Chat in Campi Anhalt'));
+    await tester.tap(find.text('Chat in Campi Anhalt'));
     await tester.pumpAndSettle();
     expect(calls, 1);
     expect(find.text('Connect Nextcloud Talk'), findsOneWidget);
@@ -176,7 +176,7 @@ void main() {
     final actions = [
       for (final label in [
         'Write email',
-        'Chat in Campus Köthen',
+        'Chat in Campi Anhalt',
         'Open in Webex',
       ])
         find.ancestor(
@@ -216,9 +216,8 @@ void main() {
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(
-              context,
-            ).copyWith(textScaler: const TextScaler.linear(2)),
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
             child: child!,
           ),
           home: ContactPreviewScreen(

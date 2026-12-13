@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/app/app_modules.dart';
@@ -13,7 +13,7 @@ import 'package:campus_koethen/core/theme/appearance_preferences.dart';
 import 'package:campus_koethen/features/settings/presentation/navigation_settings_screen.dart';
 import 'package:campus_koethen/features/settings/presentation/personalisation_tiles.dart';
 import 'package:campus_koethen/l10n/l10n.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
@@ -146,9 +146,9 @@ void main() {
         isSemantics(isChecked: true, isInMutuallyExclusiveGroup: true),
       );
       expect(
-        Theme.of(
-          tester.element(find.byType(AccentSchemeTile)),
-        ).extension<AppColors>()!.primary,
+        Theme.of(tester.element(find.byType(AccentSchemeTile)))
+            .extension<AppColors>()!
+            .primary,
         AppColors.greenLight.primary,
       );
       expect(
@@ -165,9 +165,9 @@ void main() {
         const Scaffold(body: ReducedMotionTile()),
       );
 
-      AppMotion motion() => Theme.of(
-        tester.element(find.byType(ReducedMotionTile)),
-      ).extension<AppMotion>()!;
+      AppMotion motion() =>
+          Theme.of(tester.element(find.byType(ReducedMotionTile)))
+              .extension<AppMotion>()!;
       expect(motion().reduced, isFalse);
 
       await tester.tap(find.byType(Switch));

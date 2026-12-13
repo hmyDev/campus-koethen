@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 //
 // The Moodle file downloader carries the token, so its host/size/cancel policy
@@ -16,6 +16,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/fake_bytes_adapter.dart';
+import '../../support/obfuscated_tls_failure.dart';
+import '../../support/paced_body.dart';
 
 const String _moodleFile =
     'https://moodle.hs-anhalt.de/webservice/pluginfile.php/1/mod_resource/content/1/uebung1.pdf';
@@ -40,9 +42,8 @@ void main() {
         (_) => FakeBytes.single(bytes(1), statusCode: status),
       );
       await expectLater(
-        downloaderWith(
-          adapter,
-        ).download(token: 'tok', fileUrl: _moodleFile, fileName: 'a.png'),
+        downloaderWith(adapter)
+            .download(token: 'tok', fileUrl: _moodleFile, fileName: 'a.png'),
         throwsA(MoodleFailure(kind)),
       );
     });
@@ -118,6 +119,103 @@ void main() {
   });
 
   test(
+    'refuses a query that does not decode as a classified failure',
+    () async {
+      final FakeBytesAdapter adapter = FakeBytesAdapter(
+        (RequestOptions o) => FakeBytes.single(bytes(8)),
+      );
+      for (final String query in <String>['preview=%FF', '%E4=1', 'x=%C3']) {
+        await expectLater(
+          downloaderWith(adapter).download(
+            token: 'tok',
+            fileUrl:
+                'https://moodle.hs-anhalt.de/webservice/pluginfile.php/12/'
+                'mod_resource/content/1/file.pdf?$query',
+            fileName: 'file.pdf',
+          ),
+          throwsA(const MoodleFailure(MoodleFailureKind.tlsOrHostRejected)),
+          reason: query,
+        );
+      }
+      expect(adapter.requests, isEmpty);
+    },
+  );
+
+  test('refuses a path that does not decode as a classified failure', () async {
+    final FakeBytesAdapter adapter = FakeBytesAdapter(
+      (RequestOptions o) => FakeBytes.single(bytes(8)),
+    );
+    for (final String name in <String>['k%F6then.pdf', '%FF.pdf', '%C3.pdf']) {
+      await expectLater(
+        downloaderWith(adapter).download(
+          token: 'tok',
+          fileUrl:
+              'https://moodle.hs-anhalt.de/webservice/pluginfile.php/12/'
+              'mod_resource/content/1/$name',
+          fileName: 'file.pdf',
+        ),
+        throwsA(const MoodleFailure(MoodleFailureKind.tlsOrHostRejected)),
+        reason: name,
+      );
+    }
+    expect(adapter.requests, isEmpty);
+  });
+
+  test('refuses non-pluginfile paths, traversal, fragments and disallowed '
+      'query parameters before attaching the token', () async {
+    final FakeBytesAdapter adapter = FakeBytesAdapter(
+      (RequestOptions o) => FakeBytes.single(bytes(8)),
+    );
+    for (final String badUrl in <String>[
+      'https://moodle.hs-anhalt.de/login/index.php',
+      'https://moodle.hs-anhalt.de/webservice/rest/server.php',
+      'https://moodle.hs-anhalt.de/pluginfile.php/1/mod_resource/content/1/a.pdf',
+      'https://moodle.hs-anhalt.de/webservice/pluginfile.php/notanint/mod_resource/content/1/a.pdf',
+      'https://moodle.hs-anhalt.de/webservice/pluginfile.php/1/mod_resource/content/1/a.pdf#frag',
+      'https://moodle.hs-anhalt.de/webservice/pluginfile.php/1/mod_resource/content/1/a.pdf?token=leak',
+      'https://moodle.hs-anhalt.de/webservice/pluginfile.php/1/mod_resource/content/1/a.pdf?wsfunction=core_user_get_users',
+      'https://moodle.hs-anhalt.de/webservice/pluginfile.php/1/mod_resource%2F..%2Fsecret.pdf',
+      'https://moodle.hs-anhalt.de/webservice/pluginfile.php/1/mod_resource/../secret.pdf',
+    ]) {
+      await expectLater(
+        downloaderWith(adapter)
+            .download(token: 'tok', fileUrl: badUrl, fileName: 'a.pdf'),
+        throwsA(const MoodleFailure(MoodleFailureKind.tlsOrHostRejected)),
+        reason: badUrl,
+      );
+    }
+    expect(adapter.requests, isEmpty);
+  });
+
+  test(
+    'a rejected TLS handshake is told apart by its type, not its name',
+    () async {
+      final _ScriptedAdapter adapter = _ScriptedAdapter(
+        (RequestOptions _) => throw const ObfuscatedFailure(),
+      );
+      await expectLater(
+        _downloader(adapter)
+            .download(token: 'tok', fileUrl: _moodleFile, fileName: 'a.pdf'),
+        throwsA(const MoodleFailure(MoodleFailureKind.tlsOrHostRejected)),
+      );
+    },
+  );
+
+  test('classifies badCertificate as tlsOrHostRejected', () async {
+    final _ScriptedAdapter adapter = _ScriptedAdapter((RequestOptions o) {
+      throw DioException(
+        requestOptions: o,
+        type: DioExceptionType.badCertificate,
+      );
+    });
+    await expectLater(
+      _downloader(adapter)
+          .download(token: 'tok', fileUrl: _moodleFile, fileName: 'a.pdf'),
+      throwsA(const MoodleFailure(MoodleFailureKind.tlsOrHostRejected)),
+    );
+  });
+
+  test(
     'rejects a declared size over the in-memory cap before downloading',
     () async {
       final FakeBytesAdapter adapter = FakeBytesAdapter(
@@ -145,11 +243,67 @@ void main() {
       ], contentLength: 10),
     );
     await expectLater(
-      downloaderWith(
-        adapter,
-      ).download(token: 'tok', fileUrl: _moodleFile, fileName: 'liar.bin'),
+      downloaderWith(adapter)
+          .download(token: 'tok', fileUrl: _moodleFile, fileName: 'liar.bin'),
       throwsA(const MoodleFailure(MoodleFailureKind.fileTooLarge)),
     );
+  });
+
+  group('an answer that is refused stops arriving', () {
+    // Dio keeps reading a streamed body it handed out until its request is
+    // canceled. A file turned away before or while it is read must not go
+    // on loading in the background.
+    MoodleFileDownloaderImpl paced(PacedBody body, int status, {int? length}) {
+      final Dio dio = Dio()
+        ..httpClientAdapter = PacedAdapter(
+          (_) => body.response(status, 'application/pdf', length: length),
+        );
+      return MoodleFileDownloaderImpl(dio: dio, maxBytes: 1024 * 1024);
+    }
+
+    for (final (int status, MoodleFailureKind kind)
+        in <(int, MoodleFailureKind)>[
+          (404, MoodleFailureKind.permissionDenied),
+          (503, MoodleFailureKind.serviceUnavailable),
+          (418, MoodleFailureKind.downloadFailed),
+        ]) {
+      test('a file answered $status', () async {
+        final PacedBody body = PacedBody();
+        await expectLater(
+          paced(
+            body,
+            status,
+          ).download(token: 'tok', fileUrl: _moodleFile, fileName: 'a.pdf'),
+          throwsA(MoodleFailure(kind)),
+        );
+        expect(await body.stoppedAfterRefusal(), isTrue);
+      });
+    }
+
+    test('a file that declares too many bytes', () async {
+      final PacedBody body = PacedBody();
+      await expectLater(
+        paced(
+          body,
+          200,
+          length: 1024 * 1024 + 1,
+        ).download(token: 'tok', fileUrl: _moodleFile, fileName: 'a.pdf'),
+        throwsA(const MoodleFailure(MoodleFailureKind.fileTooLarge)),
+      );
+      expect(await body.stoppedAfterRefusal(), isTrue);
+    });
+
+    test('a file that grows past the limit while it arrives', () async {
+      final PacedBody body = PacedBody(chunks: 64);
+      await expectLater(
+        paced(
+          body,
+          200,
+        ).download(token: 'tok', fileUrl: _moodleFile, fileName: 'a.pdf'),
+        throwsA(const MoodleFailure(MoodleFailureKind.fileTooLarge)),
+      );
+      expect(await body.stoppedAfterRefusal(), isTrue);
+    });
   });
 
   test('a redirect is refused and the token is not replayed', () async {
@@ -157,9 +311,8 @@ void main() {
       (RequestOptions o) => FakeBytes.redirect('https://evil.example.com/x'),
     );
     await expectLater(
-      downloaderWith(
-        adapter,
-      ).download(token: 'tok', fileUrl: _moodleFile, fileName: 'r.bin'),
+      downloaderWith(adapter)
+          .download(token: 'tok', fileUrl: _moodleFile, fileName: 'r.bin'),
       throwsA(const MoodleFailure(MoodleFailureKind.tlsOrHostRejected)),
     );
     expect(adapter.requests, hasLength(1));
@@ -190,9 +343,8 @@ void main() {
     final FakeBytesAdapter adapter = FakeBytesAdapter(
       (RequestOptions o) => FakeBytes.single(bytes(8)),
     );
-    await downloaderWith(
-      adapter,
-    ).download(token: 'tok', fileUrl: _moodleFile, fileName: 't.bin');
+    await downloaderWith(adapter)
+        .download(token: 'tok', fileUrl: _moodleFile, fileName: 't.bin');
 
     final RequestOptions req = adapter.requests.single;
     expect(req.connectTimeout, kMoodleConnectTimeout);

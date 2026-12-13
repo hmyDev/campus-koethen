@@ -1,12 +1,14 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 
 import '../security/app_secure_storage.dart';
+import 'campus_hive.dart';
 
 enum EncryptedBoxOpenFailure {
   secureStorageUnavailable,
@@ -70,12 +72,25 @@ class EncryptedBox {
     HiveInterface? hive,
     Future<void> Function()? initializeHive,
     this.discardUnreadable = true,
+    bool opaqueKeys = false,
   }) : _storage = storage ?? deviceSecureStorage(),
        _hive = hive ?? Hive,
-       _initializeHive = initializeHive ?? (() => Hive.initFlutter());
+       _initializeHive = initializeHive ?? initCampusHive,
+       // Private field keeps mock `implements EncryptedBox` classes untouched.
+       // ignore: prefer_initializing_formals
+       _opaqueKeys = opaqueKeys;
 
   final String boxName;
   final String keyStorageKey;
+
+  /// Whether logical keys are hashed with an HMAC derived from the box's
+  /// encryption key before being handed to Hive.
+  ///
+  /// Hive encrypts values, not key frames. Enabling this prevents sensitive
+  /// identifiers (such as Talk room tokens or Moodle course/module IDs) from
+  /// appearing in plaintext inside the `.hive` file. Existing plaintext keys
+  /// are migrated transparently on open.
+  final bool _opaqueKeys;
 
   /// Whether a box that its valid key cannot open may be deleted and
   /// recreated empty.
@@ -96,13 +111,23 @@ class EncryptedBox {
   final HiveInterface _hive;
   final Future<void> Function() _initializeHive;
 
+  static const String _opaqueKeyPrefix = 'h:';
+
   Box<String>? _box;
+  Hmac? _keyMac;
 
   /// The open attempt in flight, shared by every caller arriving meanwhile.
   Future<EncryptedBoxOpenResult>? _opening;
 
+  /// Explicit [openChecked] queued to lift a seal or wait behind a pending wipe.
+  Future<EncryptedBoxOpenResult>? _unsealingOpen;
+
   /// Tail of the open/wipe queue: lifecycle steps never overlap.
   Future<void> _lifecycle = Future<void>.value();
+
+  /// Number of wipes queued or running. While > 0, fast-path opens must not
+  /// hand out the currently open box before the wipe closes and deletes it.
+  int _pendingWipes = 0;
 
   /// Set by [wipeAndSeal]: implicit opens behind [read], [write] and the
   /// other accessors are refused until [openChecked] is called again.
@@ -115,29 +140,42 @@ class EncryptedBox {
 
   /// Opens the box, creating and verifying its key on first use.
   ///
-  /// An explicit open: it also lifts the seal a [wipeAndSeal] put in place.
+  /// An explicit open: it also lifts the seal a [wipeAndSeal] put in place,
+  /// waiting behind any queued wipe so it never returns a doomed box.
   Future<EncryptedBoxOpenResult> openChecked() {
-    _sealed = false;
-    return _openShared();
+    if (!_sealed && _pendingWipes == 0) {
+      return _openShared();
+    }
+    final Future<EncryptedBoxOpenResult>? current = _unsealingOpen;
+    if (current != null) return current;
+    late final Future<EncryptedBoxOpenResult> pending;
+    pending = _openUnsealing().whenComplete(() {
+      if (identical(_unsealingOpen, pending)) _unsealingOpen = null;
+    });
+    _unsealingOpen = pending;
+    return pending;
   }
+
+  Future<EncryptedBoxOpenResult> _openUnsealing() => _exclusive(() async {
+    _sealed = false;
+    return _openFresh();
+  });
 
   Future<EncryptedBoxOpenResult> _openShared() {
     final Box<String>? box = _box;
-    if (box != null && box.isOpen) {
+    if (_pendingWipes == 0 && !_sealed && box != null && box.isOpen) {
       return Future<EncryptedBoxOpenResult>.value(
         const EncryptedBoxOpenResult.opened(),
       );
     }
-    return _opening ??= _openOnce();
-  }
-
-  Future<EncryptedBoxOpenResult> _openOnce() async {
-    try {
-      return await _exclusive(_openFresh);
-    } finally {
-      // Cleared either way, so a failed attempt can be retried later.
-      _opening = null;
-    }
+    final Future<EncryptedBoxOpenResult>? current = _opening;
+    if (current != null) return current;
+    late final Future<EncryptedBoxOpenResult> pending;
+    pending = _exclusive(_openFresh).whenComplete(() {
+      if (identical(_opening, pending)) _opening = null;
+    });
+    _opening = pending;
+    return pending;
   }
 
   /// Runs [action] after every open or wipe queued before it.
@@ -163,6 +201,7 @@ class EncryptedBox {
       return await _openUnguarded();
     } catch (_) {
       _box = null;
+      _keyMac = null;
       return const EncryptedBoxOpenResult.failed(
         EncryptedBoxOpenFailure.hiveUnavailable,
       );
@@ -240,14 +279,51 @@ class EncryptedBox {
 
   Future<bool> _openWithKey(List<int> key) async {
     try {
-      _box = await _hive.openBox<String>(
+      final Box<String> opened = await _hive.openBox<String>(
         boxName,
         encryptionCipher: HiveAesCipher(key),
       );
+      if (_opaqueKeys) {
+        final List<int> macKey = Hmac(
+          sha256,
+          key,
+        ).convert(utf8.encode('campi-hive-key-v1')).bytes;
+        _keyMac = Hmac(sha256, macKey);
+        await _migrateLegacyKeys(opened);
+      } else {
+        _keyMac = null;
+      }
+      _box = opened;
       return true;
     } catch (_) {
       _box = null;
+      _keyMac = null;
       return false;
+    }
+  }
+
+  String _storageKey(String key) {
+    if (!_opaqueKeys) return key;
+    return '$_opaqueKeyPrefix${_keyMac!.convert(utf8.encode(key))}';
+  }
+
+  Future<void> _migrateLegacyKeys(Box<String> box) async {
+    final List<String> legacy = box.keys
+        .whereType<String>()
+        .where((String k) => !k.startsWith(_opaqueKeyPrefix))
+        .toList(growable: false);
+    for (final String oldKey in legacy) {
+      final String? value = box.get(oldKey);
+      if (value != null) {
+        final String hashed = _storageKey(oldKey);
+        if (!box.containsKey(hashed)) {
+          await box.put(hashed, value);
+        }
+      }
+      await box.delete(oldKey);
+    }
+    if (legacy.isNotEmpty) {
+      await box.compact();
     }
   }
 
@@ -265,6 +341,7 @@ class EncryptedBox {
     try {
       if (_box?.isOpen ?? false) await _box!.close();
       _box = null;
+      _keyMac = null;
       await _hive.deleteBoxFromDisk(boxName);
       return !await _hive.boxExists(boxName);
     } catch (_) {
@@ -276,14 +353,16 @@ class EncryptedBox {
   Future<Box<String>?> _open() async {
     if (_sealed) return null;
     final EncryptedBoxOpenResult result = await _openShared();
-    // Sealed while this open was running: the box is about to be wiped.
-    if (_sealed || !result.isOpen) return null;
+    // Sealed or wiped while this open was running: the box is about to be wiped.
+    if (_sealed || _pendingWipes > 0 || !result.isOpen) return null;
     return _box;
   }
 
   Future<String?> read(String key) async {
     try {
-      return (await _open())?.get(key);
+      final Box<String>? box = await _open();
+      if (box == null) return null;
+      return box.get(_storageKey(key));
     } catch (_) {
       return null;
     }
@@ -299,15 +378,26 @@ class EncryptedBox {
     final Box<String>? box = await _open();
     if (box == null) throw const EncryptedBoxUnavailable();
     try {
-      return box.get(key);
+      return box.get(_storageKey(key));
     } catch (_) {
       throw const EncryptedBoxUnavailable();
     }
   }
 
+  /// The opened box itself, for a user-data store that needs Hive's batch
+  /// operations (see `openEncryptedUserBox`). An unavailable box **throws**
+  /// [EncryptedBoxUnavailable], as in [readChecked].
+  Future<Box<String>> boxChecked() async {
+    final Box<String>? box = await _open();
+    if (box == null) throw const EncryptedBoxUnavailable();
+    return box;
+  }
+
   Future<void> write(String key, String value) async {
     try {
-      await (await _open())?.put(key, value);
+      final Box<String>? box = await _open();
+      if (box == null) return;
+      await box.put(_storageKey(key), value);
     } catch (_) {}
   }
 
@@ -319,8 +409,9 @@ class EncryptedBox {
     try {
       final Box<String>? box = await _open();
       if (box == null) return false;
-      await box.put(key, value);
-      return box.get(key) == value;
+      final String target = _storageKey(key);
+      await box.put(target, value);
+      return box.get(target) == value;
     } catch (_) {
       return false;
     }
@@ -334,13 +425,23 @@ class EncryptedBox {
   Future<void> writeAll(Map<String, String> entries) async {
     if (entries.isEmpty) return;
     try {
-      await (await _open())?.putAll(entries);
+      final Box<String>? box = await _open();
+      if (box == null) return;
+      final Map<String, String> target = _opaqueKeys
+          ? <String, String>{
+              for (final MapEntry<String, String> entry in entries.entries)
+                _storageKey(entry.key): entry.value,
+            }
+          : entries;
+      await box.putAll(target);
     } catch (_) {}
   }
 
   Future<void> delete(String key) async {
     try {
-      await (await _open())?.delete(key);
+      final Box<String>? box = await _open();
+      if (box == null) return;
+      await box.delete(_storageKey(key));
     } catch (_) {}
   }
 
@@ -367,8 +468,9 @@ class EncryptedBox {
     final Box<String>? box = await _open();
     if (box == null) throw const EncryptedBoxUnavailable();
     try {
-      await box.delete(key);
-      if (box.containsKey(key)) throw const EncryptedBoxUnavailable();
+      final String target = _storageKey(key);
+      await box.delete(target);
+      if (box.containsKey(target)) throw const EncryptedBoxUnavailable();
     } catch (_) {
       throw const EncryptedBoxUnavailable();
     }
@@ -379,7 +481,7 @@ class EncryptedBox {
   /// Waits for an open that is already running. Afterwards the next read or
   /// write opens a fresh, empty box on demand — the behaviour every cache
   /// relies on. See [wipeAndSeal] for a store that must stay closed.
-  Future<EncryptedBoxWipeResult> wipeChecked() => _exclusive(_wipeUnguarded);
+  Future<EncryptedBoxWipeResult> wipeChecked() => _enqueueWipe(seal: false);
 
   /// [wipeChecked], and keeps the box closed afterwards.
   ///
@@ -389,10 +491,36 @@ class EncryptedBox {
   /// Opt-in, because the other stores rely on reopening on demand.
   Future<EncryptedBoxWipeResult> wipeAndSeal() {
     _sealed = true;
-    return wipeChecked();
+    return _enqueueWipe(seal: true);
+  }
+
+  Future<EncryptedBoxWipeResult> _enqueueWipe({required bool seal}) {
+    _pendingWipes++;
+    // Any open arriving after this wipe must queue behind it rather than
+    // reusing a pre-wipe open attempt that is still in flight.
+    _opening = null;
+    _unsealingOpen = null;
+    return _exclusive(() async {
+      if (seal) _sealed = true;
+      try {
+        return await _wipeUnguarded();
+      } finally {
+        _pendingWipes--;
+      }
+    });
   }
 
   Future<EncryptedBoxWipeResult> _wipeUnguarded() async {
+    // Detach and close the active box before awaiting key deletion so no
+    // concurrent caller can touch the doomed handle mid-wipe.
+    final Box<String>? openBox = _box;
+    _box = null;
+    _keyMac = null;
+    if (openBox != null && openBox.isOpen) {
+      try {
+        await openBox.close();
+      } catch (_) {}
+    }
     try {
       await _initializeHive();
     } catch (_) {}

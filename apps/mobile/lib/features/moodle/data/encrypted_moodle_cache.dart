@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
@@ -35,6 +35,7 @@ class EncryptedMoodleCache implements MoodleCacheStore {
            EncryptedBox(
              boxName: 'campus_moodle_cache_v1',
              keyStorageKey: 'moodle.cache.key.v1',
+             opaqueKeys: true,
            ),
        _blobAreaEncodedLimit = blobAreaEncodedLimit;
 

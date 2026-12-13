@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import { StrapiClient } from '../strapi/strapi.client';
@@ -104,6 +104,26 @@ function strapiHolding(entries: Array<Record<string, unknown>>) {
   }));
 }
 
+/** A fake Strapi serving [entries] in pages of `pagination[pageSize]`, as Strapi 5 does. */
+function pagedStrapi(entries: Array<Record<string, unknown>>) {
+  return makeClient(({ query }) => {
+    const pagination = (query['pagination'] ?? {}) as { page?: number; pageSize?: number };
+    const page = pagination.page ?? 1;
+    const pageSize = Math.min(pagination.pageSize ?? 25, 100);
+    return {
+      data: entries.slice((page - 1) * pageSize, page * pageSize),
+      meta: {
+        pagination: {
+          page,
+          pageSize,
+          pageCount: Math.ceil(entries.length / pageSize),
+          total: entries.length,
+        },
+      },
+    };
+  });
+}
+
 describe('PostsService', () => {
   describe('getChannels', () => {
     it('sorts by sortOrder then name and maps to the public shape including publicCalendarSlug', async () => {
@@ -121,6 +141,19 @@ describe('PostsService', () => {
       expect(result.data.map((c) => c.slug)).toEqual(['a', 'c', 'b']);
       expect(result.data.find((c) => c.slug === 'b')?.publicCalendarSlug).toBe('cal-b');
       expect(result.data.find((c) => c.slug === 'a')?.publicCalendarSlug).toBeNull();
+    });
+
+    it('serves every channel of a catalogue larger than one Strapi page', async () => {
+      // Three locations bring the catalogue to about 300 channels; one page of
+      // 100 dropped the rest without any error.
+      const { client } = pagedStrapi(
+        Array.from({ length: 301 }, (_, index) => channel(`kanal-${index}`, { sortOrder: index })),
+      );
+
+      const result = await new PostsService(client).getChannels(de);
+
+      expect(result.data).toHaveLength(301);
+      expect(result.data.at(-1)?.slug).toBe('kanal-300');
     });
 
     it('asks Strapi only for active channels with publicCalendar populated', async () => {
@@ -180,6 +213,16 @@ describe('PostsService', () => {
       const result = await new PostsService(client).getTags(de);
 
       expect(result.data.map((t) => t.slug)).toEqual(['a', 'c', 'b']);
+    });
+
+    it('serves every tag of a catalogue larger than one Strapi page', async () => {
+      const { client } = pagedStrapi(
+        Array.from({ length: 150 }, (_, index) => tag(`tag-${String(index).padStart(3, '0')}`)),
+      );
+
+      const result = await new PostsService(client).getTags(de);
+
+      expect(result.data).toHaveLength(150);
     });
 
     it('starts the canonical and the translated fetch at the same time', async () => {
@@ -516,6 +559,20 @@ describe('PostsService', () => {
       });
     });
 
+    it('answers a slug no post can have with POST_NOT_FOUND, without asking the CMS', async () => {
+      // Every distinct path used to become a CMS query and a cache entry.
+      const { client, calls } = makeClient(() => ({ data: [post('found')] }));
+      const service = new PostsService(client);
+
+      for (const slug of ['Found', 'found_1', '-found', 'found--x', '', 'a'.repeat(101)]) {
+        await expect(service.getPostBySlug(de, slug)).rejects.toMatchObject({
+          code: 'POST_NOT_FOUND',
+        });
+      }
+      expect(calls).toHaveLength(0);
+      await expect(service.getPostBySlug(de, 'a'.repeat(100))).resolves.toBeDefined();
+    });
+
     it('serves repeat requests from the postDetailCache', async () => {
       const { client, calls } = makeClient(() => ({
         data: [post('cached-post')],
@@ -622,6 +679,27 @@ describe('PostsService', () => {
           { code: 'POST_NOT_FOUND' },
         );
       });
+
+      it('returns the English translation even when the en row lacks the localized channels relation', async () => {
+        const get = jest.fn(async (_path: string, query?: Record<string, unknown>) => {
+          const filters = (query?.['filters'] ?? {}) as Record<string, unknown>;
+          if (query?.['locale'] === 'en') {
+            // In Strapi 5, the en localization may not have the channels relation
+            // duplicated, so filtering en by channels returns [].
+            if ('channels' in filters) return { data: [] };
+            return {
+              data: [post('bilingual', { title: 'English Detail Title', channels: [] })],
+            };
+          }
+          return {
+            data: [post('bilingual', { title: 'Deutscher Titel', channels: [activeChannel] })],
+          };
+        });
+        const result = await new PostsService({ get } as never).getPostBySlug(en, 'bilingual');
+
+        expect(result.data.title).toBe('English Detail Title');
+        expect(result.translationFallback).toBe(false);
+      });
     });
 
     describe('GET /v1/posts/events', () => {
@@ -692,6 +770,28 @@ describe('PostsService', () => {
 
         // The detail route refuses `orphaned`; the feed must not link to it.
         expect(result.data.map((p) => p.slug)).toEqual(['current']);
+      });
+
+      it('short-circuits large fake channel filter lists against the active catalog without querying /api/posts', async () => {
+        const { client, calls } = makeClient(({ path }) => {
+          if (path === '/api/channels') return { data: [channel('campus-news')] };
+          if (path === '/api/tags') return { data: [tag('news')] };
+          return { data: [] };
+        });
+        const service = new PostsService(client);
+        const fakeChannels = Array.from({ length: 50 }, (_, i) => `fake-channel-${i}`);
+
+        const result = await service.getPosts(de, {
+          channels: fakeChannels,
+          channelsParamPresent: true,
+          tags: [],
+          tagsParamPresent: false,
+          page: 1,
+          pageSize: 20,
+        });
+
+        expect(result.data).toEqual([]);
+        expect(calls.some((call) => call.path === '/api/posts')).toBe(false);
       });
     });
   });

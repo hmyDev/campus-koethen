@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
@@ -9,7 +9,7 @@ import "package:campus_koethen/core/theme/app_icons.dart";
 import '../../../app/app_routes.dart';
 import '../../../core/locale/formatters.dart';
 import '../../../core/links/safe_link_launcher.dart';
-import '../data/requests_api_config.dart';
+import '../domain/gremio_origin.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_dimensions.dart';
 import '../../../core/theme/app_metrics.dart';
@@ -88,6 +88,8 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen> {
     final List<RequestDraft> drafts =
         draftState.value ?? const <RequestDraft>[];
 
+    final GremioOrigin? portal = ref.watch(requestsOriginProvider);
+
     return ScreenScaffold(
       eyebrow: ModuleCategory.campus.label(l10n),
       title: l10n.requestsTitle,
@@ -107,23 +109,28 @@ class _RequestsScreenState extends ConsumerState<RequestsScreen> {
               const SizedBox(height: AppSpacing.lg),
             ],
 
-            _StartAction(
-              icon: AppIcons.file_euro,
-              title: l10n.requestsActionApplication,
-              subtitle: l10n.requestsActionApplicationHint,
-              onTap: () async {
-                final result = await ref
-                    .read(linkLauncherProvider)
-                    .open(RequestsApiConfig.financePortalUrl);
-                if (context.mounted && result != LinkLaunchResult.opened) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(l10n.errorLinkNotOpened)),
-                  );
-                }
-              },
-              external: true,
-            ),
-            const SizedBox(height: AppSpacing.sm),
+            // The portal is the root of the same origin as the API, taken
+            // from REQUESTS_BASE_URL alone; a build without one offers no
+            // address to guess at.
+            if (portal != null) ...<Widget>[
+              _StartAction(
+                icon: AppIcons.file_euro,
+                title: l10n.requestsActionApplication,
+                subtitle: l10n.requestsActionApplicationHint,
+                onTap: () async {
+                  final result = await ref
+                      .read(linkLauncherProvider)
+                      .open(portal.value);
+                  if (context.mounted && result != LinkLaunchResult.opened) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(l10n.errorLinkNotOpened)),
+                    );
+                  }
+                },
+                external: true,
+              ),
+              const SizedBox(height: AppSpacing.sm),
+            ],
             _StartAction(
               icon: AppIcons.message_2,
               title: l10n.requestsActionFeedback,
@@ -217,9 +224,8 @@ class _EmptyLine extends StatelessWidget {
     padding: const EdgeInsets.only(bottom: AppSpacing.sm),
     child: Text(
       text,
-      style: Theme.of(
-        context,
-      ).textTheme.bodyMedium?.copyWith(color: context.colors.textSecondary),
+      style: Theme.of(context).textTheme.bodyMedium
+          ?.copyWith(color: context.colors.textSecondary),
     ),
   );
 }
@@ -316,9 +322,8 @@ class _StatusLine extends ConsumerWidget {
     if (state.isLoading && !state.hasStatus) {
       return Text(
         l10n.requestsStatusLoading,
-        style: Theme.of(
-          context,
-        ).textTheme.bodyMedium?.copyWith(color: colors.textSecondary),
+        style: Theme.of(context).textTheme.bodyMedium
+            ?.copyWith(color: colors.textSecondary),
       );
     }
 
@@ -351,9 +356,8 @@ class _StatusLine extends ConsumerWidget {
         : RequestLabels.statusProblem(l10n, state.error!);
     return Text(
       problem ?? l10n.requestsStatusLoading,
-      style: Theme.of(
-        context,
-      ).textTheme.bodyMedium?.copyWith(color: colors.textSecondary),
+      style: Theme.of(context).textTheme.bodyMedium
+          ?.copyWith(color: colors.textSecondary),
     );
   }
 }
@@ -372,8 +376,8 @@ class _DraftTile extends ConsumerWidget {
       FinanceApplicationDraft(:final String title) => title,
       FeedbackDraft(:final String feedback) => feedback,
     };
-    // VE-N02: a draft whose upload is still running (the form may have been
-    // left meanwhile) says so and cannot be deleted from under it.
+    // VE-N02: a draft whose submission is still running (the form may have
+    // been left meanwhile) says so and cannot be deleted from under it.
     final bool inFlight = ref
         .watch(requestsInFlightProvider)
         .contains(draft.id);

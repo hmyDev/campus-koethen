@@ -1,9 +1,14 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 //
 // Security-focused tests for the Moodle HTTP client. No real network, no real
 // credentials — a scripted adapter stands in for Moodle. The point of these
 // tests is the non-bypassable host/token policy, not Moodle's behaviour.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:campus_koethen/features/moodle/data/moodle_http_client.dart';
 import 'package:campus_koethen/features/moodle/data/moodle_repository_impl.dart';
@@ -18,6 +23,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/fake_html_adapter.dart';
 import '../../support/fake_moodle.dart';
+import '../../support/paced_body.dart';
 
 MoodleHttpClient clientWith(FakeHtmlAdapter adapter) {
   final Dio dio = Dio();
@@ -49,24 +55,27 @@ void main() {
     expect(body['message'], '<b>Text</b>');
   });
 
-  test('forum reply rejects a success response for another discussion', () async {
-    final adapter = FakeHtmlAdapter(
-      (_) => const FakeHtmlResponse(
-        '{"postid":91,"post":{"id":91,"parentid":12,"discussionid":8},"warnings":[]}',
-      ),
-    );
-    await expectLater(
-      clientWith(adapter).replyToForumPost(
-        token: 'demo',
-        postId: 12,
-        discussionId: 7,
-        subject: 'Demo',
-        message: 'Demo',
-      ),
-      throwsA(const MoodleFailure(MoodleFailureKind.invalidResponse)),
-    );
-    expect(adapter.requests, hasLength(1));
-  });
+  test(
+    'forum reply rejects a success response for another discussion',
+    () async {
+      final adapter = FakeHtmlAdapter(
+        (_) => const FakeHtmlResponse(
+          '{"postid":91,"post":{"id":91,"parentid":12,"discussionid":8},"warnings":[]}',
+        ),
+      );
+      await expectLater(
+        clientWith(adapter).replyToForumPost(
+          token: 'demo',
+          postId: 12,
+          discussionId: 7,
+          subject: 'Demo',
+          message: 'Demo',
+        ),
+        throwsA(const MoodleFailure(MoodleFailureKind.invalidResponse)),
+      );
+      expect(adapter.requests, hasLength(1));
+    },
+  );
   test(
     'requestToken posts form fields to token.php and returns the token',
     () async {
@@ -149,6 +158,136 @@ void main() {
     );
     expect(data['classification'], 'inprogress');
     expect(data, isNot(contains('userid')));
+  });
+
+  test('courses whose descriptions take long to read hold up neither the '
+      'app nor the sync: reading them stops at its time limit', () async {
+    // Each description passes every check before the parse and then spends
+    // most of what the parser may: a twentieth of a second, several times
+    // that on a phone — for every course a course editor gives one.
+    final String summary = '${'<span>' * 500}${'</y<>' * 7900}';
+    final String body = jsonEncode(<String, Object?>{
+      'courses': <Object?>[
+        for (int i = 1; i <= 60; i++)
+          <String, Object?>{
+            'id': i,
+            'fullname': 'Demo-Kurs $i',
+            'summary': summary,
+          },
+      ],
+      'nextoffset': 60,
+    });
+    final Dio dio = Dio()
+      ..httpClientAdapter = FakeHtmlAdapter(
+        (RequestOptions _) => FakeHtmlResponse(body),
+      );
+    final MoodleHttpClient client = MoodleHttpClient(
+      dio: dio,
+      parseTimeLimit: const Duration(milliseconds: 300),
+    );
+    int ticks = 0;
+    final Timer ticker = Timer.periodic(
+      const Duration(milliseconds: 20),
+      (Timer _) => ticks++,
+    );
+    final Stopwatch watch = Stopwatch()..start();
+
+    await expectLater(
+      client.getCourses(token: 'tok-current'),
+      throwsA(const MoodleFailure(MoodleFailureKind.invalidResponse)),
+    );
+    ticker.cancel();
+
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    // The app's own isolate kept running meanwhile.
+    expect(ticks, greaterThan(5));
+  });
+
+  test('every answer is decoded in the background, within the time limit: '
+      'the token, a page, forums and a reply too', () async {
+    // A decoded answer of Moodle is a structure of any size anyone in a
+    // course can grow. With no time at all, nothing can be read anywhere —
+    // and nothing is read on the app's own isolate instead.
+    final FakeHtmlAdapter adapter = FakeHtmlAdapter((RequestOptions o) {
+      final Map<String, dynamic> data = o.data as Map<String, dynamic>;
+      return FakeHtmlResponse(switch (data['wsfunction']) {
+        null => '{"token":"tok-123"}',
+        'mod_page_get_pages_by_courses' =>
+          '{"pages":[{"id":3,"coursemodule":2,"course":1,'
+              '"content":"<p>Demo</p>","contentformat":1}]}',
+        'mod_forum_get_forums_by_courses' => '[]',
+        'mod_forum_add_discussion_post' =>
+          '{"postid":91,"post":{"id":91,"parentid":12,"discussionid":7},'
+              '"warnings":[]}',
+        _ => '{}',
+      });
+    });
+    final MoodleHttpClient client = MoodleHttpClient(
+      dio: Dio()..httpClientAdapter = adapter,
+      parseTimeLimit: Duration.zero,
+    );
+    final Matcher unread = throwsA(
+      const MoodleFailure(MoodleFailureKind.invalidResponse),
+    );
+
+    await expectLater(
+      client.requestToken(username: 'demo', password: 'demo'),
+      unread,
+    );
+    await expectLater(
+      client.getCoursePage(
+        token: 'demo',
+        courseId: 1,
+        moduleId: 2,
+        instanceId: 3,
+      ),
+      unread,
+    );
+    await expectLater(
+      client.getAnnouncements(token: 'demo', courseId: 1),
+      unread,
+    );
+    await expectLater(
+      client.replyToForumPost(
+        token: 'demo',
+        postId: 12,
+        discussionId: 7,
+        subject: 'Demo',
+        message: 'Demo',
+      ),
+      unread,
+    );
+
+    // Given time, the same answers read as before.
+    final MoodleHttpClient timely = clientWith(adapter);
+    expect(
+      await timely.requestToken(username: 'demo', password: 'demo'),
+      'tok-123',
+    );
+    expect(
+      await timely.getCoursePage(
+        token: 'demo',
+        courseId: 1,
+        moduleId: 2,
+        instanceId: 3,
+      ),
+      contains('Demo'),
+    );
+    expect(await timely.getAnnouncements(token: 'demo', courseId: 1), isEmpty);
+  });
+
+  test('courses are read in the background as before', () async {
+    final FakeHtmlAdapter adapter = FakeHtmlAdapter(
+      (RequestOptions o) => const FakeHtmlResponse(
+        '{"courses":[{"id":1,"fullname":"Demo &amp; Kurs",'
+        '"summary":"<p>Erste Zeile</p><p>Zweite</p>"}],"nextoffset":1}',
+      ),
+    );
+
+    final courses = await clientWith(adapter).getCourses(token: 'tok-current');
+
+    expect(courses.single.fullName, 'Demo & Kurs');
+    expect(courses.single.summary, 'Erste Zeile\nZweite');
   });
 
   test(
@@ -356,4 +495,84 @@ void main() {
       expect(cache.assignments[1], <MoodleAssignment>[cachedAssignment]);
     },
   );
+
+  test('rejects oversized Moodle REST responses and stops streaming', () async {
+    final PacedBody body = PacedBody(chunks: 200); // ~12.5 MiB > 8 MiB cap
+    final Dio dio = Dio()
+      ..httpClientAdapter = PacedAdapter(
+        (_) => body.response(200, 'application/json'),
+      );
+    final MoodleHttpClient client = MoodleHttpClient(dio: dio);
+
+    await expectLater(
+      client.getSiteInfo('tok'),
+      throwsA(const MoodleFailure(MoodleFailureKind.invalidResponse)),
+    );
+    expect(await body.stoppedAfterRefusal(), isTrue);
+  });
+
+  test('maps raw mid-stream HttpException and SocketException to MoodleFailure without leaking URIs', () async {
+    for (final Object rawError in <Object>[
+      HttpException(
+        'Connection closed while receiving data',
+        uri: Uri.parse('https://moodle.hs-anhalt.de/secret-uri'),
+      ),
+      const SocketException('Broken pipe'),
+    ]) {
+      final Dio dio = Dio()
+        ..httpClientAdapter = PacedAdapter(
+          (_) => ResponseBody(
+            Stream<Uint8List>.error(rawError),
+            200,
+            headers: <String, List<String>>{
+              Headers.contentTypeHeader: <String>['application/json'],
+            },
+          ),
+        );
+      final MoodleHttpClient client = MoodleHttpClient(dio: dio);
+
+      await expectLater(
+        client.getSiteInfo('tok'),
+        throwsA(const MoodleFailure(MoodleFailureKind.networkUnavailable)),
+      );
+    }
+  });
+
+  test('maps TlsException / HandshakeException to tlsOrHostRejected', () async {
+    for (final DioExceptionType type in <DioExceptionType>[
+      DioExceptionType.unknown,
+      DioExceptionType.connectionError,
+    ]) {
+      final Dio dio = Dio()
+        ..httpClientAdapter = _ThrowingAdapter(
+          (RequestOptions options) => DioException(
+            requestOptions: options,
+            type: type,
+            error: const HandshakeException('CERTIFICATE_VERIFY_FAILED'),
+          ),
+        );
+      final MoodleHttpClient client = MoodleHttpClient(dio: dio);
+
+      await expectLater(
+        client.getSiteInfo('tok'),
+        throwsA(const MoodleFailure(MoodleFailureKind.tlsOrHostRejected)),
+      );
+    }
+  });
+}
+
+class _ThrowingAdapter implements HttpClientAdapter {
+  _ThrowingAdapter(this.buildError);
+
+  final Object Function(RequestOptions options) buildError;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async => throw buildError(options);
+
+  @override
+  void close({bool force = false}) {}
 }

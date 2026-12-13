@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/mail/data/enough_mail_gateway.dart';
@@ -226,9 +226,8 @@ void main() {
       greeting: capabilities,
     );
 
-    await _gateway(
-      server,
-    ).moveMessage(_credentials, id: '7', targetPath: 'Archiv');
+    await _gateway(server)
+        .moveMessage(_credentials, id: '7', targetPath: 'Archiv');
 
     expect(
       server.receivedCommands.any(
@@ -244,9 +243,8 @@ void main() {
       greeting: capabilities,
     );
 
-    await _gateway(
-      server,
-    ).moveMessage(_credentials, id: '7', targetPath: 'Archiv');
+    await _gateway(server)
+        .moveMessage(_credentials, id: '7', targetPath: 'Archiv');
 
     expect(_sent(server, 'UID COPY'), isTrue);
     expect(_sent(server, 'UID EXPUNGE'), isTrue);

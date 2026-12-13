@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:io';
@@ -26,6 +26,19 @@ void main() {
         appSecureStorage().iOptions.accessibility,
         appKeychainAccessibility,
       );
+    });
+
+    // flutter_secure_storage's Android default deletes a key whose read
+    // fails and hands back `null`. A single Keystore hiccup then read as "no
+    // key", and the encrypted box under it (request status links, contact
+    // cards, attachments) was discarded for good. The read must fail
+    // instead, so the box reports the storage as unavailable and keeps it.
+    test('a failed Android read is reported, never answered by deleting', () {
+      final Map<String, String> android = appSecureStorage().aOptions.toMap();
+
+      expect(android['resetOnError'], 'false');
+      // A Keystore algorithm change still moves the data over.
+      expect(android['migrateOnAlgorithmChange'], 'true');
     });
 
     // A source guard rather than a behavioural one: the defect this replaces

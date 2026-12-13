@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/contact_card/contact_card.dart';
@@ -24,9 +24,8 @@ void main() {
         original.encode(),
         size: 640,
       );
-      final barcode = await const BarcodeReader(
-        formats: {BarcodeFormat.qrCode},
-      ).read(png);
+      final barcode = await const BarcodeReader(formats: {BarcodeFormat.qrCode})
+          .read(png);
       expect(barcode, isNotNull);
       final scanned = ContactCard.decode(barcode!.text);
       expect(scanned.fields, original.fields);

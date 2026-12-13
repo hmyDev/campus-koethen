@@ -1,4 +1,4 @@
-# Campus Köthen — MVP-Definition
+# Campi Anhalt — MVP-Definition
 
 Stand: 25.08.2026 · Status: **in Entwicklung, nicht veröffentlicht**
 
@@ -8,7 +8,7 @@ Stand: 25.08.2026 · Status: **in Entwicklung, nicht veröffentlicht**
 
 **Deutsch**
 
-> Campus Köthen ist keine offizielle App der Hochschule Anhalt. Die App wird von Erik Engler über
+> Campi Anhalt ist keine offizielle App der Hochschule Anhalt. Die App wird von Erik Engler über
 > die App Stores bereitgestellt. Das Campus-Backend und die redaktionellen Inhalte
 > werden von der rechtlich selbstständigen
 > Studierendenschaft der Hochschule Anhalt betrieben. Die Hochschule Anhalt selbst ist weder
@@ -16,7 +16,7 @@ Stand: 25.08.2026 · Status: **in Entwicklung, nicht veröffentlicht**
 
 **English**
 
-> Campus Köthen is not an official Hochschule Anhalt app. The app is distributed
+> Campi Anhalt is not an official Hochschule Anhalt app. The app is distributed
 > through app stores by Erik Engler. The Campus backend and editorial content are operated by the
 > legally independent student body of Hochschule Anhalt.
 > Hochschule Anhalt itself neither develops nor operates the app.
@@ -30,8 +30,8 @@ Seiten der App.
 
 |                            |                                                                                                   |
 | -------------------------- | ------------------------------------------------------------------------------------------------- |
-| Projektname                | Campus Köthen App                                                                                 |
-| Sichtbarer App-Name        | Campus Köthen                                                                                     |
+| Projektname                | Campi Anhalt App                                                                                  |
+| Sichtbarer App-Name        | Campi Anhalt                                                                                      |
 | Bundle-ID / Application ID | Android `erikengler.campuskoethen`, iOS `campus-koethen` (Store-Kennungen, nicht ändern)          |
 | PROD-Domains               | API `campus-koethen-api.sturahsa.de`, CMS `koethen-cms.sturahsa.de`, Anträge `antrag.sturahsa.de` |
 | Lizenz                     | `AGPL-3.0-only`                                                                                   |
@@ -42,7 +42,7 @@ Seiten der App.
 
 ## 2. Zielgruppe und Nutzen
 
-Studierende am Campus Köthen erhalten in einer App:
+Studierende an den Standorten Köthen, Bernburg und Dessau erhalten mit Campi Anhalt in einer App:
 
 1. **News** aus mehreren, frei wählbaren redaktionellen Kanälen.
 2. **Kalender**, der Stundenplan, öffentliche Campus-Kalender und Moodle-Deadlines in einer
@@ -222,14 +222,17 @@ gebaut.
 
 - News entstehen ausschließlich in Strapi und werden über Draft & Publish veröffentlicht.
 - Eine News kann mehreren Kanälen zugeordnet sein und erscheint dennoch **nur einmal** in der Liste.
-- Startkanäle: `campus-news` („Campus News“) und `fb5-news` („FB5 News“), beide
-  `defaultSubscribed = true`.
+- Startkanäle: `campus-news` („Campus News“) und `fb5-news` („FB5 News“), beide standardmäßig
+  abonniert.
 - Ein **neuer Kanal in Strapi erscheint ohne Flutter-Codeänderung** in der App.
-- `defaultSubscribed` wird pro Kanal **genau einmal** ausgewertet — beim erstmaligen Auftauchen.
-  Bewusst deaktivierte Kanäle bleiben deaktiviert, auch über App-Neustarts hinweg.
+- Jeder Kanal wird beim erstmaligen Auftauchen **genau einmal** angewählt; `defaultSubscribed`
+  bleibt zur Kompatibilität im DTO, wird aber nicht mehr ausgewertet. Bewusst deaktivierte Kanäle
+  bleiben deaktiviert, auch über App-Neustarts hinweg.
 - Sind **alle** Kanäle deaktiviert, zeigt die App einen klaren Empty State und lädt **nicht**
   stillschweigend „alle News“.
-- Inaktive Kanäle verschwinden aus der Auswahl, ohne gespeicherte Präferenzen zu beschädigen.
+- Inaktive Kanäle verschwinden aus der Auswahl, ohne gespeicherte Präferenzen zu beschädigen. Die
+  gespeicherte Auswahl behält einen gewählten Kanal oder Kalender, solange er fehlt; kehrt er zurück,
+  ist er wieder gewählt. Gezählt und angefragt werden nur aktuell angebotene Quellen.
 - Beendete Event-Beiträge blenden Feed und Kanalseiten standardmäßig aus — nach derselben
   Sichtbarkeitsregel wie die Event-Übersicht (`event_visibility.dart`), damit beide nie
   widersprechen. Normale Beiträge werden nie ausgeblendet. Am Ende der geladenen Liste (und im
@@ -318,8 +321,9 @@ gebaut.
   Daten und wird nie an das Backend übertragen.
 - Eine neue Quelle bedeutet: ein Wert in `CalendarSource`, ein Mapper und eine Verdrahtung im
   Aggregator. Mehr nicht.
-- **Kalenderauswahl:** `defaultSubscribed` wird pro Slug **genau einmal** ausgewertet — beim
-  erstmaligen Auftauchen. Bewusst deaktivierte Kalender bleiben deaktiviert; ein Backend-Update
+- **Kalenderauswahl:** Öffentliche Kalender folgen der gemeinsamen Kanalauswahl; ein Kanal wird
+  beim erstmaligen Auftauchen **genau einmal** angewählt, `defaultSubscribed` wird nicht mehr
+  ausgewertet. Bewusst deaktivierte Kalender bleiben deaktiviert; ein Backend-Update
   überschreibt die Auswahl nie; keine Auswahl bedeutet keine öffentlichen Termine, niemals „alle".
 - Ein neuer öffentlicher Kalender erscheint **ohne App- und ohne Backend-Änderung**, sobald er in
   Strapi veröffentlicht und einmal erfolgreich synchronisiert wurde.
@@ -366,10 +370,11 @@ Gemeinsame, nicht verhandelbare Regeln für E-Mail, Noten, Moodle, Nextcloud und
   bleibt bestehen. Beim Mailkonto wird Erfolg erst
   nach bestätigter Abwesenheit der persistenten Artefakte gemeldet; ein Teilfehler bleibt gesperrt
   und kann wiederholt werden. Dies ist keine forensische Secure-Erase-Zusage für Flash oder Backups.
-- „Hochschulzugang vollständig löschen“ trennt alle Dienste zuerst und entfernt die zentrale
-  Identität zuletzt. Scheitert ein Dienst oder der sichere Löschvorgang, wird kein voller Erfolg
-  gemeldet; die Identität bleibt für den Retry erhalten. Passwortänderungen werden über
-  „Zugangsdaten aktualisieren“ erneut gegen einen ausgewählten Dienst validiert.
+- „Hochschulzugang vollständig löschen“ trennt alle Dienste einschließlich der Talk-Chats zuerst
+  und entfernt die zentrale Identität zuletzt. Scheitert ein Dienst oder der sichere Löschvorgang,
+  wird kein voller Erfolg gemeldet; die Identität bleibt für den Retry erhalten.
+  Passwortänderungen werden über „Zugangsdaten aktualisieren“ erneut gegen einen ausgewählten
+  Dienst validiert.
 
 Dienstspezifisch:
 
@@ -543,6 +548,16 @@ werden:
     Talk-Login und Widerruf, Verzeichnis, Beitritt, Chat, Erstellen mit Regeln und zweitem
     Moderator, Tags bearbeiten, Melden, Hintergrundhinweis. Offen sind außerdem der
     Feedback-Bereich „Gruppe melden“ im Gremiensystem sowie Kategorien und Rollenrechte in Strapi.
+11. **App-Store-Datenschutzangaben** — welche Daten im Sinne von Apple als „erhoben“ gelten
+    (etwa Name und Text im Feedback an das Gremiensystem, Reaktionen und Abstimmungen mit der
+    zufälligen Installationskennung) und wie sie im Privacy-Manifest
+    (`NSPrivacyCollectedDataTypes`) und in App Store Connect anzugeben sind. Die
+    Privacy-Manifeste von App und Widget deklarieren bisher nur die Gründe für `UserDefaults`
+    und `NSPrivacyTracking = false`.
+12. **Exportkontrolle (iOS)** — `ITSAppUsesNonExemptEncryption` ist bewusst nicht gesetzt. Die App
+    nutzt nicht nur die Verschlüsselung des Betriebssystems: TLS aus Dart läuft über das in Flutter
+    gebündelte BoringSSL, lokale Daten verschlüsselt hive_ce mit AES in Dart. Ob die Ausnahmen der
+    Exportkontrolle greifen, wird vor dem Setzen des Schlüssels geklärt.
 
 Der About-Screen verlinkt den [Quellcode](https://github.com/Leviora-Studio/campus-koethen) unter AGPL-3.0-only.
 

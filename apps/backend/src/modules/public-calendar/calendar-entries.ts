@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { isAllowedAttachmentType, isAllowedMediaType, publicMediaUrl } from '../media/media.path';
+import { safeHttpsUrl } from '../../common/validation/safe-url';
+import { canonicalAttachmentType, isAllowedMediaType, publicMediaUrl } from '../media/media.path';
+import { allDayMarkers, campusDayStart, campusToday } from '../../common/time/campus-date';
 import { computeEventKey } from './public-calendar.service';
 import { PublicCalendarEventDto } from './public-calendar.types';
 
@@ -16,7 +18,10 @@ const zone = z
   });
 const link = z.object({
   label: z.string().min(1).max(160),
-  url: z.string().url().max(2048).startsWith('https://'),
+  url: z
+    .string()
+    .max(2048)
+    .refine((value) => safeHttpsUrl(value) !== null),
 });
 const media = z.object({
   url: z.string(),
@@ -70,12 +75,13 @@ export function parseEditorialEntry(
     links: v.links ?? [],
     attachments: (v.attachments ?? []).flatMap((file) => {
       const url = publicMediaUrl(file.url);
-      return url && isAllowedAttachmentType(file.mime ?? null)
+      const mimeType = canonicalAttachmentType(file.mime ?? null);
+      return url && mimeType
         ? [
             {
               url: url.replace('/media/uploads/', '/media/files/'),
               name: file.name ?? '',
-              mimeType: file.mime ?? 'application/octet-stream',
+              mimeType,
             },
           ]
         : [];
@@ -83,14 +89,36 @@ export function parseEditorialEntry(
   };
 }
 
+const DAY_MS = 86_400_000;
+
+/**
+ * The civil date an all-day boundary stands for, as a UTC-midnight marker.
+ *
+ * A UTC-midnight value already is such a marker (Google, editorial calendar
+ * entries) and is kept. Any other instant is a Berlin time — an event post's
+ * 00:00 arrives as 22:00Z/23:00Z the evening before, whose UTC date was a day
+ * early — and is read as the Berlin day it falls on. An end inside its day
+ * (23:59) includes that day; an end at a Berlin midnight is exclusive already.
+ */
+function civilBoundary(value: Date, end: boolean): Date {
+  const marker = new Date(
+    Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()),
+  );
+  if (marker.getTime() === value.getTime()) return value;
+  const day = campusToday(value);
+  const civil = new Date(`${day}T00:00:00.000Z`);
+  if (!end || campusDayStart(day).getTime() === value.getTime()) return civil;
+  return new Date(civil.getTime() + DAY_MS);
+}
+
 /** All-day dates are civil dates; a missing/zero end means one full day. */
 export function calendarPeriod(start: string, end: string, allDay: boolean) {
   let from = new Date(start),
     to = new Date(end);
   if (allDay) {
-    from = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate()));
-    to = new Date(Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), to.getUTCDate()));
-    if (to <= from) to = new Date(from.getTime() + 86_400_000);
+    from = civilBoundary(from, false);
+    to = civilBoundary(to, true);
+    if (to <= from) to = new Date(from.getTime() + DAY_MS);
   }
   return { start: from.toISOString(), end: to.toISOString() };
 }
@@ -117,5 +145,26 @@ export function mergeCalendarEntries(entries: PublicCalendarEventDto[]): PublicC
   }
   return [...kept.values()].sort(
     (a, b) => a.start.localeCompare(b.start) || a.id.localeCompare(b.id),
+  );
+}
+
+/** Whether an entry falls within [from, to]: a timed one by its instants, an all-day one by its civil days. */
+export function overlapsCampusRange(
+  entry: Pick<PublicCalendarEventDto, 'start' | 'end' | 'allDay'>,
+  from: Date,
+  to: Date,
+): boolean {
+  if (!entry.allDay) {
+    const startMs = Date.parse(entry.start);
+    const endMs = Date.parse(entry.end);
+    return (
+      startMs <= to.getTime() &&
+      (endMs > from.getTime() || (startMs === endMs && startMs >= from.getTime()))
+    );
+  }
+  const days = allDayMarkers(from, to);
+  return (
+    Date.parse(entry.start) < days.endExclusive.getTime() &&
+    Date.parse(entry.end) > days.start.getTime()
   );
 }

@@ -1,4 +1,4 @@
-# Campus Koethen production environment on sturahsa.de
+# Campi Anhalt production environment on sturahsa.de
 # This committed file intentionally contains all non-secret production values.
 # Copy it to `.env` on the production VPS, fill the empty credentials there,
 # and never commit the resulting `.env`.
@@ -13,8 +13,6 @@
 COMPOSE_PROJECT_NAME=campus-koethen-production
 CONTAINER_PLATFORM=linux/amd64
 RESTART_POLICY=unless-stopped
-DOCKER_LOG_MAX_SIZE=4m
-DOCKER_LOG_MAX_FILES=1
 
 CMS_IMAGE_REPOSITORY=ghcr.io/leviora-studio/campus-koethen/cms
 BACKEND_IMAGE_REPOSITORY=ghcr.io/leviora-studio/campus-koethen/backend
@@ -47,7 +45,7 @@ DOCS_ENABLED=true
 CMS_CORS_ALLOWED_ORIGINS=https://koethen-cms.sturahsa.de
 
 # --- PostgreSQL -------------------------------------------------------------
-POSTGRES_IMAGE=postgres:16.16-alpine
+POSTGRES_IMAGE=postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
 POSTGRES_CONTAINER_PORT=5432
 POSTGRES_ADMIN_USERNAME=campus_admin
 POSTGRES_ADMIN_DATABASE=postgres
@@ -77,8 +75,8 @@ STRAPI_DEFAULT_LOCALE=de
 STRAPI_TELEMETRY_DISABLED=true
 SEED_DEMO_CONTENT=false
 
-# Maximum size of one uploaded CMS file: 25 MiB.
-UPLOAD_SIZE_LIMIT_BYTES=26214400
+# Maximum size of one uploaded CMS file: 12 MiB, what the API media proxy serves.
+UPLOAD_SIZE_LIMIT_BYTES=12582912
 
 CMS_DATABASE_POOL_MIN=2
 CMS_DATABASE_POOL_MAX=10
@@ -111,6 +109,11 @@ STRAPI_RETRY_ATTEMPTS=2
 # daylight-saving transitions.
 WORKER_TIME_ZONE=Europe/Berlin
 
+# Days a sync run's record is kept (the runs are the only diagnostics; there
+# are no logs). The newest successful run of each source is always kept.
+SYNC_RUN_RETENTION_DAYS=30
+SYNC_RUN_RETENTION_CRON="50 3 * * *"
+
 # Synthetic rows and the global user-test disclosure must stay off in PROD.
 USER_TEST_DATA_ENABLED=false
 
@@ -140,12 +143,12 @@ WEBUNTIS_HTTP_TIMEOUT_MS=20000
 WEBUNTIS_RETRY_ATTEMPTS=3
 WEBUNTIS_REQUEST_SPACING_MS=1500
 WEBUNTIS_MAX_RESPONSE_BYTES=16000000
-WEBUNTIS_GROUP_SYNC_CRON="0 * * * *"
-WEBUNTIS_ENTRY_SYNC_CRON="0 * * * *"
+WEBUNTIS_GROUP_SYNC_CRON="0 2 * * *"
+WEBUNTIS_ENTRY_SYNC_CRON="15 2 * * *"
 WEBUNTIS_SYNC_ON_BOOT=true
 WEBUNTIS_LOOKBACK_DAYS=7
 WEBUNTIS_LOOKAHEAD_DAYS=28
-WEBUNTIS_STALE_AFTER_MINUTES=180
+WEBUNTIS_STALE_AFTER_MINUTES=1800
 
 # --- Hochschulsport (anny.co, public Customer API, no token) ---------------
 # Public course list of the university sports programme, read by the worker
@@ -166,6 +169,17 @@ SPORTS_STALE_AFTER_MINUTES=1440
 # Neutral User-Agent without person or project data.
 SPORTS_USER_AGENT=course-list-sync
 
+# --- Post engagement --------------------------------------------------------
+# Once a night the worker removes the reactions and poll votes of posts Strapi
+# no longer publishes. It deletes only on a complete, non-empty post list.
+POST_ENGAGEMENT_CLEANUP_ENABLED=true
+POST_ENGAGEMENT_CLEANUP_CRON="40 3 * * *"
+# A post takes at most this many reactions, and each of its polls this many
+# votes. Installation IDs are chosen by the client; the ceiling bounds the rows
+# any client can add. It counts installations, not addresses, so students
+# behind one campus NAT address are not limited by it.
+POST_ENGAGEMENT_MAX_PER_POST=10000
+
 # --- Public Google calendars via public ICS -------------------------------
 # No Google credential is required. Public calendar definitions are maintained
 # in Strapi. The backend constructs the fixed public Google ICS feed itself.
@@ -182,12 +196,16 @@ PUBLIC_CALENDAR_MAX_OCCURRENCES=10000
 PUBLIC_CALENDAR_MAX_OCCURRENCES_PER_EVENT=750
 PUBLIC_CALENDAR_MAX_SCANNED_OCCURRENCES=250000
 PUBLIC_CALENDAR_MAX_TEXT_LENGTH=2000
+PUBLIC_CALENDAR_MAX_PARSE_MS=15000
 PUBLIC_CALENDAR_LOOKBACK_DAYS=30
 PUBLIC_CALENDAR_LOOKAHEAD_DAYS=180
 PUBLIC_CALENDAR_STALE_AFTER_MINUTES=720
+# Hours Google may keep refusing a feed (403/404/410) before its events are
+# deleted; until then they stay served as stale. 0 deletes on the first refusal.
+PUBLIC_CALENDAR_REVOCATION_GRACE_HOURS=24
 PUBLIC_CALENDAR_FALLBACK_TIME_ZONE=Europe/Berlin
-PUBLIC_CALENDAR_USER_AGENT="CampusKoethen/1.3.1 (+https://campus-koethen-api.sturahsa.de)"
-PUBLIC_CALENDAR_API_MAX_CALENDARS=50
+PUBLIC_CALENDAR_USER_AGENT="CampiAnhalt/2.0.3 (+https://campus-koethen-api.sturahsa.de)"
+PUBLIC_CALENDAR_API_MAX_CALENDARS=100
 PUBLIC_CALENDAR_API_MAX_RANGE_DAYS=120
 PUBLIC_CALENDAR_API_MAX_EVENTS=2000
 

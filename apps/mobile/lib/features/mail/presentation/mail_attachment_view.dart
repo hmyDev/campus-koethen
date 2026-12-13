@@ -1,19 +1,22 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
 
 import '../../../core/documents/app_document.dart';
 import '../../../core/documents/document_share_service.dart';
+import '../../../core/documents/share_document_action.dart';
 import '../../../core/documents/document_viewer_screen.dart';
+import '../../../core/images/bounded_image.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_dimensions.dart';
 import '../../../l10n/l10n.dart';
 import '../domain/mail_failure.dart';
+import '../domain/mail_image_source.dart';
 import '../domain/mail_message.dart';
 import 'mail_error_messages.dart';
 
@@ -81,9 +84,8 @@ class _MailAttachmentViewState extends State<MailAttachmentView> {
         final String message = error is MailFailure
             ? mailFailureMessage(l10n, error)
             : l10n.mailAttachmentDownloadFailed;
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(message)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
         return;
       } finally {
         if (mounted) setState(() => _downloading = false);
@@ -132,8 +134,11 @@ class _MailAttachmentViewState extends State<MailAttachmentView> {
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 IconButton(
-                  onPressed: () =>
-                      _shareService.share(_asDocument(_attachment)),
+                  onPressed: () => shareDocument(
+                    context,
+                    _shareService,
+                    _asDocument(_attachment),
+                  ),
                   tooltip: l10n.mailAttachmentShare,
                   icon: const Icon(AppIcons.ios_share),
                 ),
@@ -187,6 +192,10 @@ class _FileBadge extends StatelessWidget {
     Widget icon(IconData data) =>
         Icon(data, size: AppSizes.iconSmall, color: colors.onPrimaryContainer);
     final Uint8List? bytes = attachment.isImage ? attachment.bytes : null;
+    // A picture too large to decode for a thumbnail keeps its icon.
+    final Uint8List? thumbnail = bytes != null && mailThumbnailAllowed(bytes)
+        ? bytes
+        : null;
     return ExcludeSemantics(
       child: SizedBox.square(
         dimension: AppSizes.listAvatar,
@@ -194,17 +203,19 @@ class _FileBadge extends StatelessWidget {
           borderRadius: BorderRadius.circular(AppRadius.badge),
           child: ColoredBox(
             color: colors.primaryContainer,
-            child: bytes != null
-                ? Image.memory(
-                    bytes,
+            child: thumbnail != null
+                ? Image(
+                    image: boundedMemoryImage(
+                      thumbnail,
+                      cacheWidth: _thumbnailPixels(context),
+                      maxPixels: mailThumbnailPixelLimit(thumbnail),
+                    ),
                     fit: BoxFit.cover,
-                    cacheWidth: _thumbnailPixels(context),
-                    errorBuilder:
-                        (
-                          BuildContext context,
-                          Object error,
-                          StackTrace? stackTrace,
-                        ) => icon(AppIcons.broken_image_outlined),
+                    errorBuilder: (
+                      BuildContext context,
+                      Object error,
+                      StackTrace? stackTrace,
+                    ) => icon(AppIcons.broken_image_outlined),
                   )
                 : icon(
                     attachment.isImage

@@ -1,37 +1,20 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:typed_data';
 
 import 'nextcloud_account.dart';
+import 'nextcloud_entry.dart';
 import 'nextcloud_profile.dart';
 
 /// The app's own folder in the account's files; "ZZ" keeps it at the end
 /// of the alphabetical list, out of the way of the person's own folders.
-const contactImageParent = '/ZZ-Campus App';
+const contactImageParent = '/ZZ-Campi Anhalt';
 const contactImageDirectory = '$contactImageParent/Freigegebene Bilder';
-
-/// Where a shared copy lives. Copies stay where they were made: revoking
-/// and deleting them uses the folder recorded with them.
-enum ContactImageFolder {
-  /// The first versions' folder.
-  legacy('/Campus Koethen Kontaktbilder'),
-
-  /// The hidden folder of the version before "ZZ-Campus App".
-  hidden('/.Campus App/Freigegebene Bilder'),
-  shared(contactImageDirectory);
-
-  const ContactImageFolder(this.path);
-
-  final String path;
-}
 
 const maxContactImageBytes = 2 * 1024 * 1024;
 
-String? contactImageEtag(Object? value) =>
-    value is String && RegExp(r'^"[\x21\x23-\x7e]{1,128}"$').hasMatch(value)
-    ? value
-    : null;
+String? contactImageEtag(Object? value) => strongEtag(value);
 
 bool isContactImageName(String name) =>
     name.length == 49 &&
@@ -126,7 +109,6 @@ abstract interface class NextcloudContactImages {
     NextcloudCredential account,
     String filename, {
     String? expectedEtag,
-    ContactImageFolder folder = ContactImageFolder.shared,
   });
   Future<Uint8List> downloadContactImage(Uri link);
 }

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/timetable/data/timetable_models.dart';
@@ -156,9 +156,11 @@ void main() {
       first['lessonInfo'] = ' P1 ';
       first['note'] = 'Getrennte Notiz';
 
-      final TimetableEntry parsed = Timetable.fromJson(
-        json,
-      )!.days.first.entries.first;
+      final TimetableEntry parsed = Timetable.fromJson(json)!
+          .days
+          .first
+          .entries
+          .first;
       expect(parsed.lessonInfo, ' P1 ');
       expect(parsed.note, 'Getrennte Notiz');
     });

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:typed_data';
@@ -108,27 +108,30 @@ void main() {
     },
   );
 
-  test('revocation and retry keep the folder of an older share', () async {
-    final record = ContactImageRecord(
-      owner: 'demo',
-      filename: 'contact-card-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png',
-      folder: ContactImageFolder.legacy,
-      expiry: ContactImageExpiry.afterCreation(now),
-      shareId: 7,
-    );
-    await journal.putImage(record);
-    cloud.failDelete = true;
-    await expectLater(service.remove(record), throwsA(isA<NextcloudFailure>()));
-    expect(journal.entries.single.folder, ContactImageFolder.legacy);
-    cloud.failDelete = false;
-    await service.cleanup();
-    expect(cloud.events, ['revoke', 'delete', 'delete']);
-    expect(cloud.deletedFolders, [
-      ContactImageFolder.legacy,
-      ContactImageFolder.legacy,
-    ]);
-    expect(journal.entries, isEmpty);
-  });
+  test(
+    'a logout that has only begun stops the publication before the share',
+    () async {
+      // The logout ends the session at once and moves to the next one only
+      // after it has revoked on the server; no public link may appear between.
+      var ended = false;
+      service = ContactImageService(
+        cloud: cloud,
+        journal: journal,
+        readCredential: () async => current,
+        sessionGeneration: () => generation,
+        isSessionCurrent: (int session) => session == generation && !ended,
+        now: () => now,
+      );
+      cloud.onUpload = () => ended = true;
+
+      await expectLater(
+        service.publish(Uint8List(1)),
+        throwsA(const NextcloudFailure(NextcloudFailureKind.notConnected)),
+      );
+      expect(cloud.events, ['upload']);
+      expect(journal.entries.single.expiry, isNull, reason: 'left for cleanup');
+    },
+  );
 
   test(
     'confirmed early removal revokes share and retries the copy deletion',
@@ -174,7 +177,6 @@ class _Journal implements ContactImageJournal {
 
 class _Cloud implements NextcloudContactImages {
   final events = <String>[];
-  final deletedFolders = <ContactImageFolder>[];
   NextcloudFailureKind? uploadFailure;
   bool failShare = false;
   bool failDelete = false;
@@ -222,10 +224,8 @@ class _Cloud implements NextcloudContactImages {
     NextcloudCredential account,
     String filename, {
     String? expectedEtag,
-    ContactImageFolder folder = ContactImageFolder.shared,
   }) async {
     events.add('delete');
-    deletedFolders.add(folder);
     if (failDelete) throw const NextcloudFailure(NextcloudFailureKind.timeout);
   }
 

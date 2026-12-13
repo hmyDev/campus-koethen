@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -8,7 +8,7 @@ import 'package:campus_koethen/app/app_routes.dart';
 import 'package:campus_koethen/features/calendar/home_widget/calendar_home_widget_gateway.dart';
 import 'package:campus_koethen/features/calendar/home_widget/calendar_home_widget_host.dart';
 import 'package:campus_koethen/features/calendar/home_widget/calendar_home_widget_payload.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
@@ -16,6 +16,25 @@ import '../../support/pump_app.dart';
 
 void main() {
   final uri = Uri.parse('campuskoethen://calendar?homeWidget=1');
+
+  test('a launch URL with an undecodable query is no widget launch', () {
+    // Any website (iOS) or app (Android) can open a campuskoethen:// URL, and
+    // the router asks this question in its redirect: it must answer, not
+    // throw, when the query holds bytes that are not UTF-8.
+    for (final String outside in <String>[
+      'campuskoethen://calendar?homeWidget=%FF',
+      'campuskoethen://calendar?%E4=1&homeWidget=1',
+      'campuskoethen://calendar?x=%C3',
+    ]) {
+      expect(
+        isCalendarHomeWidgetLaunch(Uri.parse(outside)),
+        isFalse,
+        reason: outside,
+      );
+    }
+    expect(isCalendarHomeWidgetLaunch(uri), isTrue);
+    expect(isCalendarHomeWidgetLaunch(null), isFalse);
+  });
 
   for (final coldStart in [true, false]) {
     testWidgets(

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
@@ -345,9 +345,8 @@ void main() {
         // Body cached, header index empty — a partially written cache.
         await cache.saveMessage(orphan);
 
-        final MailMessageHeader hit = (await cache.searchHeaders(
-          'rechnung',
-        )).single;
+        final MailMessageHeader hit = (await cache.searchHeaders('rechnung'))
+            .single;
         expect(hit.id, '8');
         expect(hit.subject, orphan.subject);
         expect(hit.from.email, orphan.from.email);
@@ -712,9 +711,9 @@ void main() {
         expect((await cache.stats()).bodyCount, 1);
         final Map<String, dynamic> search =
             jsonDecode((await box.read('search.v1'))!) as Map<String, dynamic>;
-        final Map<String, dynamic> metadata =
-            jsonDecode((await box.read('metadata.v1'))!)
-                as Map<String, dynamic>;
+        final Map<String, dynamic> metadata = jsonDecode(
+          (await box.read('metadata.v1'))!,
+        ) as Map<String, dynamic>;
         expect(search.keys, <String>['2']);
         expect(metadata.keys, <String>['2']);
       },

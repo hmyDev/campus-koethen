@@ -1,6 +1,8 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
+import '../../../core/text/truncate.dart';
+import '../../../core/time/unix_time.dart';
 import '../domain/community_flags.dart';
 import '../domain/talk_capabilities.dart';
 import '../domain/talk_failure.dart';
@@ -97,7 +99,7 @@ TalkCapabilities parseCapabilities(Object? data) {
     chatMaxLength: maxLength != null && maxLength > 0 ? maxLength : 32000,
     canCreate: _bool(conversations['can-create'], fallback: true),
     attachmentsAllowed: _bool(attachments['allowed'], fallback: true),
-    attachmentsFolder: _validFolder(folder) ? folder : '/Talk',
+    attachmentsFolder: isValidTalkAttachmentsFolder(folder) ? folder : '/Talk',
     notificationsAvailable: notifications,
     hasUserStatus: status.hasUserStatus,
     userStatusEmoji: status.userStatusEmoji,
@@ -162,7 +164,7 @@ DateTime? _statusClearAt(Object? raw) {
   final int? seconds = _int(raw);
   return seconds == null || seconds <= 0
       ? null
-      : DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+      : dateTimeFromUnixSeconds(seconds, isUtc: true);
 }
 
 String? _predefinedId(Object? raw) {
@@ -209,8 +211,11 @@ TalkStatusClear _clearAfter(Map<String, Object?>? raw) {
   };
 }
 
-bool _validFolder(String folder) {
-  if (!folder.startsWith('/') || folder.length < 2) return false;
+/// Whether [folder] is the Talk folder or lies below it. The server's
+/// suggestion (a user setting) may point anywhere in the account, but uploads
+/// are only allowed under `/Talk` (AGENTS.md §2) — anything else is refused.
+bool isValidTalkAttachmentsFolder(String folder) {
+  if (folder != '/Talk' && !folder.startsWith('/Talk/')) return false;
   return folder
       .substring(1)
       .split('/')
@@ -263,8 +268,9 @@ TalkRoom? _tryRoom(Object? raw, {required String selfUserId}) {
     unreadMention:
         _bool(room['unreadMention']) || _bool(room['unreadMentionDirect']),
     lastActivity: lastActivity != null && lastActivity > 0
-        ? DateTime.fromMillisecondsSinceEpoch(lastActivity * 1000, isUtc: true)
+        ? dateTimeFromUnixSeconds(lastActivity, isUtc: true)
         : null,
+    lastMessageId: lastMessage == null ? null : _int(lastMessage['id']),
     lastMessagePreview: lastMessage == null ? null : _previewOf(lastMessage),
     lastReadMessage: _int(room['lastReadMessage']) ?? 0,
     isFavorite: _bool(room['isFavorite']),
@@ -341,16 +347,32 @@ String? _previewOf(Map<String, Object?> message) {
     _mapOrNull(message['messageParameters']),
   ).trim();
   if (rendered.isEmpty) return null;
-  return rendered.length > 200 ? '${rendered.substring(0, 200)}…' : rendered;
+  return rendered.length > 200 ? '${truncateText(rendered, 200)}…' : rendered;
 }
 
 /// Replaces `{placeholder}` with the `name` of its rich object parameter.
+///
+/// `{actor}` is the person a sentence of Talk's own is about, not someone
+/// mentioned, so it gets no `@`. Talk sets such a sentence in a chat message
+/// in Markdown italics — "*{actor} shared a file which is no longer
+/// available*" for a shared file deleted since — and the app shows plain
+/// text, so those asterisks are dropped. Asterisks a person typed stay.
 String renderRichText(String text, Map<String, Object?>? parameters) {
   if (parameters == null || parameters.isEmpty) return text;
-  return text.replaceAllMapped(RegExp(r'\{([A-Za-z0-9_\-]+)\}'), (Match m) {
-    final Map<String, Object?>? parameter = _mapOrNull(parameters[m.group(1)]);
+  final String template =
+      parameters.containsKey('actor') &&
+          text.length > 2 &&
+          text.startsWith('*{actor}') &&
+          text.endsWith('*') &&
+          !text.endsWith('**')
+      ? text.substring(1, text.length - 1)
+      : text;
+  return template.replaceAllMapped(RegExp(r'\{([A-Za-z0-9_\-]+)\}'), (Match m) {
+    final String key = m.group(1)!;
+    final Map<String, Object?>? parameter = _mapOrNull(parameters[key]);
     final String? name = _string(parameter?['name'], max: 1000);
     if (name == null) return m.group(0)!;
+    if (key == 'actor') return name;
     final String? type = _string(parameter?['type'], max: 50);
     return switch (type) {
       'user' || 'guest' || 'user-group' || 'group' || 'call' => '@$name',
@@ -371,10 +393,21 @@ const Set<String> _updatingSystemMessages = <String>{
 
 /// Messages of one chat answer: new ones and updates of earlier ones.
 class ParsedChat {
-  const ParsedChat({required this.messages, required this.updates});
+  const ParsedChat({
+    required this.messages,
+    required this.updates,
+    this.received = 0,
+    this.clearedBefore,
+  });
 
   final List<TalkMessage> messages;
   final List<TalkMessage> updates;
+
+  /// Entries in the answer, malformed ones included.
+  final int received;
+
+  /// The id of the newest "history cleared" message in the answer.
+  final int? clearedBefore;
 }
 
 /// `GET /reaction/{token}/{messageId}`: emoji to the people who reacted.
@@ -413,10 +446,15 @@ ParsedChat parseChat(Object? data, {required String selfUserId}) {
   if (data is! List) throw _invalid;
   final List<TalkMessage> messages = <TalkMessage>[];
   final List<TalkMessage> updates = <TalkMessage>[];
+  int? clearedBefore;
   for (final Object? raw in data.take(500)) {
     final Map<String, Object?>? map = _mapOrNull(raw);
     if (map == null) continue;
     final String system = _string(map['systemMessage'], max: 100) ?? '';
+    if (system == 'history_cleared') {
+      final int? id = _int(map['id']);
+      if (id != null && id > (clearedBefore ?? 0)) clearedBefore = id;
+    }
     if (_updatingSystemMessages.contains(system)) {
       final TalkMessage? parent = tryParseMessage(
         map['parent'],
@@ -428,7 +466,12 @@ ParsedChat parseChat(Object? data, {required String selfUserId}) {
     final TalkMessage? message = tryParseMessage(map, selfUserId: selfUserId);
     if (message != null) messages.add(message);
   }
-  return ParsedChat(messages: messages, updates: updates);
+  return ParsedChat(
+    messages: messages,
+    updates: updates,
+    received: data.length,
+    clearedBefore: clearedBefore,
+  );
 }
 
 TalkMessage? tryParseMessage(Object? raw, {required String selfUserId}) {
@@ -440,6 +483,8 @@ TalkMessage? tryParseMessage(Object? raw, {required String selfUserId}) {
   final String actorType = _string(map['actorType'], max: 50) ?? '';
   final String actorId = _string(map['actorId'], max: 512) ?? '';
   if (id == null || id <= 0 || timestamp == null || text == null) return null;
+  final DateTime? sentAt = dateTimeFromUnixSeconds(timestamp, isUtc: true);
+  if (sentAt == null) return null;
   final Map<String, Object?>? parameters = _mapOrNull(map['messageParameters']);
   final String messageType = _string(map['messageType'], max: 50) ?? '';
   final String system = _string(map['systemMessage'], max: 100) ?? '';
@@ -521,10 +566,7 @@ TalkMessage? tryParseMessage(Object? raw, {required String selfUserId}) {
     id: id,
     actorId: actorId,
     authorName: _string(map['actorDisplayName'], max: 1000) ?? '',
-    timestamp: DateTime.fromMillisecondsSinceEpoch(
-      timestamp * 1000,
-      isUtc: true,
-    ),
+    timestamp: sentAt,
     text: renderRichText(text, parameters),
     kind: kind,
     isOwn: actorType == 'users' && actorId == selfUserId,
@@ -677,5 +719,5 @@ TalkPoll? tryParsePoll(Object? raw, {required String selfUserId}) {
 DateTime? _seconds(Object? raw) {
   final int? seconds = _int(raw);
   if (seconds == null || seconds <= 0) return null;
-  return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+  return dateTimeFromUnixSeconds(seconds, isUtc: true);
 }

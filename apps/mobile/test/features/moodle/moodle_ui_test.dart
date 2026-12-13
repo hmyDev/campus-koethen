@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -26,7 +26,7 @@ import 'package:campus_koethen/features/university_account/domain/university_ide
 import 'package:campus_koethen/core/theme/app_colors.dart';
 import 'package:campus_koethen/core/theme/app_icons.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -710,8 +710,7 @@ void _courseContentTests() {
           attachments: [
             MoodleFile(
               fileName: 'Demo.pdf',
-              fileUrl:
-                  'https://moodle.hs-anhalt.de/webservice/pluginfile.php/42/mod_forum/attachment/13/Demo.pdf',
+              fileUrl: 'https://moodle.hs-anhalt.de/webservice/pluginfile.php/42/mod_forum/attachment/13/Demo.pdf',
             ),
           ],
         ),
@@ -854,8 +853,7 @@ void _courseContentTests() {
             files: [
               MoodleFile(
                 fileName: 'index.html',
-                fileUrl:
-                    'https://moodle.hs-anhalt.de/webservice/pluginfile.php/99/mod_book/chapter/13/index.html',
+                fileUrl: 'https://moodle.hs-anhalt.de/webservice/pluginfile.php/99/mod_book/chapter/13/index.html',
                 bookChapterId: 13,
                 bookChapterTitle: 'Demo-Kapitel',
               ),
@@ -1159,6 +1157,75 @@ void _openInBrowserTests() {
     expect(launcher.opened, isEmpty);
   });
 
+  // A course editor's text, shown as Moodle's plain text of it: a long run
+  // with no place to break froze the app while it was laid out.
+  String longRun() => 'A' * (128 * 1024);
+  String shownRun(WidgetTester tester) =>
+      tester.widget<Text>(find.textContaining('AAAA')).data!;
+
+  testWidgets('a long description of a module is laid out with places to '
+      'break', (WidgetTester tester) async {
+    final String description = longRun();
+    await pumpCourse(
+      tester,
+      sections: <MoodleSection>[
+        MoodleSection(
+          name: 'Woche 1',
+          modules: <MoodleModule>[
+            MoodleModule(
+              id: 42,
+              instanceId: 23,
+              name: 'Beispielseite',
+              type: MoodleModuleType.page,
+              rawType: 'page',
+              description: description,
+            ),
+          ],
+        ),
+      ],
+    );
+
+    expect(shownRun(tester), contains('\u200b'));
+    expect(shownRun(tester).replaceAll('\u200b', ''), description);
+  });
+
+  testWidgets('a long introduction of a task is laid out with places to '
+      'break', (WidgetTester tester) async {
+    final String intro = longRun();
+    await pumpCourse(
+      tester,
+      sections: <MoodleSection>[
+        const MoodleSection(
+          name: 'Woche 1',
+          modules: <MoodleModule>[
+            MoodleModule(
+              id: 815,
+              instanceId: 50,
+              name: 'Demo-Aufgabe',
+              type: MoodleModuleType.assign,
+              rawType: 'assign',
+            ),
+          ],
+        ),
+      ],
+      assignments: <MoodleAssignment>[
+        MoodleAssignment(
+          id: 50,
+          courseId: 1,
+          name: 'Demo-Aufgabe',
+          cmid: 815,
+          intro: intro,
+          requiresSubmission: false,
+        ),
+      ],
+    );
+    await tester.tap(find.text('Demo-Aufgabe'));
+    await tester.pumpAndSettle();
+
+    expect(shownRun(tester), contains('\u200b'));
+    expect(shownRun(tester).replaceAll('\u200b', ''), intro);
+  });
+
   testWidgets('an assign module opens the task with its files in the app', (
     WidgetTester tester,
   ) async {
@@ -1190,8 +1257,7 @@ void _openInBrowserTests() {
           attachments: <MoodleFile>[
             MoodleFile(
               fileName: 'Skript.pdf',
-              fileUrl:
-                  'https://moodle.hs-anhalt.de/webservice/pluginfile.php/42/mod_assign/introattachment/0/Skript.pdf',
+              fileUrl: 'https://moodle.hs-anhalt.de/webservice/pluginfile.php/42/mod_assign/introattachment/0/Skript.pdf',
             ),
           ],
         ),

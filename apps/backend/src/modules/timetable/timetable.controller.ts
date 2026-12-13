@@ -2,6 +2,7 @@ import { Controller, Get, Inject, Param, Query } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiParam, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { ApiResponse, buildMeta } from '../../common/dto/meta.dto';
+import { ApiError } from '../../common/errors/api-error';
 import { LocaleResolution } from '../../common/locale/locale';
 import { RequestLocale } from '../../common/locale/locale.decorator';
 import { addCalendarDays, campusToday } from '../../common/time/campus-date';
@@ -34,9 +35,22 @@ import {
 /** A timetable window is bounded; an unbounded range is an availability risk. */
 const MAX_RANGE_DAYS = 42;
 
+// eslint-disable-next-line no-control-regex
+const NO_ASCII_CONTROL = /^[^\x00-\x1f\x7f]*$/;
+
 const groupsQuerySchema = paginationSchema.extend({
-  query: z.string().trim().max(100).optional(),
-  department: z.string().trim().max(100).optional(),
+  query: z
+    .string()
+    .regex(NO_ASCII_CONTROL, 'must not contain control characters')
+    .trim()
+    .max(100)
+    .optional(),
+  department: z
+    .string()
+    .regex(NO_ASCII_CONTROL, 'must not contain control characters')
+    .trim()
+    .max(100)
+    .optional(),
 });
 
 const groupParamSchema = z.object({ groupId: z.uuid('must be a Campus group id') });
@@ -117,8 +131,14 @@ export class TimetableController {
     @RequestLocale() locale: LocaleResolution,
     @Param() params: Record<string, unknown>,
   ): Promise<ApiResponse<TimetableGroupDto>> {
-    const { groupId } = parseWith(groupParamSchema, params, locale.resolvedLocale);
-    const result = await this.timetable.getGroup(locale, groupId);
+    // A path names a resource. An id that is no Campus UUID names none, so
+    // it is not found — like a malformed slug on every other route — rather
+    // than a validation error, which is for query parameters.
+    const parsed = groupParamSchema.safeParse(params);
+    if (!parsed.success) {
+      throw new ApiError('TIMETABLE_GROUP_NOT_FOUND', locale.resolvedLocale);
+    }
+    const result = await this.timetable.getGroup(locale, parsed.data.groupId);
 
     return {
       data: result.data,

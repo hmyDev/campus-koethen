@@ -1,4 +1,4 @@
-<!-- Campus Köthen App · AGPL-3.0-only · Copyright © 2026 Leviora Studio and Jona Loreen Sommer -->
+<!-- Campi Anhalt App · AGPL-3.0-only · Copyright © 2026 Leviora Studio and Jona Loreen Sommer -->
 
 # Redaktionelle Kalender und öffentliche Google-Kalender (ICS)
 
@@ -65,15 +65,22 @@ verwendet** – ihm wird nur der bereits geladene, größenbegrenzte Text überg
 
 - **Wiederholungen** werden **nur** im Zielzeitfenster expandiert. Eine Serie ist an ihrem `DTSTART`
   verankert und lässt sich nicht vorspulen, also muss der Iterator bis zum Fenster laufen. Deshalb
-  greifen **zwei** getrennte Obergrenzen:
+  greifen **drei** getrennte Obergrenzen:
   - `PUBLIC_CALENDAR_MAX_OCCURRENCES_PER_EVENT` zählt nur Vorkommen **eines** Events, die das
     Fenster tatsächlich erreichen. Eine seit Jahren laufende Wochenserie wird dadurch normal
     expandiert, eine „recurrence bomb“ im Fenster (`FREQ=MINUTELY`) läuft weiterhin dagegen.
-  - `PUBLIC_CALENDAR_MAX_SCANNED_OCCURRENCES` begrenzt die **Iterationsschritte des gesamten Laufs**
-    inklusive der vor dem Fenster übersprungenen und stoppt damit eine Hochfrequenzserie, die lange
-    **vor** dem Fenster beginnt.
+  - `PUBLIC_CALENDAR_MAX_SCANNED_OCCURRENCES` begrenzt die **vom Iterator gelieferten Vorkommen des
+    gesamten Laufs** inklusive der vor dem Fenster übersprungenen und stoppt damit eine
+    Hochfrequenzserie, die lange **vor** dem Fenster beginnt. Kandidaten, die der Iterator innerhalb
+    eines Schritts verwirft, zählt sie nicht.
+  - `PUBLIC_CALENDAR_MAX_PARSE_MS` begrenzt die **Laufzeit** des gesamten Parsens (Standard 15 s;
+    die Standard-Scangrenze braucht unter zwei Sekunden). ical.js sucht für eine Regel, die kein
+    Datum erfüllt (etwa `FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30`), innerhalb **eines** Schritts endlos
+    weiter; keine der beiden Zählgrenzen erreicht diese Schleife. Der Parser läuft deshalb in einem
+    `node:vm`-Kontext mit Zeitlimit, das V8 auch mitten in ical.js abbricht – die übrigen Jobs des
+    Workers laufen weiter.
 
-  Beide Verletzungen enden in `recurrenceLimitExceeded` und sind nie destruktiv.
+  Alle drei Verletzungen enden in `recurrenceLimitExceeded` und sind nie destruktiv.
 
 - **Ganztägig:** lokales Kalenderdatum, exklusives Enddatum, keine UTC-/Gerätezeitzonen-Verschiebung.
 - **Datenminimierung:** `ATTENDEE`/`ORGANIZER`/`CONTACT`/`ATTACH`/Konferenz/Alarme/`X-*` werden
@@ -102,7 +109,9 @@ alte Daten nicht bis zum nächsten Worker-Lauf ungeprüft ausgeliefert werden (K
   Feed-Laufs wird als isoliertes Fehlerergebnis erfasst und stoppt die übrigen Feeds nicht.
 - Pro Kalender: SyncRun `running` → ICS laden (bytebegrenzt) → validieren → parsen → im Zielfenster
   expandieren → **Transaktion**: upsert + Löschen **nur** im bestätigten Fenster für nicht mehr
-  gesehene `occurrenceKey` → Status/`lastSuccessfulSyncAt` setzen.
+  gesehene `occurrenceKey` → Status/`lastSuccessfulSyncAt` setzen. „Im Fenster“ heißt hier wie
+  beim Expandieren: Der Termin **überlappt** das Fenster. Ein zurückgezogener Termin, der vor dem
+  Fenster begann und noch hineinreicht, wird daher ebenfalls entfernt.
 - **Leerer** Feed darf einen vorhandenen erfolgreichen Terminbestand nicht löschen. Ohne
   vorherigen Bestand ist ein leerer Erstimport zulässig. „Leer“ heißt: Der Feed enthält
   **keinen einzigen** verwertbaren VEVENT. Ein gültiger Feed, dessen Termine nur außerhalb des
@@ -139,7 +148,17 @@ alte Daten nicht bis zum nächsten Worker-Lauf ungeprüft ausgeliefert werden (K
   ausliefern.
 - **Beschädigt/zu groß/Recurrence-Limit:** keine destruktive Übernahme; `stale` (mit Vorstand) bzw.
   `invalid` (ohne) — bei erstem Sync nicht öffentlich.
-- **Freigabe entzogen** (404/410/403): Google-Status `revoked`/`unavailable`, importierte Termine gelöscht, aus dem
+- **Freigabe verweigert, Schonfrist** (404/410/403 bei einem Kalender mit Status `ready` oder
+  `stale`): Eine einzelne Ablehnung kann eine Störung bei Google sein. Der Kalender wird `stale`, die
+  letzten Termine und Validatoren bleiben erhalten und werden weiter ausgeliefert. Der Zeitpunkt der
+  ersten Ablehnung steht in `revocationSuspectedAt`; jeder erfolgreiche Abruf (auch 304 oder
+  unveränderter Hash), jeder von Google ausgelieferte, aber unbrauchbare Feed (beschädigt, zu groß,
+  kein Kalenderinhalt) und jeder Quellenwechsel setzt ihn zurück. Ein Timeout, ein Netzfehler, 5xx
+  oder 429 belegen nichts und lassen ihn stehen, damit Termine eines tatsächlich entzogenen Kalenders
+  die Schonfrist nicht überdauern. Die Dauer regelt
+  `PUBLIC_CALENDAR_REVOCATION_GRACE_HOURS` (Standard 24, höchstens 168; `0` löscht sofort).
+- **Freigabe entzogen** (404/410/403 nach Ablauf der Schonfrist oder bei einem Kalender, der noch
+  nie ausgeliefert wurde): Google-Status `revoked`/`unavailable`, importierte Termine gelöscht, aus dem
   öffentlichen Katalog entfernt. Status, Löschung und das Zurücksetzen von ETag/Last-Modified/Hash
   geschehen in einer Transaktion, sodass ein unverändert zurückkehrender Feed wieder vollständig
   importiert wird.

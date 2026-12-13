@@ -1,10 +1,10 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -20,11 +20,14 @@ import '../../../l10n/l10n.dart';
 import '../application/chat_appearance_controller.dart';
 import '../application/chat_list_controller.dart';
 import '../application/community_controllers.dart';
+import '../application/talk_message_search.dart';
+import '../domain/chat_message_search.dart';
 import '../domain/chat_list.dart';
 import '../domain/community_folders.dart';
 import '../domain/talk_room.dart';
 import '../domain/talk_user_status.dart';
 import 'chat_actions_sheet.dart';
+import 'chat_message_hits.dart';
 import 'chat_new_sheet.dart';
 import 'chat_sections.dart';
 import 'chat_spacing.dart';
@@ -81,6 +84,7 @@ class _ChatListControlsState extends ConsumerState<ChatListControls> {
               Expanded(
                 child: TextField(
                   controller: _query,
+                  autocorrect: false,
                   textInputAction: TextInputAction.search,
                   decoration: InputDecoration(
                     isDense: true,
@@ -323,7 +327,8 @@ class _ChatListBodyState extends ConsumerState<ChatListBody> {
     final ChatListView view = ref.watch(chatListViewProvider);
     return rooms.when(
       skipLoadingOnRefresh: true,
-      skipLoadingOnReload: true,
+      // Reloaded only for another Talk session: its list is still loading.
+      skipLoadingOnReload: false,
       loading: () => const LoadingView(),
       error: (Object error, StackTrace _) => EmptyView(
         icon: AppIcons.error_outline,
@@ -343,6 +348,11 @@ class _ChatListBodyState extends ConsumerState<ChatListBody> {
         );
         // Searching opens every section, so no match hides in a closed one.
         final bool searching = view.query.trim().isNotEmpty;
+        // Messages are searched in what the device keeps of every chat.
+        final List<ChatMessageHit> hits = searching
+            ? ref.watch(chatMessageSearchProvider(view.query.trim())).value ??
+                  const <ChatMessageHit>[]
+            : const <ChatMessageHit>[];
         final List<ChatSectionView> sections = buildChatSections(
           rooms: visible,
           folders: folders,
@@ -380,15 +390,16 @@ class _ChatListBodyState extends ConsumerState<ChatListBody> {
                 _ArchiveEntry(count: archived.count, unread: archived.unread),
               if (state.rooms.isEmpty)
                 const _NoChats()
-              else if (nothingMatches && sections.every(_isEmpty))
+              else if (nothingMatches &&
+                  sections.every(_isEmpty) &&
+                  hits.isEmpty)
                 Padding(
                   padding: const EdgeInsets.all(AppSpacing.xxl),
                   child: Text(
                     l10n.chatsNoMatches,
                     textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: context.colors.textSecondary,
-                    ),
+                    style: Theme.of(context).textTheme.bodyMedium
+                        ?.copyWith(color: context.colors.textSecondary),
                   ),
                 ),
               for (final ChatSectionView section in sections) ...<Widget>[
@@ -404,6 +415,15 @@ class _ChatListBodyState extends ConsumerState<ChatListBody> {
                     ChatRow(room: room, now: now),
                 ],
               ],
+              if (hits.isNotEmpty)
+                ChatMessageHits(
+                  hits: hits,
+                  rooms: <String, TalkRoom>{
+                    for (final TalkRoom r in state.rooms) r.token: r,
+                  },
+                  query: view.query.trim(),
+                  now: now,
+                ),
             ],
           ),
         );
@@ -472,9 +492,8 @@ class _SectionHeading extends ConsumerWidget {
                   const SizedBox(width: AppSpacing.sm),
                   Text(
                     '$count',
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      color: colors.textSecondary,
-                    ),
+                    style: Theme.of(context).textTheme.labelMedium
+                        ?.copyWith(color: colors.textSecondary),
                   ),
                   const SizedBox(width: AppSpacing.md),
                   const Expanded(child: HairRule()),

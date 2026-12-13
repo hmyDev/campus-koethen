@@ -1,14 +1,16 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show FileSystemException;
 
 import 'package:flutter/foundation.dart' show compute, visibleForTesting;
 import 'package:hive_ce_flutter/hive_flutter.dart';
 
 import '../network/json.dart';
 import 'cache_keys.dart';
+import 'campus_hive.dart';
 import 'content_cache.dart';
 
 /// `hive_ce` backed [ContentCache].
@@ -21,7 +23,9 @@ class HiveContentCache implements ContentCache {
     this._box, {
     DateTime Function()? now,
     this.budget = const ContentCacheBudget(),
+    @visibleForTesting Future<Object?> Function(String raw)? decoder,
   }) : _now = now ?? DateTime.now,
+       _decode = decoder ?? _decodeCacheJson,
        assert(budget.maxEntries > 0 && budget.maxBytes > 0);
 
   static const String boxName = 'campus_content_cache_v1';
@@ -33,6 +37,10 @@ class HiveContentCache implements ContentCache {
 
   final Box<String> _box;
   final DateTime Function() _now;
+
+  /// Throws a [FormatException] for a document that is not JSON, and anything
+  /// else when the decoding itself could not run.
+  final Future<Object?> Function(String raw) _decode;
   final ContentCacheBudget budget;
 
   /// The longest a write goes without a full [prune] pass.
@@ -60,6 +68,20 @@ class HiveContentCache implements ContentCache {
   bool _accessDirty = false;
   DateTime? _accessFlushedAt;
 
+  /// Writes, deletions and [prune] passes, one after another.
+  ///
+  /// A pass decides what to delete from what it read first, and it awaits
+  /// between entries. A write landing meanwhile, such as one while the pass
+  /// at open was still running, was deleted on the strength of the entry it
+  /// had replaced.
+  Future<void> _mutations = Future<void>.value();
+
+  Future<T> _serialized<T>(Future<T> Function() mutation) {
+    final Future<T> result = _mutations.then((_) => mutation());
+    _mutations = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
   /// Opens the cache box. Returns a [MemoryContentCache] when Hive is not
   /// usable on this device, so the app keeps working without persistence.
   ///
@@ -70,8 +92,8 @@ class HiveContentCache implements ContentCache {
   /// runs; writes still enforce the same budget immediately.
   static Future<ContentCache> open() async {
     try {
-      await Hive.initFlutter();
-      final Box<String> box = await Hive.openBox<String>(boxName);
+      await initCampusHive();
+      final Box<String> box = await openRecoveringBox(boxName);
       final HiveContentCache cache = HiveContentCache(box);
       unawaited(_maintainAfterOpen(cache, box));
       return SafeContentCache(cache);
@@ -80,13 +102,47 @@ class HiveContentCache implements ContentCache {
     }
   }
 
+  /// Opens [name], and replaces it with an empty box when it cannot be read.
+  ///
+  /// The box holds nothing but public content that is fetched again, so
+  /// starting empty costs one download. Without this, a box an older release
+  /// left unreadable (a key past [maxKeyBytes]) failed every open and the app
+  /// ran without a persistent cache for good.
+  @visibleForTesting
+  static Future<Box<String>> openRecoveringBox(String name) async {
+    try {
+      return await Hive.openBox<String>(name);
+    } catch (_) {
+      // The failed attempt still closes its files in the background and
+      // removes its lock file meanwhile, so one delete may find a file gone.
+      for (int attempt = 1; ; attempt++) {
+        try {
+          await Hive.deleteBoxFromDisk(name);
+          break;
+        } on FileSystemException {
+          if (attempt == 3) rethrow;
+        }
+      }
+      return Hive.openBox<String>(name);
+    }
+  }
+
+  /// Hive writes a key's UTF-8 length into ONE byte. A longer key is stored
+  /// with a truncated length, and the box can no longer be opened. Hive's own
+  /// check runs only inside an assert, so release builds do not have it.
+  static const int maxKeyBytes = 255;
+
+  static bool _storable(String key) => _byteLength(key) <= maxKeyBytes;
+
   static Future<void> _maintainAfterOpen(
     HiveContentCache cache,
     Box<String> box,
   ) async {
     try {
-      await _deleteLegacyNewsKeys(box);
-      await cache.prune();
+      await cache._serialized(() async {
+        await _deleteLegacyNewsKeys(box);
+        await cache._prune();
+      });
     } catch (_) {
       // A cache cleanup is an optimisation. A later write will make another
       // bounded prune attempt; neither outcome may affect app availability.
@@ -108,11 +164,17 @@ class HiveContentCache implements ContentCache {
 
   @override
   Future<CacheEntry?> read(String key) async {
+    if (!_storable(key)) return null;
     final String? raw = _box.get(key);
     if (raw == null) return null;
-    final Map<String, dynamic>? envelope = asJsonMap(
-      await decodeCacheDocument(raw),
-    );
+    final Object? document;
+    try {
+      document = await _decode(raw);
+    } catch (_) {
+      // A miss, never a throw: the caller fetches from the network instead.
+      return null;
+    }
+    final Map<String, dynamic>? envelope = asJsonMap(document);
     if (envelope == null) return null;
     final Map<String, dynamic>? payload = asJsonMap(envelope[_payloadKey]);
     final DateTime? cachedAt = asDateTime(envelope[_cachedAtKey]);
@@ -126,7 +188,13 @@ class HiveContentCache implements ContentCache {
   }
 
   @override
-  Future<void> write(String key, Map<String, dynamic> payload) async {
+  Future<void> write(String key, Map<String, dynamic> payload) {
+    // Not cached at all rather than written into a box that will not open.
+    if (!_storable(key)) return Future<void>.value();
+    return _serialized(() => _write(key, payload));
+  }
+
+  Future<void> _write(String key, Map<String, dynamic> payload) async {
     final DateTime now = _now().toUtc();
     final String raw = jsonEncode(<String, dynamic>{
       _cachedAtKey: now.toIso8601String(),
@@ -142,7 +210,7 @@ class HiveContentCache implements ContentCache {
     await _box.put(key, raw);
     _remember(key, size);
     await _touch(key, now, force: true);
-    if (_needsPrune(now)) await prune();
+    if (_needsPrune(now)) await _prune();
   }
 
   /// Whether the full [prune] pass is due after a write.
@@ -203,7 +271,13 @@ class HiveContentCache implements ContentCache {
   }
 
   @override
-  Future<void> delete(String key) async {
+  Future<void> delete(String key) {
+    // A deletion writes the key too. A key that is too long was never stored.
+    if (!_storable(key)) return Future<void>.value();
+    return _serialized(() => _delete(key));
+  }
+
+  Future<void> _delete(String key) async {
     _ensureSizes();
     await _box.delete(key);
     _forget(key);
@@ -218,7 +292,9 @@ class HiveContentCache implements ContentCache {
     return ContentCacheStats(entryCount: sizes.length, byteCount: _totalBytes);
   }
 
-  Future<void> prune() async {
+  Future<void> prune() => _serialized(_prune);
+
+  Future<void> _prune() async {
     final DateTime now = _now().toUtc();
     _lastPrunedAt = now;
     final Map<String, String> access = _accessMap();
@@ -228,9 +304,20 @@ class HiveContentCache implements ContentCache {
       if (key == _accessMetadataKey) continue;
       final String? raw = _box.get(key);
       if (raw == null) continue;
-      final Map<String, dynamic>? envelope = asJsonMap(
-        await decodeCacheDocument(raw),
-      );
+      final Object? document;
+      try {
+        document = await _decode(raw);
+      } on FormatException {
+        invalid.add(key);
+        continue;
+      } catch (_) {
+        // The decoder failed, not the entry: a large document is decoded in
+        // a background isolate, and one that cannot be started says nothing
+        // about what is stored. Deleting here would throw away the last
+        // successful answer of every large document in one pass.
+        continue;
+      }
+      final Map<String, dynamic>? envelope = asJsonMap(document);
       final DateTime? cachedAt = envelope == null
           ? null
           : asDateTime(envelope[_cachedAtKey]);
@@ -449,9 +536,15 @@ const int kCacheDecodeIsolateThreshold = 50 * 1024;
 @visibleForTesting
 Future<Object?> decodeCacheDocument(String raw) async {
   try {
-    if (raw.length < kCacheDecodeIsolateThreshold) return jsonDecode(raw);
-    return await compute(jsonDecode, raw);
+    return await _decodeCacheJson(raw);
   } catch (_) {
     return null;
   }
+}
+
+/// [decodeCacheDocument] without the catch: a [FormatException] means the
+/// document is not JSON, any other error that the decoding could not run.
+Future<Object?> _decodeCacheJson(String raw) async {
+  if (raw.length < kCacheDecodeIsolateThreshold) return jsonDecode(raw);
+  return compute(jsonDecode, raw);
 }

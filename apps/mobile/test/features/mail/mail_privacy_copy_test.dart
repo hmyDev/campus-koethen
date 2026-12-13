@@ -1,11 +1,11 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/locale/locale_mode.dart';
 import 'package:campus_koethen/features/legal/presentation/legal_screen.dart';
 import 'package:campus_koethen/features/mail/presentation/mail_setup_screen.dart';
 import 'package:campus_koethen/l10n/l10n.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/pump_app.dart';
@@ -59,6 +59,11 @@ void main() {
         expect(text, contains('university server remains unchanged'));
         expect(text, isNot(contains('does not store any emails permanently')));
       }
+
+      // The calendar exports and shares nothing (AGENTS.md): the copy
+      // promises no export of the merged appointments.
+      expect(de.privacyMailBody, isNot(contains('Kalenderexport')));
+      expect(en.privacyMailBody, isNot(contains('calendar export')));
 
       expect(
         de.mailAccountRemoveConfirmBody,

@@ -1,24 +1,25 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
+import 'dart:convert';
 import 'dart:io';
-import 'package:dio/dio.dart';
-import 'package:http_parser/http_parser.dart';
 
-import '../domain/application_files.dart';
-import '../domain/attachment_store.dart';
+import 'package:dio/dio.dart';
+
+import '../../../core/network/bounded_response.dart';
 import '../domain/gremio_origin.dart';
 import '../domain/request_drafts.dart';
 import '../domain/request_gateway.dart';
 import '../domain/request_validation.dart';
+import '../domain/retry_after.dart';
 import 'requests_api_config.dart';
 
-/// Submits applications and feedback straight from the device.
+/// Submits feedback straight from the device.
 ///
-/// Direct on purpose: an application carries the applicant's name and a copy of
-/// their student card, and AGENTS.md §2 lists this among the integrations that
-/// must not pass through a Campus Köthen backend. Nothing about the request or
-/// its answer is proxied, cached server-side or logged.
+/// Direct on purpose: feedback can carry a name and personal details in its
+/// text, and AGENTS.md §2 lists this among the integrations that must not
+/// pass through a Campi Anhalt backend. Nothing about the request or its
+/// answer is proxied, cached server-side or logged.
 ///
 /// **The status link in the answer is a secret.** It is put into the returned
 /// [SubmissionAccepted] and nowhere else — never into a log line, never into a
@@ -26,135 +27,22 @@ import 'requests_api_config.dart';
 /// origin: a link pointing somewhere else is not a case this app can track, it
 /// is somebody else's host being handed a token.
 class GremioRequestGateway implements RequestGateway {
-  GremioRequestGateway({
-    required Dio dio,
-    required String baseUrl,
-    required AttachmentStore attachments,
-  }) : this._(
-         dio,
-         attachments,
-         RequestsApiConfig.stripTrailingSlash(baseUrl.trim()),
-         GremioOrigin.parse(baseUrl),
-       );
+  GremioRequestGateway({required Dio dio, required String baseUrl})
+    : this._(
+        dio,
+        RequestsApiConfig.stripTrailingSlash(baseUrl.trim()),
+        GremioOrigin.parse(baseUrl),
+      );
 
-  GremioRequestGateway._(
-    this._dio,
-    this._attachments,
-    this._base,
-    this._origin,
-  );
+  GremioRequestGateway._(this._dio, this._base, this._origin);
 
   final Dio _dio;
-  final AttachmentStore _attachments;
   final String _base;
   final GremioOrigin? _origin;
 
   @override
-  Future<SubmissionResult> submitApplication(
-    FinanceApplicationDraft draft, {
-    SubmissionProgress? onProgress,
-    SubmissionCancelToken? cancel,
-  }) async {
-    if (_origin == null) return const SubmissionNotConnected();
-
-    final RequestValidation validation = RequestValidation.validate(draft);
-    if (!validation.isValid) {
-      // Sending a body that cannot succeed wastes the user's data allowance
-      // and burns a rate-limit slot for an answer we already know.
-      return SubmissionRejected(
-        fieldErrors: <RequestField, String>{
-          for (final RequestField field in validation.errors.keys) field: '',
-        },
-      );
-    }
-
-    final FormData form = FormData();
-    form.fields
-      ..add(MapEntry<String, String>('locationId', '${draft.locationId}'))
-      ..add(MapEntry<String, String>('title', draft.title.trim()))
-      ..add(MapEntry<String, String>('applicant', draft.applicant.trim()));
-
-    int totalBytes = 0;
-    int fileCount = 0;
-    for (final ApplicationFileSlot slot in ApplicationFileSlot.values) {
-      final RequestAttachment? file = draft.fileFor(slot);
-      if (file == null) continue;
-      fileCount++;
-      final int? declaredSize = file.sizeBytes;
-      if (fileCount > ApplicationFileLimits.maxFiles ||
-          (declaredSize != null &&
-              !ApplicationFileLimits.acceptsFile(declaredSize))) {
-        return SubmissionRejected(
-          fieldErrors: <RequestField, String>{RequestField.forSlot(slot): ''},
-        );
-      }
-
-      final StoredAttachmentStream? source;
-      try {
-        source = switch (_attachments) {
-          final StreamingAttachmentStore streaming => await streaming.openRead(
-            file,
-          ),
-          _ => await _wholeFileSource(file),
-        };
-      } on AttachmentStoreUnavailable {
-        // The store, not the file: nothing to correct in the form, and
-        // nothing has been sent.
-        return const SubmissionNotSent(
-          SubmissionNotSentReason.attachmentsUnavailable,
-        );
-      }
-      if (source == null ||
-          (declaredSize != null && source.length != declaredSize) ||
-          !ApplicationFileLimits.acceptsFile(source.length)) {
-        return SubmissionRejected(
-          fieldErrors: <RequestField, String>{RequestField.forSlot(slot): ''},
-        );
-      }
-      totalBytes += source.length;
-      if (!ApplicationFileLimits.acceptsTotal(totalBytes)) {
-        return const SubmissionTooLarge();
-      }
-      final String? contentType = slot.contentTypeFor(file.fileName);
-      form.files.add(
-        MapEntry<String, MultipartFile>(
-          slot.field,
-          MultipartFile.fromStream(
-            source.open,
-            source.length,
-            filename: file.fileName,
-            contentType: contentType == null
-                ? null
-                : MediaType.parse(contentType),
-          ),
-        ),
-      );
-    }
-
-    return _send(
-      path: RequestsApiConfig.applicationsPath,
-      body: form,
-      idempotencyKey: draft.idempotencyKey,
-      onProgress: onProgress,
-      cancel: cancel,
-    );
-  }
-
-  Future<StoredAttachmentStream?> _wholeFileSource(
-    RequestAttachment attachment,
-  ) async {
-    final bytes = await _attachments.read(attachment);
-    if (bytes == null) return null;
-    return StoredAttachmentStream(
-      length: bytes.length,
-      open: () => Stream<List<int>>.value(bytes),
-    );
-  }
-
-  @override
   Future<SubmissionResult> submitFeedback(
     FeedbackDraft draft, {
-    SubmissionProgress? onProgress,
     SubmissionCancelToken? cancel,
   }) async {
     if (_origin == null) return const SubmissionNotConnected();
@@ -181,23 +69,27 @@ class GremioRequestGateway implements RequestGateway {
       },
       idempotencyKey: draft.idempotencyKey,
       contentType: Headers.jsonContentType,
-      onProgress: onProgress,
       cancel: cancel,
     );
   }
+
+  static const int maxResponseBytes = 1024 * 1024;
 
   Future<SubmissionResult> _send({
     required String path,
     required Object body,
     required String idempotencyKey,
     String? contentType,
-    SubmissionProgress? onProgress,
     SubmissionCancelToken? cancel,
   }) async {
     // Translated at the edge, so nothing above this layer knows about Dio.
-    final CancelToken? token = cancel == null ? null : CancelToken();
-    if (cancel != null && token != null) {
-      cancel.bind(() => token.cancel('cancelled by the user'));
+    final CancelToken token = CancelToken();
+    var userCancelled = false;
+    if (cancel != null) {
+      cancel.bind(() {
+        userCancelled = true;
+        if (!token.isCancelled) token.cancel('cancelled by the user');
+      });
       // A token cancelled before the request went out must not still send —
       // and since nothing went out, there is no case that could exist and
       // nothing to freeze.
@@ -206,17 +98,15 @@ class GremioRequestGateway implements RequestGateway {
       }
     }
     try {
-      final Response<dynamic> response = await _dio.post<dynamic>(
+      final Response<ResponseBody> response = await _dio.post<ResponseBody>(
         '$_base$path',
         data: body,
         cancelToken: token,
-        onSendProgress: onProgress == null
-            ? null
-            : (int sent, int total) => onProgress(sent, total),
         options: Options(
           // Enforced on the sensitive request itself as well as on the shared
           // Dio instance, so an injected/test client cannot weaken the rule.
           followRedirects: false,
+          responseType: ResponseType.stream,
           headers: <String, String>{
             'Idempotency-Key': idempotencyKey,
             'Accept': 'application/json',
@@ -229,21 +119,27 @@ class GremioRequestGateway implements RequestGateway {
           validateStatus: (int? status) => status != null && status < 500,
         ),
       );
-      return _readResponse(response);
+      return await _readResponse(response, token);
+    } on ResponseTooLargeException {
+      return const SubmissionOutcomeUnknown('response-too-large');
     } on DioException catch (error) {
-      // A cancelled upload is an UNKNOWN outcome, never a clean failure: the
+      if (!token.isCancelled) token.cancel('error');
+      // A cancelled request is an UNKNOWN outcome, never a clean failure: the
       // bytes may already have reached the endpoint, so the draft has to
       // freeze and a retry has to replay under the same key.
-      if (CancelToken.isCancel(error)) {
+      if (userCancelled || CancelToken.isCancel(error)) {
         return const SubmissionOutcomeUnknown('cancelled');
       }
       return _readTransportError(error);
     }
   }
 
-  SubmissionResult _readResponse(Response<dynamic> response) {
+  Future<SubmissionResult> _readResponse(
+    Response<dynamic> response,
+    CancelToken token,
+  ) async {
     final int status = response.statusCode ?? 0;
-    final dynamic data = response.data;
+    final Object? data = await _decodeBoundedJson(response, token);
     final Map<String, dynamic> json = data is Map<String, dynamic>
         ? data
         : const <String, dynamic>{};
@@ -260,12 +156,42 @@ class GremioRequestGateway implements RequestGateway {
       413 => const SubmissionTooLarge(),
       415 => const SubmissionUnsupportedMedia(),
       429 => SubmissionRateLimited(
-        retryAfter: _retryAfter(response.headers.value('Retry-After')),
+        retryAfter: parseRetryAfterSeconds(
+          response.headers.value('Retry-After'),
+        ),
       ),
       // Anything else below 500 the contract does not describe. Unknown, not
       // failed: we cannot tell whether the case was filed.
       _ => SubmissionOutcomeUnknown('http-$status'),
     };
+  }
+
+  static Future<Object?> _decodeBoundedJson(
+    Response<dynamic> response,
+    CancelToken token,
+  ) async {
+    final Object? raw = response.data;
+    if (raw is! ResponseBody) return raw;
+    final String text = await readBoundedTextResponse(
+      Response<ResponseBody>(
+        data: raw,
+        headers: response.headers,
+        requestOptions: response.requestOptions,
+        isRedirect: response.isRedirect,
+        statusCode: response.statusCode,
+        statusMessage: response.statusMessage,
+        redirects: response.redirects,
+        extra: response.extra,
+      ),
+      token,
+      maxBytes: maxResponseBytes,
+    );
+    if (text.trim().isEmpty) return null;
+    try {
+      return jsonDecode(text);
+    } on FormatException {
+      return null;
+    }
   }
 
   SubmissionResult _readAccepted(
@@ -277,8 +203,8 @@ class GremioRequestGateway implements RequestGateway {
     // Without the link there is no way back to this case, so it cannot be
     // recorded — and a foreign or plain-http link must never be handed the
     // token. But the endpoint said 2xx: the case very likely exists. Calling
-    // that "failed" invited a fresh submission (with the student ID); as an
-    // unknown outcome the draft freezes and only an identical replay follows.
+    // that "failed" invited a fresh submission; as an unknown outcome the
+    // draft freezes and only an identical replay follows.
     if (statusUrl is! String || !_origin!.allows(statusUrl)) {
       return const SubmissionOutcomeUnknown.acceptedWithoutUsableLink(
         'accepted-without-usable-status-url',
@@ -336,11 +262,6 @@ class GremioRequestGateway implements RequestGateway {
       fieldErrors: fields,
       generalIssues: general,
     );
-  }
-
-  static Duration? _retryAfter(String? header) {
-    final int? seconds = int.tryParse(header?.trim() ?? '');
-    return seconds == null || seconds < 0 ? null : Duration(seconds: seconds);
   }
 
   /// Every transport failure and every 5xx is an **unknown** outcome.

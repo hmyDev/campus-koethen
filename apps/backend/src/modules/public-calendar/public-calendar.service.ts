@@ -4,6 +4,7 @@ import { ENV } from '../../config/app-config.module';
 import { Env } from '../../config/env.schema';
 import { ApiError } from '../../common/errors/api-error';
 import { Locale, LocaleResolution } from '../../common/locale/locale';
+import { allDayMarkers } from '../../common/time/campus-date';
 import { PrismaService } from '../../prisma/prisma.service';
 import { buildCombinedEmbedUrl, buildSingleOpenUrl } from './google-calendar-url';
 import { PublicCalendarDto, PublicCalendarEventDto } from './public-calendar.types';
@@ -46,17 +47,23 @@ function eventKeysFor(calendarSlug: string): Map<string, string> {
  * from stored data can never decide how much memory this process holds.
  */
 function evictOldestEventKey(): void {
-  const oldestSlug = eventKeyCache.keys().next();
-  if (oldestSlug.done) return;
-  const perCalendar = eventKeyCache.get(oldestSlug.value);
-  if (perCalendar === undefined) return;
-  const oldestOccurrence = perCalendar.keys().next();
-  if (!oldestOccurrence.done) {
-    perCalendar.delete(oldestOccurrence.value);
-    eventKeyCacheEntries -= 1;
-  }
-  if (perCalendar.size === 0) {
-    eventKeyCache.delete(oldestSlug.value);
+  while (eventKeyCache.size > 0) {
+    const oldestSlug = eventKeyCache.keys().next();
+    if (oldestSlug.done) return;
+    const perCalendar = eventKeyCache.get(oldestSlug.value);
+    if (perCalendar === undefined || perCalendar.size === 0) {
+      eventKeyCache.delete(oldestSlug.value);
+      continue;
+    }
+    const oldestOccurrence = perCalendar.keys().next();
+    if (!oldestOccurrence.done) {
+      perCalendar.delete(oldestOccurrence.value);
+      eventKeyCacheEntries -= 1;
+    }
+    if (perCalendar.size === 0) {
+      eventKeyCache.delete(oldestSlug.value);
+    }
+    return;
   }
 }
 
@@ -260,6 +267,17 @@ export class PublicCalendarService {
     };
   }
 
+  /** Rows within [from, to]: timed ones by their instants, all-day ones by their civil days. */
+  private static overlapping(from: Date, to: Date) {
+    const days = allDayMarkers(from, to);
+    return {
+      OR: [
+        { allDay: false, startsAt: { lte: to }, endsAt: { gte: from } },
+        { allDay: true, startsAt: { lt: days.endExclusive }, endsAt: { gt: days.start } },
+      ],
+    };
+  }
+
   async getCalendarEvents(
     slug: string,
     from: Date,
@@ -280,8 +298,7 @@ export class PublicCalendarService {
     const rows = await this.prisma.publicCalendarEvent.findMany({
       where: {
         calendarId: row.id,
-        startsAt: { lte: to },
-        endsAt: { gte: from },
+        ...PublicCalendarService.overlapping(from, to),
       },
       select: PublicCalendarService.EVENT_FIELDS,
       orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
@@ -346,8 +363,7 @@ export class PublicCalendarService {
               },
             }
           : {}),
-        startsAt: { lte: to },
-        endsAt: { gte: from },
+        ...PublicCalendarService.overlapping(from, to),
       },
       select: PublicCalendarService.EVENT_FIELDS,
       orderBy: [{ startsAt: 'asc' }, { calendarId: 'asc' }, { id: 'asc' }],
@@ -357,7 +373,6 @@ export class PublicCalendarService {
     const kept = truncated ? eventRows.slice(0, limit) : eventRows;
     // One index per selected calendar, resolved once rather than per event.
     const keysByCalendarId = new Map(rows.map((r) => [r.id, eventKeysFor(r.slug)] as const));
-    const unknownCalendarKeys = eventKeysFor('');
     // A row whose calendar is not in the list cannot happen (the event query
     // filters on these ids); should it ever, it publishes no optional text.
     const withheld = { includeEventDescription: false, includeEventLocation: false };
@@ -368,7 +383,7 @@ export class PublicCalendarService {
           e,
           calendar?.slug ?? '',
           calendar ?? withheld,
-          keysByCalendarId.get(e.calendarId) ?? unknownCalendarKeys,
+          keysByCalendarId.get(e.calendarId) ?? eventKeysFor(''),
         );
       }),
       truncated,

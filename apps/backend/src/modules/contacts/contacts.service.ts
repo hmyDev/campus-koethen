@@ -4,7 +4,12 @@ import { blocksToPlainText, sanitizeBlocks } from '../../common/content/content-
 import { ApiError } from '../../common/errors/api-error';
 import { publicMediaUrl } from '../media/media.path';
 import { LocaleResolution } from '../../common/locale/locale';
-import { parseStrapiList, StrapiClient, StrapiRequestError } from '../strapi/strapi.client';
+import {
+  listAll,
+  parseStrapiList,
+  StrapiClient,
+  StrapiRequestError,
+} from '../strapi/strapi.client';
 import {
   ContactAreaDetailDto,
   ContactAreaListItemDto,
@@ -15,6 +20,13 @@ import {
 import { ROOM_REFERENCE_FIELDS, mapRoomReferences } from '../rooms/rooms.service';
 import { Locale } from '../../common/locale/locale';
 import { asString } from '../../common/util/coerce';
+import {
+  SAFE_EMAIL,
+  SAFE_TEL,
+  safeHttpsUrl,
+  UNSAFE_URL_CHARS,
+} from '../../common/validation/safe-url';
+import { isSlug } from '../../common/validation/slug';
 import { CampusSite, isCampusSite } from '../../common/site/campus-site';
 
 /**
@@ -30,6 +42,9 @@ import { CampusSite, isCampusSite } from '../../common/site/campus-site';
 
 const CANONICAL_LOCALE = 'de';
 
+/** The contact area slug's `maxLength` in the CMS schema. */
+const MAX_AREA_SLUG_LENGTH = 120;
+
 type Raw = Record<string, unknown>;
 
 function isRecord(value: unknown): value is Raw {
@@ -40,24 +55,25 @@ function str(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value : null;
 }
 
-function httpsUrl(value: unknown): string | null {
-  if (typeof value !== 'string' || value.length === 0) {
-    return null;
-  }
-  try {
-    return new URL(value).protocol === 'https:' ? value : null;
-  } catch {
-    return null;
-  }
-}
+const httpsUrl = safeHttpsUrl;
 
-/** A syntactically implausible address is dropped rather than shown as a dead link. */
+/** A syntactically implausible or control-bearing address is dropped rather than shown as a dead link. */
 function email(value: unknown): string | null {
   const candidate = str(value);
-  if (!candidate) {
+  if (!candidate || candidate.length > 254 || UNSAFE_URL_CHARS.test(candidate)) {
     return null;
   }
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate) ? candidate : null;
+  const trimmed = candidate.trim();
+  return SAFE_EMAIL.test(trimmed) ? trimmed : null;
+}
+
+function phone(value: unknown): string | null {
+  const candidate = str(value);
+  if (!candidate || candidate.length > 64 || UNSAFE_URL_CHARS.test(candidate)) {
+    return null;
+  }
+  const trimmed = candidate.trim();
+  return SAFE_TEL.test(trimmed) ? trimmed : null;
 }
 
 function mapPerson(raw: unknown, locale: Locale): ContactPersonDto | null {
@@ -77,7 +93,7 @@ function mapPerson(raw: unknown, locale: Locale): ContactPersonDto | null {
     role: str(raw['role']),
     description: str(raw['description']),
     email: email(raw['email']),
-    phone: str(raw['phone']),
+    phone: phone(raw['phone']),
     website: httpsUrl(raw['website']),
     profileImage: image,
     sortOrder: typeof raw['sortOrder'] === 'number' ? raw['sortOrder'] : 0,
@@ -102,7 +118,7 @@ function mapAreaBase(raw: Raw): Omit<ContactAreaListItemDto, 'personCount'> {
     image: isRecord(raw['image']) ? publicMediaUrl(raw['image']['url']) : null,
     sortOrder: typeof raw['sortOrder'] === 'number' ? raw['sortOrder'] : 0,
     generalEmail: email(raw['generalEmail']),
-    phone: str(raw['phone']),
+    phone: phone(raw['phone']),
     website: httpsUrl(raw['website']),
     appointmentBookingUrl: httpsUrl(raw['appointmentBookingUrl']),
     address: str(raw['address']),
@@ -291,11 +307,27 @@ export class ContactsService {
     droppedBlockTypes: string[];
   }>(AREAS_CACHE_TTL_MS);
 
+  // Short bounded negative cache for missing slugs so repeated 404 probes do
+  // not amplify live Strapi reads.
+  private readonly missingAreaCache = new TtlCache<true>(15_000, 128);
+
   constructor(private readonly strapi: StrapiClient) {}
 
   private async fetch(query: Record<string, unknown>): Promise<Raw[]> {
     try {
       return parseStrapiList(await this.strapi.get<unknown>('/api/contact-areas', query)).data;
+    } catch (error) {
+      if (error instanceof StrapiRequestError) {
+        throw new ApiError(error.kind === 'timeout' ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_UNAVAILABLE');
+      }
+      throw error;
+    }
+  }
+
+  /** Every active area, however many Strapi pages the catalogue spans. */
+  private async fetchAll(query: Record<string, unknown>): Promise<Raw[]> {
+    try {
+      return await listAll(this.strapi, '/api/contact-areas', query);
     } catch (error) {
       if (error instanceof StrapiRequestError) {
         throw new ApiError(error.kind === 'timeout' ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_UNAVAILABLE');
@@ -329,7 +361,6 @@ export class ContactsService {
     const baseQuery = {
       filters: { isActive: { $eq: true } },
       sort: ['sortOrder:asc', 'name:asc'],
-      pagination: { pageSize: 100 },
       // Persons are populated only to count the active ones; no personal data
       // beyond that reaches the list response.
       populate: {
@@ -340,9 +371,9 @@ export class ContactsService {
 
     const needsTranslation = locale.resolvedLocale !== CANONICAL_LOCALE;
     const [canonical, translatedRaw] = await Promise.all([
-      this.fetch({ ...baseQuery, locale: CANONICAL_LOCALE }),
+      this.fetchAll({ ...baseQuery, locale: CANONICAL_LOCALE }),
       needsTranslation
-        ? this.fetch({ ...baseQuery, locale: locale.resolvedLocale })
+        ? this.fetchAll({ ...baseQuery, locale: locale.resolvedLocale })
         : Promise.resolve<Raw[]>([]),
     ]);
     const translated = needsTranslation
@@ -395,15 +426,14 @@ export class ContactsService {
     const query = {
       filters: { isActive: { $eq: true } },
       sort: ['sortOrder:asc', 'name:asc'],
-      pagination: { pageSize: 100 },
       populate: SEARCH_POPULATE,
     };
 
     const needsTranslation = locale.resolvedLocale !== CANONICAL_LOCALE;
     const [canonical, translatedRaw] = await Promise.all([
-      this.fetch({ ...query, locale: CANONICAL_LOCALE }),
+      this.fetchAll({ ...query, locale: CANONICAL_LOCALE }),
       needsTranslation
-        ? this.fetch({ ...query, locale: locale.resolvedLocale })
+        ? this.fetchAll({ ...query, locale: locale.resolvedLocale })
         : Promise.resolve<Raw[]>([]),
     ]);
     const translated = needsTranslation
@@ -463,8 +493,21 @@ export class ContactsService {
     translationFallback: boolean;
     droppedBlockTypes: string[];
   }> {
+    if (!isSlug(slug, MAX_AREA_SLUG_LENGTH)) {
+      throw new ApiError('CONTACT_AREA_NOT_FOUND', locale.resolvedLocale);
+    }
+    if (this.missingAreaCache.has(slug)) {
+      throw new ApiError('CONTACT_AREA_NOT_FOUND', locale.resolvedLocale);
+    }
     const key = `${locale.resolvedLocale}:${slug}`;
-    return this.areaDetailCache.getOrSet(key, () => this.fetchArea(locale, slug));
+    try {
+      return await this.areaDetailCache.getOrSet(key, () => this.fetchArea(locale, slug));
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'CONTACT_AREA_NOT_FOUND') {
+        this.missingAreaCache.set(slug, true);
+      }
+      throw error;
+    }
   }
 
   private async fetchArea(

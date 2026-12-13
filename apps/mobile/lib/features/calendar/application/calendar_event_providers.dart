@@ -1,7 +1,8 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../../core/locale/locale_providers.dart';
 import '../../../core/network/api_meta.dart';
 import '../../../core/network/loaded.dart';
@@ -203,7 +204,9 @@ Future<Loaded<List<CalendarEntry>>> _loadEventEntries(
       truncated:
           (posts?.isTruncated ?? false) || (events?.meta.truncated ?? false),
       dataStale:
-          options == null ||
+          // Only a filtered load needs the filter options; the unfiltered
+          // month list never asks for them.
+          (filterSources && options == null) ||
           posts == null ||
           events == null ||
           (catalogue?.meta.dataStale ?? false) ||
@@ -255,9 +258,9 @@ Future<EventPostsResult> _loadPosts(
     return [response];
   }
 
-  final results = (await Future.wait(
-    parts.map(load),
-  )).expand((v) => v).toList();
+  final results = (await Future.wait(parts.map(load)))
+      .expand((v) => v)
+      .toList();
   final bySlug = {
     for (final result in results)
       for (final article in result.articles) article.slug: article,

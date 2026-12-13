@@ -1,10 +1,10 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
@@ -415,9 +415,9 @@ class _BuildingDirectoryState extends State<_BuildingDirectory> {
                                   : const Icon(AppIcons.chevron_right),
                               onTap: building.floorBuildingKey == null
                                   ? null
-                                  : () => Navigator.of(
-                                      context,
-                                    ).pop(building.floorBuildingKey),
+                                  : () =>
+                                        Navigator.of(context)
+                                            .pop(building.floorBuildingKey),
                             ),
                         ],
                       ],

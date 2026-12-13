@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -108,7 +108,10 @@ class PublicCalendarsRepository {
       '/calendars/google-view-url',
       locale: locale,
       query: <String, Object?>{'calendar': slugs},
-      parse: (Object? data) => asString(asJsonMap(data)?['url']) ?? '',
+      parse: (Object? data) {
+        final String raw = asString(asJsonMap(data)?['url']) ?? '';
+        return isAllowedGoogleCalendarUrl(raw) ? raw.trim() : '';
+      },
     );
     return response.data;
   }

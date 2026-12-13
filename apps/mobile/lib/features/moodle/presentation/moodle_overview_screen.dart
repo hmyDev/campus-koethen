@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
@@ -173,7 +173,7 @@ class _MoodleOverviewScreenState extends ConsumerState<MoodleOverviewScreen> {
                 ),
                 // Filters the list already on the device. No keystroke turns
                 // into a request — not to Moodle, and certainly not to a
-                // Campus Köthen backend, which never sees Moodle data.
+                // Campi Anhalt backend, which never sees Moodle data.
                 onChanged: (String _) => setState(() {}),
               ),
             ),

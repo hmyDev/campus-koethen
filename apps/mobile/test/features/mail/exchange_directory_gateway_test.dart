@@ -1,7 +1,8 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:campus_koethen/features/mail/data/exchange_directory_gateway.dart';
 import 'package:campus_koethen/features/mail/domain/hsa_mail_profile.dart';
@@ -51,7 +52,7 @@ void main() {
     final XmlElement version = envelope
         .findAllElements(
           'RequestServerVersion',
-          namespace:
+          namespaceUri:
               'http://schemas.microsoft.com/exchange/services/2006/types',
         )
         .single;
@@ -59,7 +60,7 @@ void main() {
     final XmlElement lookup = envelope
         .findAllElements(
           'ResolveNames',
-          namespace:
+          namespaceUri:
               'http://schemas.microsoft.com/exchange/services/2006/messages',
         )
         .single;
@@ -127,6 +128,78 @@ void main() {
       ),
     );
   });
+  test('refuses an answer that declares a DTD', () async {
+    // EWS never sends one. Refused before parsing, as the calendar parser
+    // and the Nextcloud gateway do: a DTD is where entity expansion starts.
+    final FakeHtmlAdapter adapter = FakeHtmlAdapter(
+      (_) => FakeHtmlResponse(
+        _response.replaceFirst(
+          '<s:Envelope',
+          '<!DOCTYPE s:Envelope [<!ENTITY x "y">]><s:Envelope',
+        ),
+      ),
+    );
+    final ExchangeDirectoryGateway gateway = ExchangeDirectoryGateway(
+      const HsaMailProfile(),
+      dio: Dio()..httpClientAdapter = adapter,
+    );
+
+    await expectLater(
+      gateway.search(_credentials, 'Alice'),
+      throwsA(
+        isA<MailFailure>().having(
+          (MailFailure e) => e.kind,
+          'kind',
+          MailFailureKind.protocol,
+        ),
+      ),
+    );
+  });
+
+  test('TLS exceptions wrapped in connectionError or unknown map to MailFailureKind.tls', () async {
+    for (final DioException Function(RequestOptions r) buildError in [
+      (RequestOptions r) => DioException.connectionError(
+        requestOptions: r,
+        reason: 'tls',
+        error: const HandshakeException('cert mismatch'),
+      ),
+      (RequestOptions r) => DioException(
+        requestOptions: r,
+        type: DioExceptionType.unknown,
+        error: const TlsException('certificate expired'),
+      ),
+    ]) {
+      final ExchangeDirectoryGateway gateway = ExchangeDirectoryGateway(
+        const HsaMailProfile(),
+        dio: Dio()..httpClientAdapter = _ThrowingAdapter(buildError),
+      );
+      await expectLater(
+        gateway.search(_credentials, 'Alice'),
+        throwsA(
+          isA<MailFailure>().having(
+            (MailFailure e) => e.kind,
+            'kind',
+            MailFailureKind.tls,
+          ),
+        ),
+      );
+    }
+  });
+}
+
+class _ThrowingAdapter implements HttpClientAdapter {
+  const _ThrowingAdapter(this._buildError);
+  final DioException Function(RequestOptions r) _buildError;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) async => throw _buildError(options);
+
+  @override
+  void close({bool force = false}) {}
 }
 
 const String _response = '''

@@ -1,9 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../../core/theme/app_dimensions.dart';
@@ -297,9 +297,9 @@ class FloorMapViewState extends State<FloorMapView> {
                                 room: widget.selected!,
                                 planScale: scale,
                                 color: Theme.of(context).colorScheme.primary,
-                                onColor: Theme.of(
-                                  context,
-                                ).colorScheme.onPrimary,
+                                onColor: Theme.of(context)
+                                    .colorScheme
+                                    .onPrimary,
                               ),
                             ),
                           ),

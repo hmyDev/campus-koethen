@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:typed_data';
@@ -163,6 +163,147 @@ void main() {
     );
   });
 
+  group('buildOutgoingMime header safety', () {
+    // A reply or forward pre-fills the subject from the received message and
+    // forwards attachment names as they arrived. Both are attacker-controlled:
+    // an encoded word can decode to CR LF, and enough_mail writes an ASCII
+    // value into the header as it is.
+    List<String> headerLines(MimeMessage mime) =>
+        mime.renderMessage().split('\r\n\r\n').first.split('\r\n');
+
+    test('a line break in the subject cannot add a header', () {
+      const OutgoingMessage message = OutgoingMessage(
+        to: <String>['x@y.de'],
+        subject: 'Re: Hallo\r\nReply-To: evil@example.test',
+        text: 'Body',
+      );
+
+      final MimeMessage mime = buildOutgoingMime(_creds, message);
+
+      expect(
+        headerLines(mime).where((String l) => l.startsWith('Reply-To')),
+        isEmpty,
+      );
+      expect(mime.decodeSubject(), 'Re: Hallo Reply-To: evil@example.test');
+    });
+
+    test('a line break in a forwarded file name cannot add a header', () {
+      final OutgoingMessage message = OutgoingMessage(
+        to: const <String>['x@y.de'],
+        subject: 'Fwd',
+        text: 'Body',
+        attachments: <OutgoingAttachment>[
+          OutgoingAttachment(
+            filename: 'a.pdf"\r\nX-Evil: 1',
+            mediaType: 'application/pdf\r\nX-Evil-Type: 1',
+            bytes: Uint8List.fromList(<int>[1, 2, 3]),
+          ),
+        ],
+      );
+
+      final String rendered = buildOutgoingMime(
+        _creds,
+        message,
+      ).renderMessage();
+
+      expect(rendered, isNot(contains('\r\nX-Evil: 1')));
+      expect(rendered, isNot(contains('\r\nX-Evil-Type: 1')));
+    });
+
+    test('a line break in a quoted picture cannot add a header', () {
+      final OutgoingMessage message = OutgoingMessage(
+        to: const <String>['x@y.de'],
+        subject: 'Re',
+        text: 'Body',
+        html: '<p>Body</p><img src="cid:demo">',
+        inlineImages: <OutgoingInlineImage>[
+          OutgoingInlineImage(
+            contentId: 'demo\nX-Evil-Cid: 1',
+            mediaType: 'image/png\rX-Evil-Media: 1',
+            bytes: Uint8List.fromList(<int>[1, 2, 3]),
+          ),
+        ],
+      );
+
+      final String rendered = buildOutgoingMime(
+        _creds,
+        message,
+      ).renderMessage();
+
+      expect(rendered, isNot(contains('\nX-Evil-Cid: 1')));
+      expect(rendered, isNot(contains('\rX-Evil-Media: 1')));
+    });
+
+    test('quotes, backslashes and MIME parameters in attachment or inline metadata '
+        'cannot inject extra header parameters', () {
+      final OutgoingMessage message = OutgoingMessage(
+        to: const <String>['x@y.de'],
+        subject: 'Fwd',
+        text: 'Body',
+        html: '<p>Body</p><img src="cid:demo">',
+        inlineImages: <OutgoingInlineImage>[
+          OutgoingInlineImage(
+            contentId: 'demo><evil"\\',
+            mediaType: 'image/png; name="evil.exe"',
+            bytes: Uint8List.fromList(<int>[1, 2, 3]),
+          ),
+        ],
+        attachments: <OutgoingAttachment>[
+          OutgoingAttachment(
+            filename: 'a"; filename="evil.exe',
+            mediaType: 'application/pdf; name="evil.exe"',
+            bytes: Uint8List.fromList(<int>[1, 2, 3]),
+          ),
+        ],
+      );
+
+      final String rendered = buildOutgoingMime(
+        _creds,
+        message,
+      ).renderMessage();
+
+      expect(rendered, isNot(contains('name="evil.exe"')));
+      expect(rendered, isNot(contains('filename="evil.exe')));
+      expect(rendered, isNot(contains('<demo><evil')));
+      expect(isValidEmailAddress('user<bad>@example.test'), isFalse);
+      expect(isValidEmailAddress('user;bad@example.test'), isFalse);
+      expect(isValidEmailAddress('user,bad@example.test'), isFalse);
+      expect(isValidEmailAddress('user"bad"@example.test'), isFalse);
+      expect(isValidEmailAddress('user\\bad@example.test'), isFalse);
+      expect(isValidEmailAddress('user\r\n@example.test'), isFalse);
+      expect(isValidEmailAddress('valid.user+1@hs-anhalt.de'), isTrue);
+    });
+
+    test('sanitizes control characters and quotes in sender displayName', () {
+      const MailCredentials injected = MailCredentials(
+        emailAddress: 'stud@hs-anhalt.de',
+        password: 'irrelevant',
+        displayName: 'Max"\r\nBcc: victim@example.test\r\nX-Injected: 1',
+      );
+      const OutgoingMessage message = OutgoingMessage(
+        to: <String>['x@y.de'],
+        subject: 'Hi',
+        text: 'Body',
+      );
+
+      final MimeMessage mime = buildOutgoingMime(injected, message);
+      final List<String> headers = headerLines(mime);
+
+      expect(headers.where((String l) => l.startsWith('Bcc:')), isEmpty);
+      expect(headers.where((String l) => l.startsWith('X-Injected:')), isEmpty);
+      expect(mime.from?.single.email, 'stud@hs-anhalt.de');
+    });
+
+    test('refuses invalid header addresses in buildOutgoingMime', () {
+      const OutgoingMessage badTo = OutgoingMessage(
+        to: <String>['x@y.de\r\nBcc: evil@example.test'],
+        subject: 'Hi',
+        text: 'Body',
+      );
+      expect(() => buildOutgoingMime(_creds, badTo), throwsFormatException);
+    });
+  });
+
   group('buildOutgoingMime with a formatted reply', () {
     final Uint8List banner = Uint8List.fromList(<int>[0x89, 0x50, 0x4E, 0x47]);
     OutgoingMessage reply({List<OutgoingAttachment> files = const []}) =>
@@ -252,6 +393,36 @@ void main() {
     expect(
       () => buildOutgoingMime(_creds, message),
       throwsA(isA<MailAttachmentLimitException>()),
+    );
+  });
+
+  test('sanitizes control characters in displayName and rejects CR/LF in recipient addresses', () {
+    const MailCredentials dirtyCreds = MailCredentials(
+      emailAddress: 'stud@hs-anhalt.de',
+      password: 'irrelevant',
+      displayName: 'Max\r\nBcc: spy@evil.example',
+    );
+    const OutgoingMessage message = OutgoingMessage(
+      to: <String>['target@example.test'],
+      subject: 'Hi',
+      text: 'Body',
+    );
+
+    final MimeMessage mime = buildOutgoingMime(dirtyCreds, message);
+    final String raw = mime.renderMessage();
+    expect(raw, isNot(contains('\r\nBcc: spy@evil.example')));
+    expect(mime.decodeHeaderValue('bcc'), isNull);
+
+    expect(
+      () => buildOutgoingMime(
+        _creds,
+        const OutgoingMessage(
+          to: <String>['target@example.test\r\nBcc: spy@evil.example'],
+          subject: 'Hi',
+          text: 'Body',
+        ),
+      ),
+      throwsFormatException,
     );
   });
 }

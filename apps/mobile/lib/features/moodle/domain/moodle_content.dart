@@ -1,7 +1,8 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:meta/meta.dart';
+
 import '../../../core/documents/app_document.dart';
 
 class MoodleCachedDocument {

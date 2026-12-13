@@ -1,3 +1,4 @@
+import { validateCronExpression } from 'cron';
 import { z } from 'zod';
 
 /**
@@ -35,6 +36,19 @@ const ianaTimeZone = z
     { message: 'must be a valid IANA time zone' },
   );
 
+/**
+ * A schedule the worker can run. Checked here rather than when the job is
+ * built: a typo used to surface only at the worker's first boot after a
+ * deploy, and took every other job down with it. The message never repeats
+ * the value.
+ */
+const cronExpression = z
+  .string()
+  .min(1)
+  .refine((value) => validateCronExpression(value).valid, {
+    message: 'must be a valid cron expression',
+  });
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
 
@@ -63,8 +77,9 @@ export const envSchema = z.object({
   STRAPI_BASE_URL: z.url({ protocol: /^https?$/ }).default('http://127.0.0.1:1337'),
   /**
    * Server-side READ-ONLY token. Optional so the stack can boot before the
-   * token exists; /health/ready then reports strapi as degraded, which is the
-   * honest signal rather than a hidden failure.
+   * token exists; /health/ready then reports the strapi check as
+   * `not_configured` and stays ready, which is the honest signal rather than
+   * a hidden failure.
    */
   STRAPI_API_TOKEN: z.string().default(''),
   STRAPI_TIMEOUT_MS: z.coerce.number().int().min(500).max(60_000).default(10_000),
@@ -93,7 +108,7 @@ export const envSchema = z.object({
   /** Politeness delay between per-canteen requests, in milliseconds. */
   CANTEEN_REQUEST_SPACING_MS: z.coerce.number().int().min(0).max(60_000).default(1_000),
   /** Every two hours. Deliberately not aggressive. */
-  CANTEEN_SYNC_CRON: z.string().min(1).default('0 */2 * * *'),
+  CANTEEN_SYNC_CRON: cronExpression.default('0 */2 * * *'),
   CANTEEN_SYNC_ON_BOOT: booleanFromEnv.default(true),
   /** Data older than this is reported to the client as `dataStale`. */
   CANTEEN_STALE_AFTER_MINUTES: z.coerce.number().int().min(5).max(10_080).default(240),
@@ -127,9 +142,9 @@ export const envSchema = z.object({
     .max(64_000_000)
     .default(16_000_000),
   /** Daily catalogue refresh, before the per-class entry requests. */
-  WEBUNTIS_GROUP_SYNC_CRON: z.string().min(1).default('0 2 * * *'),
+  WEBUNTIS_GROUP_SYNC_CRON: cronExpression.default('0 2 * * *'),
   /** The public view requires one request per class; avoid an hourly full scan. */
-  WEBUNTIS_ENTRY_SYNC_CRON: z.string().min(1).default('15 2 * * *'),
+  WEBUNTIS_ENTRY_SYNC_CRON: cronExpression.default('15 2 * * *'),
   WEBUNTIS_SYNC_ON_BOOT: booleanFromEnv.default(true),
   WEBUNTIS_LOOKBACK_DAYS: z.coerce.number().int().min(0).max(90).default(7),
   WEBUNTIS_LOOKAHEAD_DAYS: z.coerce.number().int().min(1).max(210).default(28),
@@ -151,14 +166,14 @@ export const envSchema = z.object({
    * Catalogue (Strapi → read-model): every 10 minutes, so a newly published
    * calendar appears quickly. The reconcile is cheap (a bounded Strapi read).
    */
-  PUBLIC_CALENDAR_CATALOG_SYNC_CRON: z.string().min(1).default('*/10 * * * *'),
+  PUBLIC_CALENDAR_CATALOG_SYNC_CRON: cronExpression.default('*/10 * * * *'),
   /**
    * Events: every 10 minutes. Kept polite by conditional requests
    * (If-None-Match / If-Modified-Since → 304) and a content-hash short-circuit,
    * so unchanged feeds skip parsing/persistence; the overlap guard prevents
    * runs from piling up.
    */
-  PUBLIC_CALENDAR_EVENT_SYNC_CRON: z.string().min(1).default('*/10 * * * *'),
+  PUBLIC_CALENDAR_EVENT_SYNC_CRON: cronExpression.default('*/10 * * * *'),
   PUBLIC_CALENDAR_SYNC_ON_BOOT: booleanFromEnv.default(true),
   /** Largest feed we will buffer, as a runaway guard. */
   PUBLIC_CALENDAR_MAX_FEED_BYTES: z.coerce
@@ -168,7 +183,13 @@ export const envSchema = z.object({
     .max(64_000_000)
     .default(8_000_000),
   PUBLIC_CALENDAR_MAX_EVENTS: z.coerce.number().int().min(10).max(50_000).default(5_000),
-  PUBLIC_CALENDAR_MAX_OCCURRENCES: z.coerce.number().int().min(10).max(200_000).default(25_000),
+  /**
+   * Occurrences kept per calendar. The sync names every kept occurrence in
+   * one statement, and PostgreSQL takes at most 32,767 values per statement
+   * from Prisma — so a higher bound would fail the write of a large calendar
+   * on every run instead of capping it.
+   */
+  PUBLIC_CALENDAR_MAX_OCCURRENCES: z.coerce.number().int().min(10).max(30_000).default(25_000),
   /** Counts only the occurrences of one event that REACH the window. */
   PUBLIC_CALENDAR_MAX_OCCURRENCES_PER_EVENT: z.coerce
     .number()
@@ -190,9 +211,20 @@ export const envSchema = z.object({
     .max(5_000_000)
     .default(250_000),
   PUBLIC_CALENDAR_MAX_TEXT_LENGTH: z.coerce.number().int().min(100).max(10_000).default(2_000),
+  /**
+   * Wall-clock limit for parsing and expanding one feed. ical.js searches the
+   * dates of a rule no date satisfies (`FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30`)
+   * forever inside a single iterator step, beyond the reach of every count
+   * above. The default scan limit takes under two seconds.
+   */
+  PUBLIC_CALENDAR_MAX_PARSE_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
   PUBLIC_CALENDAR_LOOKBACK_DAYS: z.coerce.number().int().min(0).max(365).default(30),
   PUBLIC_CALENDAR_LOOKAHEAD_DAYS: z.coerce.number().int().min(1).max(730).default(400),
   PUBLIC_CALENDAR_STALE_AFTER_MINUTES: z.coerce.number().int().min(5).max(43_200).default(720),
+  // How long Google may keep refusing a feed (403/404/410) before its events
+  // are deleted. One refusal can be a glitch; within this window the last
+  // good events stay served as stale. 0 deletes on the first refusal.
+  PUBLIC_CALENDAR_REVOCATION_GRACE_HOURS: z.coerce.number().int().min(0).max(168).default(24),
   /** Fallback zone for floating (zone-less) event times only. */
   PUBLIC_CALENDAR_FALLBACK_TIME_ZONE: ianaTimeZone.default('Europe/Berlin'),
   /**
@@ -200,9 +232,12 @@ export const envSchema = z.object({
    * only: a version would go stale with the next release and a contact URL
    * belongs to the deployment, so operators append their own via the env.
    */
-  PUBLIC_CALENDAR_USER_AGENT: z.string().min(1).default('CampusKoethen'),
-  /** API bounds: max calendars per aggregated/combined request, max date range. */
-  PUBLIC_CALENDAR_API_MAX_CALENDARS: z.coerce.number().int().min(1).max(100).default(50),
+  PUBLIC_CALENDAR_USER_AGENT: z.string().min(1).default('CampiAnhalt'),
+  /**
+   * API bounds: max calendars per aggregated/combined request, max date range.
+   * The app chunks its calendar queries by this value (at most 100 itself).
+   */
+  PUBLIC_CALENDAR_API_MAX_CALENDARS: z.coerce.number().int().min(1).max(100).default(100),
   PUBLIC_CALENDAR_API_MAX_RANGE_DAYS: z.coerce.number().int().min(1).max(400).default(400),
   /**
    * Hard ceiling on how many events one event response may carry. Calendars and
@@ -220,7 +255,7 @@ export const envSchema = z.object({
    */
   SPORTS_ENABLED: booleanFromEnv.default(true),
   /** Every six hours, plus once at worker start. */
-  SPORTS_SYNC_CRON: z.string().min(1).default('0 */6 * * *'),
+  SPORTS_SYNC_CRON: cronExpression.default('0 */6 * * *'),
   SPORTS_SYNC_ON_BOOT: booleanFromEnv.default(true),
   SPORTS_SOURCE_BASE_URL: z.url({ protocol: /^https$/ }).default('https://b.anny.co/api/v1'),
   /** Becomes a path segment of the source URL, so only a plain slug is accepted. */
@@ -247,9 +282,35 @@ export const envSchema = z.object({
    */
   SPORTS_USER_AGENT: z.string().min(1).max(200).default('course-list-sync'),
 
+  // --- Post engagement ----------------------------------------------------
+  /**
+   * Removes the reactions and poll votes of posts Strapi no longer publishes
+   * (docs/architecture.md, "Reaktionen und Umfragen im Feed"). Deletes only on a complete,
+   * non-empty post list read from Strapi.
+   */
+  POST_ENGAGEMENT_CLEANUP_ENABLED: booleanFromEnv.default(true),
+  /** Once a night, outside the timetable and canteen runs. */
+  POST_ENGAGEMENT_CLEANUP_CRON: cronExpression.default('40 3 * * *'),
+  /**
+   * The most reactions a post takes, and the most votes each of its polls
+   * takes. Installation IDs are chosen by the client, so without a ceiling
+   * every made-up ID added a row for good. It counts installations, not
+   * addresses: students behind one campus NAT address are unaffected. The
+   * default is several times the expected audience of 3,000 students.
+   */
+  POST_ENGAGEMENT_MAX_PER_POST: z.coerce.number().int().min(100).max(1_000_000).default(10_000),
+
   // --- Worker scheduling --------------------------------------------------
   /** Explicit wall-clock zone for every cron expression. */
   WORKER_TIME_ZONE: ianaTimeZone.default('UTC'),
+  /**
+   * Days a sync run's record is kept. The records are the only diagnostics
+   * there are (no logs); the newest successful run of each source stays
+   * whatever its age, because the API reads its freshness from it.
+   */
+  SYNC_RUN_RETENTION_DAYS: z.coerce.number().int().min(7).max(3650).default(30),
+  /** Once a night, after the engagement cleanup. */
+  SYNC_RUN_RETENTION_CRON: cronExpression.default('50 3 * * *'),
 
   // --- Controlled user-test data ------------------------------------------
   /**
@@ -327,6 +388,31 @@ export function validateEnv(raw: NodeJS.ProcessEnv): Env {
       throw new EnvValidationError(
         'CORS_ALLOWED_ORIGINS must list at least one origin when NODE_ENV=production.',
       );
+    }
+    const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+    for (const entry of env.CORS_ALLOWED_ORIGINS) {
+      let parsed: URL;
+      try {
+        parsed = new URL(entry);
+      } catch {
+        throw new EnvValidationError(
+          'CORS_ALLOWED_ORIGINS must contain only valid URL origins when NODE_ENV=production.',
+        );
+      }
+      const isLoopback = loopbackHosts.has(parsed.hostname.toLowerCase());
+      const validProtocol =
+        parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopback);
+      if (
+        !validProtocol ||
+        parsed.origin !== entry ||
+        parsed.origin === 'null' ||
+        parsed.username.length > 0 ||
+        parsed.password.length > 0
+      ) {
+        throw new EnvValidationError(
+          'CORS_ALLOWED_ORIGINS must contain exact https origins (or loopback http origins) without paths or credentials when NODE_ENV=production.',
+        );
+      }
     }
   }
 

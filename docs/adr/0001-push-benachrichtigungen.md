@@ -7,7 +7,7 @@
 > Hintergrundabruf (Nachtrag unten), ebenfalls ohne Push-Dienst.
 > [Technischer Vertrag](../notifications.md)
 
-Campus Köthen App · `AGPL-3.0-only` · Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+Campi Anhalt App · `AGPL-3.0-only` · Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 **Nachtrag vom 05.12.2026 — lokaler Hintergrundabruf:** Für die Community-Gruppen
 ([`../community-groups.md`](../community-groups.md) § 8) ist ein zweiter, **generischer** lokaler
@@ -133,16 +133,16 @@ liegt.
 
 Alles hier ist am Repository geprüft, nicht angenommen.
 
-| Datenbestand                         | Speicher                               | Datiert?                      | Beleg                                                                     |
-| ------------------------------------ | -------------------------------------- | ----------------------------- | ------------------------------------------------------------------------- |
-| Gemerkte Events                      | `campus_saved_events_v1` (Hive, lokal) | ja — `start`, `end`, `allDay` | `features/events/domain/saved_event_snapshot.dart`                        |
-| Stundenplan der gewählten Gruppe     | Inhaltscache, je Woche/Monat           | ja — `start`, `end`, `status` | `core/cache/cache_keys.dart` → `timetableEntries`                         |
-| Öffentliche Kalender                 | Inhaltscache, je Fenster und Auswahl   | ja                            | `core/cache/cache_keys.dart` → `publicCalendarEvents`                     |
-| Event-Beiträge (`/v1/posts/events`)  | Inhaltscache, seitenweise              | ja                            | `core/cache/cache_keys.dart` → `postEvents`                               |
-| Moodle-Abgabefristen                 | verschlüsselte Box, rein lokal         | ja — `dueAt`                  | `features/moodle/domain/moodle_deadline.dart`                             |
-| **Mensa-Speiseplan, 14 Tage voraus** | Inhaltscache                           | ja — je Tag                   | `features/canteen/data/canteen_repository.dart` (`cachedWindowDays = 14`) |
-| Favoritengerichte                    | `SharedPreferences`, Gerichtsnamen     | —                             | `core/prefs/preference_keys.dart` (`canteen.favourites.v1`)               |
-| Aufgabenliste                        | `campus_todos_v1` (Hive, lokal)        | **nein** — nur `createdAt`    | `features/todos/domain/todo.dart`                                         |
+| Datenbestand                         | Speicher                                              | Datiert?                      | Beleg                                                                     |
+| ------------------------------------ | ----------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------- |
+| Gemerkte Events                      | `campus_saved_events_secure_v1` (Hive, verschlüsselt) | ja — `start`, `end`, `allDay` | `features/events/domain/saved_event_snapshot.dart`                        |
+| Stundenplan der gewählten Gruppe     | Inhaltscache, je Woche/Monat                          | ja — `start`, `end`, `status` | `core/cache/cache_keys.dart` → `timetableEntries`                         |
+| Öffentliche Kalender                 | Inhaltscache, je Fenster und Auswahl                  | ja                            | `core/cache/cache_keys.dart` → `publicCalendarEvents`                     |
+| Event-Beiträge (`/v1/posts/events`)  | Inhaltscache, seitenweise                             | ja                            | `core/cache/cache_keys.dart` → `postEvents`                               |
+| Moodle-Abgabefristen                 | verschlüsselte Box, rein lokal                        | ja — `dueAt`                  | `features/moodle/domain/moodle_deadline.dart`                             |
+| **Mensa-Speiseplan, 14 Tage voraus** | Inhaltscache                                          | ja — je Tag                   | `features/canteen/data/canteen_repository.dart` (`cachedWindowDays = 14`) |
+| Favoritengerichte                    | `SharedPreferences`, Gerichtsnamen                    | —                             | `core/prefs/preference_keys.dart` (`canteen.favourites.v1`)               |
+| Aufgabenliste                        | `campus_todos_secure_v1` (Hive, verschlüsselt)        | **nein** — nur `createdAt`    | `features/todos/domain/todo.dart`                                         |
 
 Der wichtigste Befund steht schon im Code: Der Kalender führt **fünf** Quellen lokal zusammen —
 `timetable`, `moodle`, `publicCalendar`, `postEvent`, `savedEvents`
@@ -291,7 +291,7 @@ unverändert.** Es entsteht kein Endpunkt, keine Tabelle, keine Migration.
 
 ```text
 Datenquellen, die es bereits gibt
-  campus_saved_events_v1 · Inhaltscache (Stundenplan, öffentliche Kalender, Event-Beiträge,
+  campus_saved_events_secure_v1 · Inhaltscache (Stundenplan, öffentliche Kalender, Event-Beiträge,
   Speiseplan 14 Tage) · verschlüsselte Moodle-Box · Einstellungen
         │
         ▼

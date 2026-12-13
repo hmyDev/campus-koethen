@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/cache/encrypted_box.dart';
@@ -81,6 +81,58 @@ void main() {
       hasLength(20),
       reason: 'ten older hints must have been evicted, not merely hidden',
     );
+  });
+
+  test('retains the fifty newest changes within a single scope', () async {
+    final EncryptedTimetableChangeStore store = EncryptedTimetableChangeStore(
+      _MemoryBox(),
+    );
+    const TimetableChangeScope scope = TimetableChangeScope(
+      groupId: 'campus-group',
+      rangeKey: '2026-10-12',
+    );
+    final List<TimetableEntry> base = <TimetableEntry>[
+      for (int i = 0; i < 60; i++) lesson(id: 'lesson-$i', room: 'A1'),
+    ];
+    await store.observe(
+      scope: scope,
+      entries: base,
+      detectedAt: DateTime.utc(2026, 10, 6),
+    );
+
+    final List<TimetableEntry> firstBatch = <TimetableEntry>[
+      for (int i = 0; i < 30; i++) lesson(id: 'lesson-$i', room: 'B1'),
+      for (int i = 30; i < 60; i++) lesson(id: 'lesson-$i', room: 'A1'),
+    ];
+    await store.observe(
+      scope: scope,
+      entries: firstBatch,
+      detectedAt: DateTime.utc(2026, 10, 7),
+    );
+
+    final List<TimetableEntry> secondBatch = <TimetableEntry>[
+      for (int i = 0; i < 30; i++) lesson(id: 'lesson-$i', room: 'B1'),
+      for (int i = 30; i < 60; i++) lesson(id: 'lesson-$i', room: 'C1'),
+    ];
+    await store.observe(
+      scope: scope,
+      entries: secondBatch,
+      detectedAt: DateTime.utc(2026, 10, 8),
+    );
+
+    final List<TimetableChange> pending = await store.readPending();
+    expect(pending, hasLength(50));
+    final Set<String> ids = pending
+        .map((TimetableChange c) => c.entryId)
+        .toSet();
+    for (int i = 30; i < 60; i++) {
+      expect(
+        ids,
+        contains('lesson-$i'),
+        reason:
+            'newer change lesson-$i must not be dropped in favor of older ones',
+      );
+    }
   });
 }
 

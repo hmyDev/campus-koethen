@@ -1,16 +1,18 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'dart:convert';
+import 'dart:io' show TlsException;
 
 import 'package:dio/dio.dart';
 import 'package:xml/xml.dart';
 
+import '../../../core/text/bounded_xml.dart';
 import '../domain/hsa_mail_profile.dart';
 import '../domain/mail_cache_store.dart';
 import '../domain/mail_credentials.dart';
 import '../domain/mail_directory_gateway.dart';
 import '../domain/mail_failure.dart';
+import 'ews_session.dart';
 
 /// Minimal EWS `ResolveNames` client for the pinned university Exchange host.
 /// No autodiscovery, redirects, cookies or arbitrary EWS operations exist at
@@ -20,7 +22,10 @@ class ExchangeDirectoryGateway implements MailDirectoryGateway {
     this._profile, {
     Dio? dio,
     Duration timeout = const Duration(seconds: 15),
-  }) : _dio =
+    EwsSession? session,
+    this.deadline = const Duration(seconds: 20),
+  }) : _session = session ?? EwsSession(),
+       _dio =
            dio ??
            Dio(
              BaseOptions(
@@ -35,6 +40,15 @@ class ExchangeDirectoryGateway implements MailDirectoryGateway {
   final HsaMailProfile _profile;
   final Dio _dio;
 
+  /// Shared with the Exchange calendar: see [EwsSession].
+  final EwsSession _session;
+
+  /// The whole lookup, however slowly the answer arrives.
+  final Duration deadline;
+
+  /// At most 100 short entries; anything near this is not a lookup answer.
+  static const int maxResponseBytes = 1024 * 1024;
+
   @override
   Future<List<MailAddressEntry>> search(
     MailCredentials credentials,
@@ -48,36 +62,39 @@ class ExchangeDirectoryGateway implements MailDirectoryGateway {
     }
 
     try {
-      final Response<String> response = await _dio.postUri<String>(
+      final EwsReply response = await _session.post(
+        _dio,
         _profile.ewsUri,
-        data: _requestXml(needle),
-        options: Options(
-          responseType: ResponseType.plain,
-          contentType: 'text/xml; charset=utf-8',
-          followRedirects: false,
-          validateStatus: (int? status) => status != null,
-          headers: <String, String>{
-            'authorization':
-                'Basic ${base64Encode(utf8.encode('${credentials.emailAddress}:${credentials.password}'))}',
-            'SOAPAction':
-                'http://schemas.microsoft.com/exchange/services/2006/messages/ResolveNames',
-          },
-        ),
+        credentials,
+        soapAction: 'http://schemas.microsoft.com/exchange/services/2006/messages/ResolveNames',
+        body: _requestXml(needle),
+        maxBytes: maxResponseBytes,
+        deadline: deadline,
       );
-      final int status = response.statusCode ?? 0;
+      final int status = response.status;
       if (status == 401 || status == 403) {
         throw const MailFailure(MailFailureKind.invalidCredentials);
       }
       if (status >= 500) {
         throw const MailFailure(MailFailureKind.serverUnreachable);
       }
-      if (status != 200 || response.data == null) {
+      final String? body = response.body;
+      if (status != 200 || body == null) {
         throw const MailFailure(MailFailureKind.protocol);
       }
-      return _parse(response.data!, limit: limit);
+      return _parse(body, limit: limit);
     } on MailFailure {
       rethrow;
+    } on EwsCredentialsRefused {
+      throw const MailFailure(MailFailureKind.invalidCredentials);
+    } on EwsDeadlineExceeded {
+      throw const MailFailure(MailFailureKind.timeout);
+    } on EwsEndpointRefused {
+      throw const MailFailure(MailFailureKind.tls);
     } on DioException catch (error) {
+      if (error.error is TlsException) {
+        throw const MailFailure(MailFailureKind.tls);
+      }
       throw MailFailure(switch (error.type) {
         DioExceptionType.connectionTimeout ||
         DioExceptionType.sendTimeout ||
@@ -99,10 +116,10 @@ class ExchangeDirectoryGateway implements MailDirectoryGateway {
     builder.processing('xml', 'version="1.0" encoding="utf-8"');
     builder.element(
       'soap:Envelope',
-      namespaces: <String, String>{
-        'http://schemas.xmlsoap.org/soap/envelope/': 'soap',
-        'http://schemas.microsoft.com/exchange/services/2006/types': 't',
-        'http://schemas.microsoft.com/exchange/services/2006/messages': 'm',
+      namespaceUris: <String, String>{
+        'soap': 'http://schemas.xmlsoap.org/soap/envelope/',
+        't': 'http://schemas.microsoft.com/exchange/services/2006/types',
+        'm': 'http://schemas.microsoft.com/exchange/services/2006/messages',
       },
       nest: () {
         builder.element(
@@ -134,7 +151,18 @@ class ExchangeDirectoryGateway implements MailDirectoryGateway {
     return builder.buildDocument().toXmlString();
   }
 
+  /// Any inline DTD is refused outright, as the calendar parser and the
+  /// Nextcloud gateway do. EWS never emits one.
+  static final RegExp _doctypeDeclaration = RegExp(
+    r'<!DOCTYPE',
+    caseSensitive: false,
+  );
+
   static List<MailAddressEntry> _parse(String raw, {required int limit}) {
+    if (_doctypeDeclaration.hasMatch(raw) ||
+        !isBoundedXml(raw, maxDepth: 32, maxElements: 10000)) {
+      throw const MailFailure(MailFailureKind.protocol);
+    }
     final XmlDocument document = XmlDocument.parse(raw);
     final Set<String> responseCodes = document.descendants
         .whereType<XmlElement>()

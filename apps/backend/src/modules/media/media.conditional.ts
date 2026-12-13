@@ -37,30 +37,56 @@ export interface ClientValidator {
   sole: string | null;
 }
 
+function weakOpaqueTag(tag: string): string | null {
+  const trimmed = tag.trim();
+  if (!ENTITY_TAG.test(trimmed)) {
+    return null;
+  }
+  return trimmed.startsWith('W/') ? trimmed.slice(2) : trimmed;
+}
+
+/**
+ * RFC 9110 §13.1.2 weak comparison used by `If-None-Match` on GET/HEAD:
+ * two entity-tags match when their opaque-tags match identically, ignoring any
+ * `W/` weakness indicator.
+ */
+export function matchesIfNoneMatch(validator: ClientValidator, etag: string | null): boolean {
+  if (!etag) {
+    return false;
+  }
+  const current = weakOpaqueTag(etag);
+  if (current === null) {
+    return false;
+  }
+  return validator.header.split(',').some((candidate) => weakOpaqueTag(candidate) === current);
+}
+
 /**
  * Reads a client's `If-None-Match`, or `null` when it must not be forwarded.
  *
- * Accepts what a conformant client actually sends back: `*`, or a list of the
- * entity-tags it already holds. Everything else — an unquoted token, a control
- * character, a value longer than {@link MAX_LENGTH}, a non-string — is refused,
- * which simply means the upstream request stays unconditional.
+ * Accepts concrete entity-tags (or a comma-separated list of them). The `*`
+ * wildcard is intentionally refused: forwarding `If-None-Match: *` on GET lets
+ * an upstream answer 304 for files that fail this API's media-type or size
+ * checks, turning the media route into an existence oracle for disallowed
+ * uploads. Everything else — an unquoted token, a control character, a value
+ * longer than {@link MAX_LENGTH}, a non-string — is also refused so the
+ * upstream request stays unconditional.
  */
 export function parseIfNoneMatch(value: unknown): ClientValidator | null {
   if (typeof value !== 'string') {
     return null;
   }
   const raw = value.trim();
-  if (raw.length === 0 || raw.length > MAX_LENGTH) {
+  if (raw.length === 0 || raw.length > MAX_LENGTH || raw === '*') {
     return null;
-  }
-  if (raw === '*') {
-    // Matches any current representation, so it names no single tag to echo.
-    return { header: '*', sole: null };
   }
 
   const tags = raw.split(',').map((tag) => tag.trim());
   if (!tags.every((tag) => ENTITY_TAG.test(tag))) {
     return null;
   }
-  return { header: tags.join(', '), sole: tags.length === 1 ? (tags[0] as string) : null };
+  return {
+    header: tags.join(', '),
+    sole: tags.length === 1 ? (tags[0] as string) : null,
+  };
 }

@@ -1,7 +1,10 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
+import '../../../core/network/uri_segments.dart';
+import '../../../core/text/bounded_xml.dart';
 import 'moodle_profile.dart';
+
 import 'package:xml/xml.dart';
 
 final _xmlDeclaration = RegExp(
@@ -9,7 +12,7 @@ final _xmlDeclaration = RegExp(
 );
 
 /// Restricts SVG to passive geometry. It cannot reference files, CSS, fonts,
-/// scripts, external resources or entity declarations.
+/// scripts, external resources or entity declarations, nor dash a stroke.
 bool isSafeMoodleSvg(String source) {
   if (source.length > 512 * 1024) return false;
   // Only a plain leading XML declaration is inert; every other processing
@@ -17,6 +20,7 @@ bool isSafeMoodleSvg(String source) {
   // comments) stays refused.
   final body = source.replaceFirst(_xmlDeclaration, '');
   if (body.contains('<!') || body.contains('<?')) return false;
+  if (!isBoundedXml(body, maxDepth: 32, maxElements: 5000)) return false;
   try {
     final document = XmlDocument.parse(body);
     final root = document.rootElement;
@@ -65,8 +69,10 @@ bool isSafeMoodleSvg(String source) {
       'stroke-linecap',
       'stroke-linejoin',
       'stroke-miterlimit',
-      'stroke-dasharray',
-      'stroke-dashoffset',
+      // No `stroke-dasharray` or `stroke-dashoffset`: the renderer cuts a
+      // dashed stroke into its dashes itself, with no limit — a dash of a
+      // thousandth along a scaled-up path is millions of pieces, and a
+      // negative or zero one never ends.
       'opacity',
       'transform',
     };
@@ -126,8 +132,9 @@ Uri? _resolveEmbeddedUri(String raw, Uri? base, RegExp extensions) {
       base.hasFragment) {
     return null;
   }
-  final parts = base.pathSegments;
-  if (parts.length != 7 ||
+  final parts = decodedPathSegments(base);
+  if (parts == null ||
+      parts.length != 7 ||
       parts[0] != 'webservice' ||
       parts[1] != 'pluginfile.php' ||
       !RegExp(r'^[1-9][0-9]*$').hasMatch(parts[2]) ||
@@ -183,9 +190,12 @@ Uri? _parseEmbeddedUri(String raw, RegExp extensions) {
       ? '/pluginfile.php/'
       : null;
   if (prefix == null) return null;
-  final parts = uri.pathSegments;
+  // Null for escapes that are not UTF-8: no Moodle file, not an exception
+  // in the page that embeds it.
+  final parts = decodedPathSegments(uri);
   final start = prefix.startsWith('/webservice/') ? 2 : 1;
-  if (parts.length < start + 4 ||
+  if (parts == null ||
+      parts.length < start + 4 ||
       !RegExp(r'^[1-9][0-9]*$').hasMatch(parts[start]) ||
       parts
           .skip(start)

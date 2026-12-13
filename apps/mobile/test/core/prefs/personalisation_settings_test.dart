@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/app/app_modules.dart';
@@ -8,9 +8,10 @@ import 'package:campus_koethen/core/prefs/key_value_store.dart';
 import 'package:campus_koethen/core/prefs/mail_list_density.dart';
 import 'package:campus_koethen/core/prefs/preference_keys.dart';
 import 'package:campus_koethen/core/prefs/settings_controller.dart';
+import 'package:campus_koethen/core/site/campus_site.dart';
 import 'package:campus_koethen/core/theme/appearance_preferences.dart';
 import 'package:campus_koethen/features/calendar/home_widget/calendar_home_widget_settings.dart';
-import 'package:flutter/material.dart' show ThemeMode;
+import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
@@ -26,9 +27,8 @@ ProviderContainer _container(KeyValueStore store) {
 void main() {
   group('personalisation defaults', () {
     test('a fresh install starts on the product defaults', () {
-      final AppSettings settings = _container(
-        InMemoryKeyValueStore(),
-      ).read(settingsProvider);
+      final AppSettings settings = _container(InMemoryKeyValueStore())
+          .read(settingsProvider);
 
       expect(settings.themeMode, ThemeMode.system);
       expect(settings.brightnessPreference, BrightnessPreference.system);
@@ -165,9 +165,8 @@ void main() {
       'an invalid navigation wish is repaired before it is stored',
       () async {
         final InMemoryKeyValueStore store = InMemoryKeyValueStore();
-        final SettingsController controller = _container(
-          store,
-        ).read(settingsProvider.notifier);
+        final SettingsController controller = _container(store)
+            .read(settingsProvider.notifier);
 
         // A module that may not be pinned, and a duplicate — none of this may
         // reach storage.
@@ -189,9 +188,8 @@ void main() {
 
     test('clearing the default building removes the key', () async {
       final InMemoryKeyValueStore store = InMemoryKeyValueStore();
-      final SettingsController controller = _container(
-        store,
-      ).read(settingsProvider.notifier);
+      final SettingsController controller = _container(store)
+          .read(settingsProvider.notifier);
 
       await controller.setDefaultBuilding('ratke-gebaeude');
       await controller.setDefaultBuilding(null);
@@ -215,9 +213,9 @@ void main() {
 
     test('finishing the first onboarding keeps the new default bar', () async {
       final InMemoryKeyValueStore store = InMemoryKeyValueStore();
-      await _container(
-        store,
-      ).read(settingsProvider.notifier).setOnboardingCompleted(true);
+      await _container(store)
+          .read(settingsProvider.notifier)
+          .setOnboardingCompleted(true);
 
       final AppSettings reloaded = _container(store).read(settingsProvider);
 
@@ -262,6 +260,7 @@ void main() {
       await controller.setAccentScheme(AccentScheme.violet);
       await controller.setReducedMotion(true);
       await controller.setPreferredCanteen('mensa-koethen');
+      await controller.setCampusSite(CampusSite.dessau);
       await controller.setDefaultBuilding('ratke-gebaeude');
       await controller.setOnboardingCompleted(true);
 
@@ -273,6 +272,8 @@ void main() {
       expect(after.accentScheme, AccentScheme.pink);
       expect(after.reducedMotion, isFalse);
       expect(after.preferredCanteenSlug, isNull);
+      expect(after.campusSite, isNull);
+      expect(store.getString(PreferenceKeys.campusSite), isNull);
       expect(after.defaultBuildingKey, isNull);
       expect(after.mailExchangeCalendarEnabled, isFalse);
       expect(
@@ -360,9 +361,9 @@ void main() {
       await store.setString('mail.account.host.v1', 'mail.example.org');
       await store.setInt('grades.lastSync.v1', 1234);
 
-      await _container(
-        store,
-      ).read(settingsProvider.notifier).resetLocalPreferences();
+      await _container(store)
+          .read(settingsProvider.notifier)
+          .resetLocalPreferences();
 
       expect(store.getString('mail.account.host.v1'), 'mail.example.org');
       expect(store.getInt('grades.lastSync.v1'), 1234);

@@ -1,8 +1,8 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
@@ -181,7 +181,10 @@ class _ContentBlocksViewState extends ConsumerState<ContentBlocksView> {
           url: block.url,
           alternativeText: block.alternativeText,
           aspectRatio:
-              (block.width != null && block.height != null && block.height! > 0)
+              (block.width != null &&
+                  block.height != null &&
+                  block.width! > 0 &&
+                  block.height! > 0)
               ? block.width! / block.height!
               : null,
         );

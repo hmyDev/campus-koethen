@@ -28,6 +28,19 @@ import flutter_local_notifications
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  override func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    super.userNotificationCenter(center, willPresent: notification) { options in
+      let suppressed =
+        self.backgroundRefresh.suppressesForegroundPresentation(of: notification) ||
+        self.mailNotifications.suppressesForegroundPresentation(of: notification)
+      completionHandler(suppressed ? [] : options)
+    }
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     FlutterLocalNotificationsPlugin.setPluginRegistrantCallback { (registry) in
       GeneratedPluginRegistrant.register(with: registry)
@@ -43,11 +56,33 @@ import flutter_local_notifications
       .setMethodCallHandler(PhotoLocation.handle)
     FlutterMethodChannel(name: "campus_koethen/voice_recorder", binaryMessenger: messenger)
       .setMethodCallHandler(voiceRecorder.handle)
+    FlutterMethodChannel(name: "campus_koethen/backup_exclusion", binaryMessenger: messenger)
+      .setMethodCallHandler(BackupExclusion.handle)
   }
+}
 
-  override func applicationWillResignActive(_ application: UIApplication) {
-    moodleAudioBridge?.stop()
-    super.applicationWillResignActive(application)
+/// Keeps a folder of the app out of the device backup (iCloud and computer),
+/// contents included. Only folders inside the app's own Library directory.
+private enum BackupExclusion {
+  static func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard call.method == "exclude", let path = call.arguments as? String else {
+      result(FlutterMethodNotImplemented); return
+    }
+    let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+      .resolvingSymlinksInPath().standardizedFileURL.path
+    var url = URL(fileURLWithPath: path, isDirectory: true)
+      .resolvingSymlinksInPath().standardizedFileURL
+    guard url.path.hasPrefix(library + "/") else {
+      result(FlutterError(code: "outside", message: nil, details: nil)); return
+    }
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    do {
+      try url.setResourceValues(values)
+      result(nil)
+    } catch {
+      result(FlutterError(code: "unavailable", message: nil, details: nil))
+    }
   }
 }
 
@@ -55,6 +90,28 @@ import flutter_local_notifications
 /// AAC, mono, into a private temporary file that Dart sends or discards.
 private final class VoiceRecorder {
   private var recorder: AVAudioRecorder?
+  private var pendingStart: FlutterResult?
+  private var startToken: UInt64 = 0
+  private var deactivation: NSObjectProtocol?
+  private var background: NSObjectProtocol?
+
+  init() {
+    // Nothing is recorded in the background: leaving the foreground cancels
+    // and deletes any active recording immediately, matching MainActivity.onPause.
+    // A pending permission prompt triggers willDeactivateNotification while the
+    // system alert is visible, so only backgrounding aborts pendingStart.
+    deactivation = NotificationCenter.default.addObserver(
+      forName: UIScene.willDeactivateNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.stopActiveRecording() }
+    background = NotificationCenter.default.addObserver(
+      forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.cancel() }
+  }
+
+  deinit {
+    if let deactivation { NotificationCenter.default.removeObserver(deactivation) }
+    if let background { NotificationCenter.default.removeObserver(background) }
+  }
 
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
@@ -66,14 +123,21 @@ private final class VoiceRecorder {
   }
 
   private func start(_ result: @escaping FlutterResult) {
-    guard recorder == nil else {
+    guard recorder == nil && pendingStart == nil else {
       result(FlutterError(code: "busy", message: nil, details: nil)); return
     }
+    pendingStart = result
+    startToken &+= 1
+    let token = startToken
     let begin: (Bool) -> Void = { [weak self] granted in
       DispatchQueue.main.async {
-        guard let self = self else { return }
-        guard granted else { result(FlutterError(code: "denied", message: nil, details: nil)); return }
-        self.begin(result)
+        guard let self = self, self.startToken == token, let reply = self.pendingStart else { return }
+        self.pendingStart = nil
+        guard granted else { reply(FlutterError(code: "denied", message: nil, details: nil)); return }
+        guard UIApplication.shared.applicationState != .background && self.recorder == nil else {
+          reply(FlutterError(code: "cancelled", message: nil, details: nil)); return
+        }
+        self.begin(reply)
       }
     }
     if #available(iOS 17.0, *) {
@@ -119,6 +183,15 @@ private final class VoiceRecorder {
   }
 
   func cancel() {
+    startToken &+= 1
+    if let reply = pendingStart {
+      pendingStart = nil
+      reply(FlutterError(code: "cancelled", message: nil, details: nil))
+    }
+    stopActiveRecording()
+  }
+
+  private func stopActiveRecording() {
     guard let current = recorder else { return }
     current.stop()
     current.deleteRecording()
@@ -171,18 +244,45 @@ private enum PhotoLocation {
          let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any], !gps.isEmpty {
         return true
       }
+      if let metadata = CGImageSourceCopyMetadataAtIndex(source, index, nil),
+         hasXmpGps(metadata) {
+        return true
+      }
     }
     return false
   }
+
+  private static func hasXmpGps(_ metadata: CGImageMetadata) -> Bool {
+    var found = false
+    let options = [kCGImageMetadataEnumerateRecursively: true] as CFDictionary
+    CGImageMetadataEnumerateTagsUsingBlock(metadata, nil, options) { path, tag in
+      let pathLower = (path as String).lowercased()
+      let nameLower = (CGImageMetadataTagCopyName(tag) as String?)?.lowercased() ?? ""
+      if nameLower.hasPrefix("gps") || pathLower.contains(":gps") {
+        found = true
+        return false
+      }
+      return true
+    }
+    return found
+  }
+
+  private static let maxInputBytes: Int64 = 25 * 1024 * 1024
+  private static let maxFrameCount = 16
+  private static let maxDecodePixels: Int64 = 40_000_000
 
   /// Same format, GPS removed. First a lossless metadata rewrite; formats it
   /// does not support are re-encoded at high quality without GPS. The result
   /// is checked again, so `nil` means the location could not be removed.
   static func withoutLocation(_ url: URL) -> Data? {
+    guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+          size > 0, Int64(size) <= maxInputBytes else {
+      return nil
+    }
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
           let type = CGImageSourceGetType(source) else { return nil }
     let count = CGImageSourceGetCount(source)
-    guard count > 0 else { return nil }
+    guard count > 0, count <= maxFrameCount else { return nil }
     if let data = losslessCopy(source, type: type), isClean(data) { return data }
     if let data = reencodedCopy(source, type: type, count: count), isClean(data) { return data }
     return nil
@@ -200,12 +300,27 @@ private enum PhotoLocation {
   private static func reencodedCopy(_ source: CGImageSource, type: CFString, count: Int) -> Data? {
     let output = NSMutableData()
     guard let destination = CGImageDestinationCreateWithData(output, type, count, nil) else { return nil }
-    let properties = [
-      kCGImagePropertyGPSDictionary: kCFNull as Any,
-      kCGImageDestinationLossyCompressionQuality: 0.92,
-    ] as CFDictionary
+    var totalPixels: Int64 = 0
     for index in 0..<count {
-      CGImageDestinationAddImageFromSource(destination, source, index, properties)
+      guard let sourceProps = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+            let width = (sourceProps[kCGImagePropertyPixelWidth] as? NSNumber)?.int64Value,
+            let height = (sourceProps[kCGImagePropertyPixelHeight] as? NSNumber)?.int64Value,
+            width > 0, height > 0,
+            width <= maxDecodePixels / height else {
+        return nil
+      }
+      totalPixels += width * height
+      guard totalPixels <= maxDecodePixels else { return nil }
+      guard let image = CGImageSourceCreateImageAtIndex(source, index, nil) else { return nil }
+      var properties: [CFString: Any] = [
+        kCGImagePropertyGPSDictionary: kCFNull as Any,
+        kCGImageMetadataShouldExcludeGPS: true,
+        kCGImageDestinationLossyCompressionQuality: 0.92,
+      ]
+      if let orientation = sourceProps[kCGImagePropertyOrientation] {
+        properties[kCGImagePropertyOrientation] = orientation
+      }
+      CGImageDestinationAddImage(destination, image, properties as CFDictionary)
     }
     guard CGImageDestinationFinalize(destination) else { return nil }
     return output as Data
@@ -231,10 +346,22 @@ private final class MoodleAudioBridge: NSObject, AVAudioPlayerDelegate {
     session = nil
   }
 
+  private var deactivation: NSObjectProtocol?
+
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "dev.erikengler.campuskoethen/moodle_audio", binaryMessenger: messenger)
     super.init()
     channel.setMethodCallHandler { [weak self] call, result in self?.handle(call, result: result) }
+    // The app uses the scene life cycle, under which iOS no longer calls
+    // applicationWillResignActive. Leaving the foreground stops playback, as
+    // onPause does on Android.
+    deactivation = NotificationCenter.default.addObserver(
+      forName: UIScene.willDeactivateNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.stop() }
+  }
+
+  deinit {
+    if let deactivation { NotificationCenter.default.removeObserver(deactivation) }
   }
 
   func audioPlayerDidFinishPlaying(_ finished: AVAudioPlayer, successfully flag: Bool) {
@@ -347,26 +474,33 @@ private final class CanteenCardReader: NSObject, NFCTagReaderSessionDelegate {
       return
     }
     reader.connect(to: tag) { [weak self] error in
-      guard let self = self, reader === self.session else { return }
-      guard error == nil else {
-        self.finish(reader, error: "readFailed")
-        return
-      }
-      // Select the InterCard purse, then get the value of its public file.
-      let select = self.command(0x5A, data: [0x5F, 0x84, 0x15])
-      card.sendMiFareISO7816Command(select) { data, sw1, sw2, error in
-        guard reader === self.session else { return }
-        guard error == nil, data.isEmpty, sw1 == 0x91, sw2 == 0 else {
+      DispatchQueue.main.async {
+        guard let self = self, reader === self.session else { return }
+        guard error == nil else {
           self.finish(reader, error: "readFailed")
           return
         }
-        let getValue = self.command(0x6C, data: [1])
-        card.sendMiFareISO7816Command(getValue) { data, sw1, sw2, error in
-          guard error == nil, data.count == 4, sw1 == 0x91, sw2 == 0 else {
-            self.finish(reader, error: "readFailed")
-            return
+        // Select the InterCard purse, then get the value of its public file.
+        let select = self.command(0x5A, data: [0x5F, 0x84, 0x15])
+        card.sendMiFareISO7816Command(select) { [weak self] data, sw1, sw2, error in
+          DispatchQueue.main.async {
+            guard let self = self, reader === self.session else { return }
+            guard error == nil, data.isEmpty, sw1 == 0x91, sw2 == 0 else {
+              self.finish(reader, error: "readFailed")
+              return
+            }
+            let getValue = self.command(0x6C, data: [1])
+            card.sendMiFareISO7816Command(getValue) { [weak self] data, sw1, sw2, error in
+              DispatchQueue.main.async {
+                guard let self = self, reader === self.session else { return }
+                guard error == nil, data.count == 4, sw1 == 0x91, sw2 == 0 else {
+                  self.finish(reader, error: "readFailed")
+                  return
+                }
+                self.finish(reader, value: data)
+              }
+            }
           }
-          self.finish(reader, value: data)
         }
       }
     }

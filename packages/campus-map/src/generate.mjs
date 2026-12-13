@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 /**
@@ -26,9 +26,9 @@
  */
 
 import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
-import { findRooms, findUnsafe, parseSvgDocument, walkElements } from './svg-reader.mjs';
+import { findRooms, findUnsafe, localName, parseSvgDocument, walkElements } from './svg-reader.mjs';
 import { PACKAGE_ROOT, loadCanonical, validate } from './validate.mjs';
 
 /** Repository root, derived from this package's location. */
@@ -69,6 +69,30 @@ function classesOf(element) {
   );
 }
 
+const ALLOWED_CSS_PROPERTIES = new Set([
+  'dominant-baseline',
+  'fill',
+  'fill-opacity',
+  'fill-rule',
+  'font-family',
+  'font-size',
+  'font-style',
+  'font-weight',
+  'letter-spacing',
+  'opacity',
+  'paint-order',
+  'stroke',
+  'stroke-dasharray',
+  'stroke-dashoffset',
+  'stroke-linecap',
+  'stroke-linejoin',
+  'stroke-miterlimit',
+  'stroke-opacity',
+  'stroke-width',
+  'text-anchor',
+  'visibility',
+]);
+
 /**
  * Reads the inline stylesheet as an ordered list of simple class rules.
  *
@@ -80,7 +104,7 @@ export function parseClassRules(root) {
   const rules = [];
 
   for (const element of walkElements(root)) {
-    if (element.name !== 'style') continue;
+    if (localName(element.name) !== 'style') continue;
     const css = (element.children ?? [])
       .filter((child) => child.type === 'text')
       .map((child) => child.value)
@@ -106,9 +130,14 @@ export function parseClassRules(root) {
       for (const declaration of match[2].split(';')) {
         const separator = declaration.indexOf(':');
         if (separator === -1) continue;
-        const property = declaration.slice(0, separator).trim();
+        const property = declaration.slice(0, separator).trim().toLowerCase();
         const value = declaration.slice(separator + 1).trim();
         if (property.length > 0 && value.length > 0) {
+          if (!ALLOWED_CSS_PROPERTIES.has(property)) {
+            throw new Error(
+              `Unsupported CSS property "${property}" in inline <style> — only safe SVG presentation properties are allowed`,
+            );
+          }
           declarations[property] = value;
         }
       }
@@ -141,8 +170,9 @@ function resolvedStyle(element, rules) {
 function isDropped(node) {
   if (node.type === 'comment') return true;
   if (node.type !== 'element' && !node.name) return false;
-  if (DROPPED_ELEMENTS.has(node.name)) return true;
-  if (UNSUPPORTED_ELEMENTS.has(node.name)) return true;
+  const local = localName(node.name);
+  if (DROPPED_ELEMENTS.has(local)) return true;
+  if (UNSUPPORTED_ELEMENTS.has(local)) return true;
   return false;
 }
 
@@ -312,10 +342,14 @@ export function buildOutputs(catalog, documents) {
   );
 
   for (const floor of catalog.floors) {
+    const unsafeSource = findUnsafe(documents.get(floor.floorKey));
+    if (unsafeSource.length > 0) {
+      throw new Error(`Refusing to generate an unsafe asset:\n${unsafeSource.join('\n')}`);
+    }
     const svg = buildMobileSvg(documents.get(floor.floorKey));
-    const unsafe = findUnsafe(documents.get(floor.floorKey));
-    if (unsafe.length > 0) {
-      throw new Error(`Refusing to generate an unsafe asset:\n${unsafe.join('\n')}`);
+    const unsafeGenerated = findUnsafe(parseSvgDocument(svg));
+    if (unsafeGenerated.length > 0) {
+      throw new Error(`Refusing to emit an unsafe generated asset:\n${unsafeGenerated.join('\n')}`);
     }
     files.set(`${MOBILE_ASSET_DIR}/${floor.svgPath.replace(/^buildings\//, '')}`, svg);
   }
@@ -364,9 +398,10 @@ function addCampusOverviews(files, packageRoot, catalog) {
       throw new Error(`${campus}: expected a frame, map and directory`);
     }
 
-    const [x, y, width, height] = ['x', 'y', 'width', 'height'].map((key) =>
-      Number(frame.attrs[key]),
-    );
+    const [x, y, width, height] = ['x', 'y', 'width', 'height'].map((key) => {
+      const raw = frame.attrs[key];
+      return typeof raw === 'string' && raw.trim().length > 0 ? Number(raw) : Number.NaN;
+    });
     if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
       throw new Error(`${campus}: invalid map bounds`);
     }
@@ -418,6 +453,12 @@ function addCampusOverviews(files, packageRoot, catalog) {
         },
       ],
     });
+    // The source was checked above; what leaves is checked again, exactly as
+    // for the floor plans, so a slip in the rewriting cannot ship unnoticed.
+    const unsafeGenerated = findUnsafe(parseSvgDocument(map));
+    if (unsafeGenerated.length > 0) {
+      throw new Error(`${campus}: unsafe generated overview: ${unsafeGenerated.join(', ')}`);
+    }
     const prefix = `${MOBILE_ASSET_DIR}/campus/${campus}`;
     files.set(`${prefix}.svg`, map);
     files.set(`${prefix}.json`, `${JSON.stringify(sections, null, 2)}\n`);
@@ -438,9 +479,13 @@ export function buildFromCanonical(packageRoot = PACKAGE_ROOT) {
 /** Writes the generated files. Only ever called after a fully successful build. */
 export function writeGenerated({ repoRoot = REPO_ROOT, packageRoot = PACKAGE_ROOT } = {}) {
   const { files } = buildFromCanonical(packageRoot);
+  const resolvedRoot = resolve(repoRoot);
   const written = [];
   for (const [relativePath, content] of files) {
-    const target = join(repoRoot, relativePath);
+    const target = resolve(resolvedRoot, relativePath);
+    if (!target.startsWith(`${resolvedRoot}${sep}`)) {
+      throw new Error(`Refusing to write outside repository root: ${relativePath}`);
+    }
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, content, 'utf8');
     written.push(relativePath);

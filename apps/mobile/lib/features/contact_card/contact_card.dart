@@ -1,8 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
 
+import '../../core/network/uri_segments.dart';
 import '../nextcloud/domain/nextcloud_contact_image.dart';
 
 enum ContactField {
@@ -20,7 +21,9 @@ enum ContactField {
     if (!_cleanText(value, maxLength)) return false;
     return switch (this) {
       name || study => true,
-      email => RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(value),
+      email => RegExp(
+        r'''^[^\s@,;<>%\\/"':?&=]+@[^\s@,;<>%\\/"':?&=]+\.[^\s@,;<>%\\/"':?&=]+$''',
+      ).hasMatch(value),
       phone => RegExp(r'^\+?[0-9][0-9 ()/.-]*$').hasMatch(value),
       webex => _isWebexLink(value),
     };
@@ -154,9 +157,11 @@ Uri? _httpsUri(String value) {
 bool _isWebexLink(String value) {
   final uri = _httpsUri(value);
   if (uri != null) {
+    final segments = decodedPathSegments(uri);
     return (uri.host == 'webex.com' || uri.host.endsWith('.webex.com')) &&
-        uri.pathSegments.isNotEmpty &&
-        uri.pathSegments.first.isNotEmpty;
+        segments != null &&
+        segments.isNotEmpty &&
+        segments.first.isNotEmpty;
   }
 
   // Cisco's one-to-one action with exactly one email parameter.

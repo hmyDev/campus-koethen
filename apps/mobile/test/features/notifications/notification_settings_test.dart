@@ -1,5 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+
+import 'dart:async';
 
 import 'package:campus_koethen/core/prefs/key_value_store.dart';
 import 'package:campus_koethen/core/prefs/preference_keys.dart';
@@ -37,9 +39,9 @@ void main() {
         .setDailySummaryMinutes(6 * 60 + 45);
 
     expect(
-      containerWith(
-        store,
-      ).read(notificationSettingsProvider).dailySummaryMinutes,
+      containerWith(store)
+          .read(notificationSettingsProvider)
+          .dailySummaryMinutes,
       6 * 60 + 45,
     );
   });
@@ -48,15 +50,13 @@ void main() {
     'the default and one per-event reminder rule survive a restart',
     () async {
       final KeyValueStore store = InMemoryKeyValueStore();
-      final NotificationSettingsController controller = containerWith(
-        store,
-      ).read(notificationSettingsProvider.notifier);
+      final NotificationSettingsController controller = containerWith(store)
+          .read(notificationSettingsProvider.notifier);
       await controller.setEventReminderMinutes(6 * 60);
       await controller.setEventReminderOverride('publicCalendar:fsr:1', -1);
 
-      final NotificationPreferences restarted = containerWith(
-        store,
-      ).read(notificationSettingsProvider);
+      final NotificationPreferences restarted = containerWith(store)
+          .read(notificationSettingsProvider);
       expect(restarted.eventReminderMinutes, 6 * 60);
       expect(restarted.eventReminderOverrides, <String, int>{
         'publicCalendar:fsr:1': -1,
@@ -70,32 +70,61 @@ void main() {
       PreferenceKeys.notificationEventReminderOverrides: <String>[
         'valid=17',
         '=60',
+        'bad=id=60',
         'publicCalendar:ok=60',
       ],
     });
-    final NotificationPreferences preferences = containerWith(
-      store,
-    ).read(notificationSettingsProvider);
+    final NotificationPreferences preferences = containerWith(store)
+        .read(notificationSettingsProvider);
     expect(preferences.eventReminderMinutes, 24 * 60);
     expect(preferences.eventReminderOverrides, <String, int>{
       'publicCalendar:ok': 60,
     });
   });
 
+  test(
+    'rapid setEventReminderOverride writes serialize in call order (F9)',
+    () async {
+      final Completer<void> firstGate = Completer<void>();
+      final _SlowFirstStringListStore store = _SlowFirstStringListStore(
+        firstGate,
+      );
+      final ProviderContainer container = containerWith(store);
+      final NotificationSettingsController controller = container.read(
+        notificationSettingsProvider.notifier,
+      );
+
+      final Future<void> first = controller.setEventReminderOverride(
+        'calendar:ev-1',
+        -1,
+      );
+      final Future<void> second = controller.setEventReminderOverride(
+        'calendar:ev-1',
+        60,
+      );
+      await Future<void>.delayed(Duration.zero);
+      firstGate.complete();
+      await Future.wait<void>(<Future<void>>[first, second]);
+
+      expect(
+        store.getStringList(PreferenceKeys.notificationEventReminderOverrides),
+        <String>['calendar:ev-1=60'],
+      );
+    },
+  );
+
   test('event rules stay bounded and evict the oldest override', () async {
     final KeyValueStore store = InMemoryKeyValueStore();
-    final NotificationSettingsController controller = containerWith(
-      store,
-    ).read(notificationSettingsProvider.notifier);
+    final NotificationSettingsController controller = containerWith(store)
+        .read(notificationSettingsProvider.notifier);
     for (int index = 0; index < 200; index++) {
       await controller.setEventReminderOverride('event-$index', 60);
     }
 
     await controller.setEventReminderOverride('new-event', 360);
 
-    final NotificationPreferences preferences = containerWith(
-      store,
-    ).read(notificationSettingsProvider);
+    final NotificationPreferences preferences = containerWith(store)
+        .read(notificationSettingsProvider);
     expect(preferences.eventReminderOverrides, hasLength(200));
     expect(preferences.eventReminderOverrides, isNot(contains('event-0')));
     expect(preferences.eventReminderOverrides['new-event'], 360);
@@ -106,9 +135,9 @@ void main() {
       PreferenceKeys.notificationsDailySummaryMinutes: 24 * 60,
     });
     expect(
-      containerWith(
-        store,
-      ).read(notificationSettingsProvider).dailySummaryMinutes,
+      containerWith(store)
+          .read(notificationSettingsProvider)
+          .dailySummaryMinutes,
       8 * 60,
     );
   });
@@ -143,9 +172,8 @@ void main() {
     await first
         .read(notificationSettingsProvider.notifier)
         .setCategoryEnabled(NotificationCategory.talkMessage, true);
-    final NotificationPreferences afterRestart = containerWith(
-      store,
-    ).read(notificationSettingsProvider);
+    final NotificationPreferences afterRestart = containerWith(store)
+        .read(notificationSettingsProvider);
     expect(
       afterRestart.isCategoryEnabled(NotificationCategory.talkMessage),
       isTrue,
@@ -155,9 +183,8 @@ void main() {
     await containerWith(store)
         .read(notificationSettingsProvider.notifier)
         .setCategoryEnabled(NotificationCategory.canteenFavourite, false);
-    final NotificationPreferences later = containerWith(
-      store,
-    ).read(notificationSettingsProvider);
+    final NotificationPreferences later = containerWith(store)
+        .read(notificationSettingsProvider);
     expect(later.isCategoryEnabled(NotificationCategory.talkMessage), isTrue);
     expect(
       store.getStringList(PreferenceKeys.notificationCategoriesDisabled),
@@ -183,9 +210,8 @@ void main() {
         .setCategoryEnabled(NotificationCategory.canteenFavourite, false);
 
     // A second container over the same store is what a cold start looks like.
-    final NotificationPreferences afterRestart = containerWith(
-      store,
-    ).read(notificationSettingsProvider);
+    final NotificationPreferences afterRestart = containerWith(store)
+        .read(notificationSettingsProvider);
 
     expect(afterRestart.optedIn, isTrue);
     expect(
@@ -231,9 +257,8 @@ void main() {
       ],
     });
 
-    final NotificationPreferences preferences = containerWith(
-      store,
-    ).read(notificationSettingsProvider);
+    final NotificationPreferences preferences = containerWith(store)
+        .read(notificationSettingsProvider);
 
     expect(preferences.disabledCategories, <NotificationCategory>{
       NotificationCategory.dailySummary,
@@ -248,9 +273,8 @@ void main() {
       PreferenceKeys.notificationCategoriesDisabled: 42,
     });
 
-    final NotificationPreferences preferences = containerWith(
-      store,
-    ).read(notificationSettingsProvider);
+    final NotificationPreferences preferences = containerWith(store)
+        .read(notificationSettingsProvider);
 
     expect(preferences.optedIn, isFalse);
     expect(preferences.disabledCategories, <NotificationCategory>{
@@ -260,13 +284,27 @@ void main() {
 
   test('declining the pre-permission sheet is remembered', () async {
     final KeyValueStore store = InMemoryKeyValueStore();
-    await containerWith(
-      store,
-    ).read(notificationSettingsProvider.notifier).markPrePromptDeclined();
+    await containerWith(store)
+        .read(notificationSettingsProvider.notifier)
+        .markPrePromptDeclined();
 
     expect(
       containerWith(store).read(notificationSettingsProvider).prePromptDeclined,
       isTrue,
     );
   });
+}
+
+class _SlowFirstStringListStore extends InMemoryKeyValueStore {
+  _SlowFirstStringListStore(this._firstGate);
+
+  final Completer<void> _firstGate;
+  int _writes = 0;
+
+  @override
+  Future<void> setStringList(String key, List<String> value) async {
+    final int current = ++_writes;
+    if (current == 1) await _firstGate.future;
+    await super.setStringList(key, value);
+  }
 }

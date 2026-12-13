@@ -1,11 +1,14 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+
+import 'dart:io' show TlsException;
 
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
 
+import '../../../core/network/bounded_response.dart';
 import '../domain/grade.dart';
 import '../domain/grade_credentials.dart';
 import '../domain/grade_failure.dart';
@@ -44,6 +47,7 @@ class LegacyQisGradesGateway implements GradesGateway {
 
   static const Duration _timeout = Duration(seconds: 20);
   static const int _maxHops = 10;
+  static const int _maxHtmlBytes = 4 * 1024 * 1024;
 
   @override
   Future<GradeReport> fetchGrades(GradeCredentials credentials) async {
@@ -53,10 +57,10 @@ class LegacyQisGradesGateway implements GradesGateway {
         connectTimeout: _timeout,
         receiveTimeout: _timeout,
         sendTimeout: _timeout,
-        responseType: ResponseType.plain,
+        responseType: ResponseType.stream,
         followRedirects: false, // redirects are validated by hand
         validateStatus: (_) => true, // status handled explicitly below
-        headers: const <String, String>{'User-Agent': 'CampusKoethen/grades'},
+        headers: const <String, String>{'User-Agent': 'CampiAnhalt/grades'},
       ),
     );
     dio.interceptors.add(CookieManager(jar));
@@ -73,13 +77,17 @@ class LegacyQisGradesGateway implements GradesGateway {
       // 1) Login (form-urlencoded asdf/fdsa) → follow to the landing page.
       final _Page landing = await _follow(
         dio,
-        await dio.postUri(
+        (CancelToken token) => dio.postUri<ResponseBody>(
           _validated(_profile.loginUrl),
           data: <String, String>{
             'asdf': credentials.username,
             'fdsa': credentials.password,
           },
-          options: Options(contentType: Headers.formUrlEncodedContentType),
+          options: Options(
+            contentType: Headers.formUrlEncodedContentType,
+            responseType: ResponseType.stream,
+          ),
+          cancelToken: token,
         ),
       );
       if (await QisHtmlParser.hasLoginForm(landing.html)) {
@@ -142,11 +150,22 @@ class LegacyQisGradesGateway implements GradesGateway {
   }
 
   /// Validates a URL is HTTPS on the pinned host, resolving relative links
-  /// against the portal base. Refuses anything else.
-  Uri _validated(String raw) {
-    Uri uri = Uri.parse(raw);
+  /// against [relativeTo] (the page a redirect came from), or against the
+  /// portal base. Refuses anything else.
+  Uri _validated(String raw, {Uri? relativeTo}) {
+    if (raw.contains('\\')) {
+      throw const GradeFailure(GradeFailureKind.tlsOrHostRejected);
+    }
+    Uri? uri = Uri.tryParse(raw);
+    if (uri == null) {
+      throw const GradeFailure(GradeFailureKind.tlsOrHostRejected);
+    }
     if (!uri.hasScheme) {
-      uri = Uri.parse(_profile.baseUrl).resolveUri(uri);
+      try {
+        uri = (relativeTo ?? Uri.parse(_profile.baseUrl)).resolveUri(uri);
+      } on FormatException {
+        throw const GradeFailure(GradeFailureKind.tlsOrHostRejected);
+      }
     }
     if (!_profile.allows(uri)) {
       throw const GradeFailure(GradeFailureKind.tlsOrHostRejected);
@@ -159,35 +178,66 @@ class LegacyQisGradesGateway implements GradesGateway {
     if (rawUrl == null || rawUrl.isEmpty) {
       throw const GradeFailure(GradeFailureKind.portalStructureChanged);
     }
-    return _follow(dio, await dio.getUri(_validated(rawUrl)));
+    final Uri target = _validated(rawUrl);
+    return _follow(
+      dio,
+      (CancelToken token) => dio.getUri<ResponseBody>(
+        target,
+        options: Options(responseType: ResponseType.stream),
+        cancelToken: token,
+      ),
+    );
   }
 
   /// Follows redirects from an initial response to a 2xx HTML page, validating
   /// every hop's target.
-  Future<_Page> _follow(Dio dio, Response<dynamic> initial) async {
-    Response<dynamic> current = initial;
+  Future<_Page> _follow(
+    Dio dio,
+    Future<Response<ResponseBody>> Function(CancelToken token) initial,
+  ) async {
+    CancelToken hopToken = CancelToken();
+    Response<ResponseBody> current = await initial(hopToken);
     for (int hop = 0; hop < _maxHops; hop++) {
       final int code = current.statusCode ?? 0;
       if (code >= 200 && code < 300) {
-        return _Page(
-          current.requestOptions.uri.toString(),
-          current.data?.toString() ?? '',
-        );
+        try {
+          final String body = await readBoundedTextResponse(
+            current,
+            hopToken,
+            maxBytes: _maxHtmlBytes,
+          );
+          return _Page(current.requestOptions.uri.toString(), body);
+        } on ResponseTooLargeException {
+          throw const GradeFailure(GradeFailureKind.portalUnavailable);
+        }
       }
       if (code >= 300 && code < 400) {
         final String? location = current.headers.value('location');
+        hopToken.cancel('redirect');
         if (location == null) {
           throw const GradeFailure(GradeFailureKind.portalStructureChanged);
         }
-        current = await dio.getUri(_validated(location));
+        // A relative `Location` is relative to the request it answers.
+        final Uri next = _validated(
+          location,
+          relativeTo: current.requestOptions.uri,
+        );
+        hopToken = CancelToken();
+        current = await dio.getUri<ResponseBody>(
+          next,
+          options: Options(responseType: ResponseType.stream),
+          cancelToken: hopToken,
+        );
         continue;
       }
+      hopToken.cancel('refused');
       if (code >= 500) {
         throw const GradeFailure(GradeFailureKind.portalUnavailable);
       }
       // 4xx and anything else.
       throw const GradeFailure(GradeFailureKind.portalUnavailable);
     }
+    hopToken.cancel('too-many-redirects');
     throw const GradeFailure(GradeFailureKind.portalUnavailable);
   }
 
@@ -206,10 +256,11 @@ class LegacyQisGradesGateway implements GradesGateway {
         return const GradeFailure(GradeFailureKind.portalUnavailable);
       case DioExceptionType.cancel:
       case DioExceptionType.unknown:
-        // A TLS handshake failure surfaces as unknown with a HandshakeException.
+        // A TLS handshake failure surfaces as unknown with a
+        // HandshakeException. Recognised by type: an obfuscated release
+        // build renames the class.
         final Object? inner = e.error;
-        if (inner is Exception &&
-            inner.runtimeType.toString().contains('Handshake')) {
+        if (inner is TlsException) {
           return const GradeFailure(GradeFailureKind.tlsOrHostRejected);
         }
         return const GradeFailure(GradeFailureKind.networkUnavailable);

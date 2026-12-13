@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import '../../../core/theme/hex_color.dart';
@@ -14,6 +14,9 @@ import '../../timetable/data/timetable_models.dart';
 import '../domain/calendar_entry.dart';
 import '../domain/calendar_entry_details.dart';
 import '../domain/public_calendar.dart';
+
+/// How the id of every calendar entry from a Moodle deadline starts.
+const String calendarMoodleEntryIdPrefix = 'moodle:';
 
 /// Pure mapping + aggregation for the cross-source calendar.
 ///
@@ -113,7 +116,7 @@ List<CalendarEntry> moodleDeadlinesToCalendarEntries(
   return deadlines
       .map(
         (MoodleDeadline d) => CalendarEntry(
-          id: 'moodle:${d.id}',
+          id: '$calendarMoodleEntryIdPrefix${d.id}',
           source: CalendarSource.moodle,
           title: d.title,
           start: d.dueAt,

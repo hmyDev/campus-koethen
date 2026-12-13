@@ -1,10 +1,11 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
 
 import 'package:hive_ce_flutter/hive_flutter.dart';
 
+import '../../../core/cache/campus_hive.dart';
 import '../../../core/cache/encrypted_box.dart';
 import '../domain/request_drafts.dart';
 import '../domain/request_store.dart';
@@ -49,9 +50,13 @@ class EncryptedRequestStore implements RequestStore {
   Future<bool> wipeEverything() async {
     // The legacy plaintext box first: it is the one whose leftovers would be
     // readable without any key at all.
-    await _legacy.clear();
-    final EncryptedBoxWipeResult wiped = await _box.wipeChecked();
-    return wiped.isComplete;
+    final bool legacyCleared = await _legacy.clear();
+    // Sealed: this instance stays closed. A status answer that was already on
+    // its way when the wipe began would otherwise open a fresh box and write
+    // its secret link straight back. The app continues with a new store
+    // (see `requestsDataGenerationProvider`).
+    final EncryptedBoxWipeResult wiped = await _box.wipeAndSeal();
+    return legacyCleared && wiped.isComplete;
   }
 
   final EncryptedBox _box;
@@ -216,7 +221,7 @@ class LegacyDraftBox {
 
   Future<Box<String>?> _open() async {
     try {
-      await Hive.initFlutter();
+      await initCampusHive();
       if (!await Hive.boxExists(boxName)) return null;
       return await Hive.openBox<String>(boxName);
     } catch (_) {
@@ -234,11 +239,16 @@ class LegacyDraftBox {
 
   /// Deletes the box from disk, so the plaintext copy is really gone rather
   /// than merely emptied.
-  Future<void> clear() async {
+  Future<bool> clear() async {
     try {
-      final Box<String>? box = await _open();
-      if (box == null) return;
-      await box.deleteFromDisk();
-    } catch (_) {}
+      await initCampusHive();
+      if (Hive.isBoxOpen(boxName)) {
+        await Hive.box<String>(boxName).close();
+      }
+      await Hive.deleteBoxFromDisk(boxName);
+      return !await Hive.boxExists(boxName);
+    } catch (_) {
+      return false;
+    }
   }
 }

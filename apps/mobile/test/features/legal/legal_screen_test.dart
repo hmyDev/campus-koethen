@@ -1,10 +1,12 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+
+import 'dart:io';
 
 import 'package:campus_koethen/core/locale/locale_mode.dart';
 import 'package:campus_koethen/features/legal/presentation/legal_screen.dart';
 import 'package:campus_koethen/l10n/l10n.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/pump_app.dart';
@@ -93,6 +95,132 @@ void main() {
     expect(en.privacyNotificationsBody, contains('push service'));
   });
 
+  // Audit of 10 December 2026: each line pins a statement that used to
+  // contradict the code.
+  test('privacy copy matches the audited behaviour', () async {
+    final AppLocalizations de = await _l10n(AppLocales.german);
+    final AppLocalizations en = await _l10n(AppLocales.english);
+
+    // The file explorer creates no public links (AGENTS.md §2).
+    expect(de.privacyNextcloudBody, contains('keine öffentlichen Links'));
+    expect(de.privacyNextcloudBody, isNot(contains('Teilen-Menü')));
+    expect(en.privacyNextcloudBody, contains('no public links'));
+    expect(en.privacyNextcloudBody, isNot(contains('share sheet')));
+    // The installation identifier travels while posts are shown.
+    expect(de.privacyEngagementBody, contains('anzeigt'));
+    expect(de.privacyEngagementBody, contains('nicht mehr veröffentlicht'));
+    expect(en.privacyEngagementBody, contains('shows posts'));
+    expect(en.privacyEngagementBody, contains('no longer published'));
+    // The one Moodle write and the token that stays valid at Moodle.
+    expect(de.privacyMoodleBody, contains('Forenantwort'));
+    expect(de.privacyMoodleBody, contains('nicht bei Moodle widerrufen'));
+    expect(en.privacyMoodleBody, contains('forum reply'));
+    expect(en.privacyMoodleBody, contains('not revoked at Moodle'));
+    // Grades: both portals at setup, a 24-hour gate, the grade alert.
+    expect(de.privacyGradesBody, contains('24 Stunden'));
+    expect(en.privacyGradesBody, contains('24 hours'));
+    expect(de.privacyNotificationsBody, contains('Noten'));
+    expect(en.privacyNotificationsBody, contains('grades'));
+    // The Talk category is called "Chats" and covers every chat.
+    expect(de.privacyNotificationsBody, contains('„Chats“'));
+    expect(de.privacyNotificationsBody, isNot(contains('Gruppen-Chats')));
+    expect(en.privacyNotificationsBody, contains('“Chats”'));
+    expect(en.privacyNotificationsBody, isNot(contains('Group chats')));
+    // Talk sets the read marker on its own.
+    expect(de.privacyCommunityBody, contains('Lesemarkierung'));
+    expect(en.privacyCommunityBody, contains('read marker'));
+    // Mail changes the server beyond deleting.
+    expect(de.privacyMailBody, contains('als gelesen'));
+    expect(en.privacyMailBody, contains('as read'));
+    // The widget payload carries an internal identifier, not a label.
+    expect(
+      de.privacyCalendarHomeWidgetBody,
+      isNot(contains('neutrale Terminbezeichnungen')),
+    );
+    expect(en.privacyCalendarHomeWidgetBody, isNot(contains('neutral event')));
+    // Sharing writes a temporary plaintext copy.
+    expect(de.privacyLocalBody, contains('temporäre Kopie'));
+    expect(en.privacyLocalBody, contains('temporary copy'));
+  });
+
+  // Art. 13(1)(b) GDPR: the student body is a public body and names the
+  // contact details of its data protection officer.
+  test('privacy copy names the data protection officer', () async {
+    final AppLocalizations de = await _l10n(AppLocales.german);
+    final AppLocalizations en = await _l10n(AppLocales.english);
+
+    for (final AppLocalizations l10n in <AppLocalizations>[de, en]) {
+      expect(
+        l10n.privacyDataProtectionOfficerBody,
+        contains('Florian Steglich'),
+      );
+      expect(
+        l10n.privacyDataProtectionOfficerBody,
+        contains('Bernburger Straße 55'),
+      );
+      expect(
+        l10n.privacyDataProtectionOfficerBody,
+        contains('florian.steglich@student.hs-anhalt.de'),
+      );
+      // The university's own officer is a different body.
+      expect(
+        l10n.privacyDataProtectionOfficerBody,
+        isNot(contains('dsb@hs-anhalt.de')),
+      );
+    }
+    expect(de.privacyDataProtectionOfficerTitle, 'Datenschutzbeauftragter');
+    expect(en.privacyDataProtectionOfficerTitle, 'Data protection officer');
+  });
+
+  test('verbatim legal documents repeat the app copy word for word', () async {
+    final AppLocalizations de = await _l10n(AppLocales.german);
+    final AppLocalizations en = await _l10n(AppLocales.english);
+    final Map<String, AppLocalizations> documents = <String, AppLocalizations>{
+      '../../docs/legal/datenschutz-impressum-app-wortlaut.md': de,
+      '../../docs/legal/privacy-legal-notice-app-verbatim-en.md': en,
+    };
+
+    for (final MapEntry<String, AppLocalizations> document
+        in documents.entries) {
+      final String text = File(document.key).readAsStringSync();
+      final AppLocalizations l10n = document.value;
+      for (final String body in <String>[
+        l10n.privacyLastUpdated,
+        l10n.legalLastUpdated,
+        l10n.privacyScopeBody,
+        l10n.privacyDataProtectionOfficerBody,
+        l10n.privacyBackendBody,
+        l10n.privacyBackendStorageBody,
+        l10n.privacyHostingBody,
+        l10n.privacyLocalBody,
+        l10n.privacyCalendarHomeWidgetBody,
+        l10n.privacyUniversityAccessBody,
+        l10n.privacyMailBody,
+        l10n.privacyGradesBody,
+        l10n.privacyMoodleBody,
+        l10n.privacyNextcloudBody,
+        l10n.privacyCommunityBody,
+        l10n.privacyContactCardBody,
+        l10n.privacyRequestsBody,
+        l10n.privacyEngagementBody,
+        l10n.privacyCanteenCardBody,
+        l10n.privacyNotificationsBody,
+        l10n.privacyExternalServicesBody,
+        l10n.privacyProvisionBody,
+        l10n.privacyRightsBody,
+        l10n.privacyChangesBody,
+        l10n.aboutIndependenceNotice,
+        l10n.imprintProviderBody,
+        l10n.imprintDevelopmentBody,
+        l10n.imprintBackendBody,
+        l10n.imprintEditorialBody,
+        l10n.imprintCopyrightBody,
+      ]) {
+        expect(text, contains(body), reason: document.key);
+      }
+    }
+  });
+
   testWidgets('imprint remains reachable with large text', (
     WidgetTester tester,
   ) async {
@@ -112,5 +240,20 @@ void main() {
     );
     expect(find.text('Urheberrecht'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('privacy page shows the data protection officer', (
+    WidgetTester tester,
+  ) async {
+    await pumpScreen(tester, const LegalScreen(page: LegalPage.privacy));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.text('Datenschutzbeauftragter'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Datenschutzbeauftragter'), findsOneWidget);
+    expect(find.textContaining('Florian Steglich'), findsOneWidget);
   });
 }

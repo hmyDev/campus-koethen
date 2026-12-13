@@ -1,9 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -65,20 +65,28 @@ String universityAccountErrorMessage(
 Future<UniversityServiceConnectionResult?> showUniversityAccountSetupSheet(
   BuildContext context, {
   DirectService initialService = DirectService.mail,
+  bool completeMissingIdentifier = false,
 }) => showModalBottomSheet<UniversityServiceConnectionResult>(
   context: context,
   isScrollControlled: true,
   useSafeArea: true,
-  builder: (BuildContext context) =>
-      UniversityAccountSetupSheet(initialService: initialService),
+  builder: (BuildContext context) => UniversityAccountSetupSheet(
+    initialService: initialService,
+    completeMissingIdentifier: completeMissingIdentifier,
+  ),
 );
 
 /// Collects the central identity and validates it against one deliberately
 /// selected service before anything is retained.
 class UniversityAccountSetupSheet extends ConsumerStatefulWidget {
-  const UniversityAccountSetupSheet({required this.initialService, super.key});
+  const UniversityAccountSetupSheet({
+    required this.initialService,
+    this.completeMissingIdentifier = false,
+    super.key,
+  });
 
   final DirectService initialService;
+  final bool completeMissingIdentifier;
 
   @override
   ConsumerState<UniversityAccountSetupSheet> createState() =>
@@ -176,6 +184,7 @@ class _UniversityAccountSetupSheetState
         result = await connector.replaceIdentityAndReconnect(
           _service,
           identity,
+          allowCompletingMissingIdentifier: widget.completeMissingIdentifier,
         );
       } else {
         await connector.connectAndRetain(_service, identity);
@@ -367,9 +376,8 @@ class _UniversityAccountSetupSheetState
                       liveRegion: true,
                       child: Text(
                         _error!,
-                        style: Theme.of(
-                          context,
-                        ).textTheme.bodyMedium?.copyWith(color: colors.error),
+                        style: Theme.of(context).textTheme.bodyMedium
+                            ?.copyWith(color: colors.error),
                       ),
                     ),
                   ],

@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_dimensions.dart';
@@ -64,11 +64,13 @@ class _UniversityAccountCardState extends ConsumerState<UniversityAccountCard> {
 
   Future<void> _showSetup({
     DirectService initialService = DirectService.mail,
+    bool completeMissingIdentifier = false,
   }) async {
     final UniversityServiceConnectionResult? result =
         await showUniversityAccountSetupSheet(
           context,
           initialService: initialService,
+          completeMissingIdentifier: completeMissingIdentifier,
         );
     if (!mounted || result == null) return;
     final AppLocalizations l10n = context.l10n;
@@ -119,7 +121,11 @@ class _UniversityAccountCardState extends ConsumerState<UniversityAccountCard> {
       if (!connected &&
           error is UniversityAccountFailure &&
           error.kind == UniversityAccountFailureKind.invalidIdentity) {
-        await _showSetup(initialService: service);
+        setState(() => _busy.remove(service));
+        await _showSetup(
+          initialService: service,
+          completeMissingIdentifier: true,
+        );
         return;
       }
       setState(() {

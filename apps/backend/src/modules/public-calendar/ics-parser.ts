@@ -1,3 +1,5 @@
+import { Script, createContext } from 'node:vm';
+
 import ICAL from 'ical.js';
 
 /**
@@ -10,10 +12,12 @@ import ICAL from 'ical.js';
  * this module only ever receives the already-downloaded, size-bounded text.
  *
  * On top of ical.js this module:
- *  - expands recurrences ONLY inside the requested window, with two hard caps
+ *  - expands recurrences ONLY inside the requested window, with hard caps
  *    that stop a "recurrence bomb" from exhausting CPU/memory: how many
- *    occurrences of one event may REACH the window, and how many iterator
- *    steps the whole feed may cost while getting there,
+ *    occurrences of one event may REACH the window, how many occurrences the
+ *    iterator may yield for the whole feed while getting there, and how long
+ *    the whole parse may take — the one cap that also ends a rule no date
+ *    satisfies, which ical.js searches forever inside a single step,
  *  - normalises every occurrence to absolute instants, with correct all-day
  *    (VALUE=DATE, exclusive DTEND) and time-zone (VTIMEZONE / UTC / floating)
  *    semantics,
@@ -92,6 +96,13 @@ export interface ParseOptions {
    */
   maxScannedOccurrences: number;
   maxTextLength: number;
+  /**
+   * Wall-clock limit for parsing and expanding the whole feed. ical.js tests
+   * candidate dates inside ONE iterator step until the rule's filters match;
+   * for a rule no date satisfies (`FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30`) that
+   * step never ends, and none of the counts above is ever reached.
+   */
+  maxParseMilliseconds: number;
 }
 
 const dtfCache = new Map<string, Intl.DateTimeFormat>();
@@ -115,6 +126,31 @@ function getDateTimeFormat(tz: string): Intl.DateTimeFormat {
 }
 
 /** Removes control characters (keeping tab/newline), trims and truncates. */
+/**
+ * Longest UID an event may carry. RFC 7986 recommends at most 255 octets and
+ * real feeds stay far below; the bound keeps the unique index over
+ * `occurrenceKey` (UID plus recurrence slot) inside what PostgreSQL can index.
+ */
+const MAX_UID_LENGTH = 512;
+
+/**
+ * Whether a UID can serve as the stored identity of an event.
+ *
+ * The UID is a key, so it cannot be cleaned up the way a title is: cutting or
+ * stripping it could make two different events share one. PostgreSQL refuses a
+ * NUL byte in text and an oversized index entry, and either refusal fails the
+ * write of the WHOLE calendar on every run. One such event is skipped instead,
+ * exactly like one without a UID.
+ */
+function isStorableUid(uid: string): boolean {
+  if (uid.length === 0 || uid.length > MAX_UID_LENGTH) return false;
+  for (let index = 0; index < uid.length; index += 1) {
+    const code = uid.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
 function sanitizeText(value: string | null | undefined, maxLength: number): string | null {
   if (value === null || value === undefined) return null;
   // eslint-disable-next-line no-control-regex
@@ -216,29 +252,67 @@ interface AbsoluteTime {
 }
 
 function toAbsolute(time: ICAL.Time, fallbackTimeZone: string): AbsoluteTime {
+  if (!(time instanceof ICAL.Time)) {
+    throw new IcsParseError('invalidCalendar', 'An event carries a non-date time value.');
+  }
+  let resolved: AbsoluteTime;
   if (time.isDate) {
     // VALUE=DATE is a local calendar date, never a UTC instant. Represent it as
     // the UTC midnight of that date so no device/UTC-midnight shift is possible.
-    return { date: new Date(Date.UTC(time.year, time.month - 1, time.day)), allDay: true };
+    resolved = { date: new Date(Date.UTC(time.year, time.month - 1, time.day)), allDay: true };
+  } else {
+    const zoneId: string | undefined = time.zone?.tzid;
+    if (zoneId && zoneId !== 'floating') {
+      // UTC or a registered VTIMEZONE: ical.js applies the offset for us.
+      resolved = { date: time.toJSDate(), allDay: false };
+    } else {
+      // Floating date-time: interpret the wall clock in the configured fallback.
+      resolved = {
+        date: zonedWallClockToUtc(
+          time.year,
+          time.month,
+          time.day,
+          time.hour,
+          time.minute,
+          time.second,
+          fallbackTimeZone,
+        ),
+        allDay: false,
+      };
+    }
   }
-  const zoneId: string | undefined = time.zone?.tzid;
-  if (zoneId && zoneId !== 'floating') {
-    // UTC or a registered VTIMEZONE: ical.js applies the offset for us.
-    return { date: time.toJSDate(), allDay: false };
+  if (!Number.isFinite(resolved.date.getTime())) {
+    throw new IcsParseError('invalidCalendar', 'An event carries an invalid date-time value.');
   }
-  // Floating date-time: interpret the wall clock in the configured fallback.
-  return {
-    date: zonedWallClockToUtc(
-      time.year,
-      time.month,
-      time.day,
-      time.hour,
-      time.minute,
-      time.second,
-      fallbackTimeZone,
-    ),
-    allDay: false,
-  };
+  return resolved;
+}
+
+function resolveEventEnd(
+  startTime: ICAL.Time,
+  endTime: ICAL.Time,
+  abs: AbsoluteTime,
+  event: ICAL.Event,
+  fallbackTimeZone: string,
+): AbsoluteTime | null {
+  const absEnd = toAbsolute(endTime, fallbackTimeZone);
+  if (absEnd.date.getTime() >= abs.date.getTime()) {
+    return absEnd;
+  }
+  const sameZone =
+    !startTime.isDate &&
+    !endTime.isDate &&
+    (startTime.zone?.tzid ?? 'floating') === (endTime.zone?.tzid ?? 'floating');
+  if (!sameZone || endTime.compare(startTime) < 0) {
+    return null;
+  }
+  // Same zone with `endTime >= startTime` in wall-clock order, yet `absEnd < abs`
+  // in UTC: `startTime` sat inside a spring-forward DST gap (shifted forward per
+  // RFC 5545 §3.3.5) and `endTime` sits just past it.
+  if (!event.component.hasProperty('dtend') && event.component.hasProperty('duration')) {
+    const durationMs = Math.max(0, event.duration.toSeconds() * 1000);
+    return { date: new Date(abs.date.getTime() + durationMs), allDay: absEnd.allDay };
+  }
+  return { date: new Date(abs.date.getTime()), allDay: absEnd.allDay };
 }
 
 function normalizeStatus(raw: unknown): EventStatus {
@@ -279,11 +353,74 @@ function assertTimeZonesResolvable(vevent: ICAL.Component): void {
   }
 }
 
+function assertDatePropertiesValid(vevent: ICAL.Component): void {
+  const dtend = vevent.getFirstProperty('dtend');
+  if (dtend && !(dtend.getFirstValue() instanceof ICAL.Time)) {
+    throw new IcsParseError('invalidCalendar', 'An event carries a malformed DTEND.');
+  }
+  const duration = vevent.getFirstProperty('duration');
+  if (duration && !(duration.getFirstValue() instanceof ICAL.Duration)) {
+    throw new IcsParseError('invalidCalendar', 'An event carries a malformed DURATION.');
+  }
+  const recurrenceId = vevent.getFirstProperty('recurrence-id');
+  if (recurrenceId && !(recurrenceId.getFirstValue() instanceof ICAL.Time)) {
+    throw new IcsParseError('invalidCalendar', 'An event carries a malformed RECURRENCE-ID.');
+  }
+  for (const name of ['exdate', 'rdate'] as const) {
+    for (const prop of vevent.getAllProperties(name)) {
+      for (const value of prop.getValues()) {
+        if (!(value instanceof ICAL.Time)) {
+          throw new IcsParseError(
+            'invalidCalendar',
+            `An event carries a malformed ${name.toUpperCase()}.`,
+          );
+        }
+      }
+    }
+  }
+}
+
 export function parseIcs(raw: string, options: ParseOptions): ParsedEvent[] {
   return parseIcsFeed(raw, options).events;
 }
 
+/**
+ * Calls the `parse` of the context it runs in. Run with a timeout, V8 stops
+ * the parse wherever it is — also inside a loop of ical.js, which no count of
+ * ours reaches — and the worker's event loop carries on.
+ */
+const BOUNDED_PARSE = new Script('parse()');
+
 export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
+  const context = createContext({ parse: () => parseWithinLimits(raw, options) });
+  let parsed: unknown;
+  try {
+    parsed = BOUNDED_PARSE.runInContext(context, { timeout: options.maxParseMilliseconds });
+  } catch (error) {
+    if (isScriptTimeout(error)) {
+      throw new IcsParseError(
+        'recurrenceLimitExceeded',
+        'Parsing and expanding this feed passed its time limit.',
+      );
+    }
+    if (error instanceof IcsParseError) {
+      throw error;
+    }
+    throw new IcsParseError('invalidCalendar', 'The iCalendar feed contains malformed event data.');
+  }
+  return parsed as ParsedFeed;
+}
+
+function isScriptTimeout(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT'
+  );
+}
+
+function parseWithinLimits(raw: string, options: ParseOptions): ParsedFeed {
   // Validate the fallback zone up front; an invalid one is a config error.
   try {
     getDateTimeFormat(options.fallbackTimeZone);
@@ -331,8 +468,13 @@ export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
 
   for (const vevent of vevents) {
     const uid = vevent.getFirstPropertyValue('uid');
-    if (typeof uid !== 'string' || uid.length === 0) continue;
+    if (typeof uid !== 'string' || !isStorableUid(uid)) continue;
+    // RFC 5545 requires DTSTART in a published VEVENT. Without it there is no
+    // occurrence to place, and ical.js hands back `null` as the start — one
+    // such component must not fail, and thereby freeze, the whole calendar.
+    if (!(vevent.getFirstPropertyValue('dtstart') instanceof ICAL.Time)) continue;
     sourceEventCount += 1;
+    assertDatePropertiesValid(vevent);
     assertTimeZonesResolvable(vevent);
     if (vevent.getFirstProperty('recurrence-id')) {
       const list = overrides.get(uid) ?? [];
@@ -349,6 +491,8 @@ export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
   const windowStart = options.windowStart.getTime();
   const windowEnd = options.windowEnd.getTime();
   const result: ParsedEvent[] = [];
+  /** Position of each occurrence key in [result]. */
+  const indexByKey = new Map<string, number>();
   /** Iterator steps across the whole feed, including those skipped before the window. */
   let scanned = 0;
 
@@ -418,7 +562,13 @@ export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
       location: options.includeLocation
         ? sanitizeText(stringOrNull(event.location), options.maxTextLength)
         : null,
-      sequence: typeof sequenceRaw === 'number' ? sequenceRaw : null,
+      sequence:
+        typeof sequenceRaw === 'number' &&
+        Number.isInteger(sequenceRaw) &&
+        sequenceRaw >= 0 &&
+        sequenceRaw <= 2_147_483_647
+          ? sequenceRaw
+          : null,
       status: normalizeStatus(comp.getFirstPropertyValue('status')),
       sourceUpdatedAtMs:
         lastModified instanceof ICAL.Time ? lastModified.toJSDate().getTime() : null,
@@ -433,6 +583,7 @@ export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
     absEnd: AbsoluteTime,
     recurrenceId: ICAL.Time | null,
   ): void => {
+    if (absEnd.date.getTime() < abs.date.getTime()) return;
     if (absEnd.date.getTime() <= windowStart || abs.date.getTime() >= windowEnd) return;
 
     const texts = textsFor(event);
@@ -441,7 +592,8 @@ export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
       ? toAbsolute(recurrenceId, options.fallbackTimeZone).date.toISOString()
       : null;
 
-    result.push({
+    const occurrenceKey = recurrenceIso ? `${uid}::${recurrenceIso}` : uid;
+    const occurrence: ParsedEvent = {
       uid,
       recurrenceId: recurrenceIso,
       sequence: texts.sequence,
@@ -453,8 +605,21 @@ export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
       allDay: abs.allDay,
       status: texts.status,
       sourceUpdatedAt: texts.sourceUpdatedAtMs === null ? null : new Date(texts.sourceUpdatedAtMs),
-      occurrenceKey: recurrenceIso ? `${uid}::${recurrenceIso}` : uid,
-    });
+      occurrenceKey,
+    };
+
+    // The store keeps the key unique per calendar, inside one transaction per
+    // sync: a repeated key would fail every sync until the feed changed. An
+    // RDATE on a slot of the RRULE hands the slot over twice, and two overrides
+    // without a master can name the same one. The later one wins, as ical.js
+    // decides for overrides of a master.
+    const earlier = indexByKey.get(occurrenceKey);
+    if (earlier !== undefined) {
+      result[earlier] = occurrence;
+      return;
+    }
+    indexByKey.set(occurrenceKey, result.length);
+    result.push(occurrence);
 
     if (result.length > options.maxOccurrences) {
       throw new IcsParseError('recurrenceLimitExceeded', 'Too many expanded occurrences in total.');
@@ -470,12 +635,17 @@ export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
     const event = new ICAL.Event(masterComp, { exceptions: overrides.get(uid) ?? [] });
 
     if (!event.isRecurring()) {
-      emit(
+      const abs = toAbsolute(event.startDate, options.fallbackTimeZone);
+      const absEnd = resolveEventEnd(
+        event.startDate,
+        event.endDate,
+        abs,
         event,
-        toAbsolute(event.startDate, options.fallbackTimeZone),
-        toAbsolute(event.endDate, options.fallbackTimeZone),
-        null,
+        options.fallbackTimeZone,
       );
+      if (absEnd !== null) {
+        emit(event, abs, absEnd, null);
+      }
       continue;
     }
 
@@ -494,6 +664,40 @@ export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
         );
       }
     };
+    // RFC 5545 §3.8.5.2: DTSTART is always part of the recurrence set unless
+    // excluded by EXDATE. ical.js's iterator omits DTSTART for RDATE-only
+    // events (no RRULE), so handle DTSTART explicitly before walking RDATEs.
+    let handledRdateOnlyStartSlot: number | null = null;
+    if (!masterComp.getFirstProperty('rrule') && masterComp.getFirstProperty('rdate')) {
+      const excluded = new Set<number>();
+      for (const prop of masterComp.getAllProperties('exdate')) {
+        for (const value of prop.getValues()) {
+          if (value instanceof ICAL.Time) {
+            excluded.add(toAbsolute(value, options.fallbackTimeZone).date.getTime());
+          }
+        }
+      }
+      const dtStartSlot = toAbsolute(event.startDate, options.fallbackTimeZone).date.getTime();
+      if (!excluded.has(dtStartSlot) && dtStartSlot < windowEnd) {
+        handledRdateOnlyStartSlot = dtStartSlot;
+        const details = event.getOccurrenceDetails(event.startDate);
+        const abs = toAbsolute(details.startDate, options.fallbackTimeZone);
+        if (abs.date.getTime() < windowEnd) {
+          const absEnd = resolveEventEnd(
+            details.startDate,
+            details.endDate,
+            abs,
+            details.item,
+            options.fallbackTimeZone,
+          );
+          if (absEnd !== null && absEnd.date.getTime() > windowStart) {
+            countRelevant();
+            emit(details.item, abs, absEnd, details.recurrenceId);
+          }
+        }
+      }
+    }
+
     let next: ICAL.Time | null;
     while ((next = iterator.next())) {
       scanned += 1;
@@ -515,9 +719,16 @@ export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
           ? abs.date.getTime()
           : toAbsolute(next, options.fallbackTimeZone).date.getTime();
       if (slot >= windowEnd) break;
+      if (handledRdateOnlyStartSlot !== null && slot === handledRdateOnlyStartSlot) continue;
       if (abs.date.getTime() >= windowEnd) continue; // moved past the window
-      const absEnd = toAbsolute(details.endDate, options.fallbackTimeZone);
-      if (absEnd.date.getTime() <= windowStart) continue; // entirely before the window
+      const absEnd = resolveEventEnd(
+        details.startDate,
+        details.endDate,
+        abs,
+        details.item,
+        options.fallbackTimeZone,
+      );
+      if (absEnd === null || absEnd.date.getTime() <= windowStart) continue; // inverted or entirely before the window
       countRelevant();
       // `details.item` is the override for this slot when one exists (moved or
       // cancelled), otherwise the master — so title/status reflect the override.
@@ -532,8 +743,20 @@ export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
       const slotTime = override.recurrenceId;
       if (toAbsolute(slotTime, options.fallbackTimeZone).date.getTime() < windowEnd) continue;
       const abs = toAbsolute(override.startDate, options.fallbackTimeZone);
-      const absEnd = toAbsolute(override.endDate, options.fallbackTimeZone);
-      if (abs.date.getTime() >= windowEnd || absEnd.date.getTime() <= windowStart) continue;
+      const absEnd = resolveEventEnd(
+        override.startDate,
+        override.endDate,
+        abs,
+        override,
+        options.fallbackTimeZone,
+      );
+      if (
+        absEnd === null ||
+        abs.date.getTime() >= windowEnd ||
+        absEnd.date.getTime() <= windowStart
+      ) {
+        continue;
+      }
       countRelevant();
       emit(override, abs, absEnd, slotTime);
     }
@@ -542,12 +765,16 @@ export function parseIcsFeed(raw: string, options: ParseOptions): ParsedFeed {
   // Overrides whose master is not in the feed: emit them as standalone events.
   for (const override of orphanOverrides) {
     const event = new ICAL.Event(override);
-    emit(
+    const abs = toAbsolute(event.startDate, options.fallbackTimeZone);
+    const absEnd = resolveEventEnd(
+      event.startDate,
+      event.endDate,
+      abs,
       event,
-      toAbsolute(event.startDate, options.fallbackTimeZone),
-      toAbsolute(event.endDate, options.fallbackTimeZone),
-      event.recurrenceId ?? null,
+      options.fallbackTimeZone,
     );
+    if (absEnd === null) continue;
+    emit(event, abs, absEnd, event.recurrenceId ?? null);
   }
 
   return { events: result, sourceEventCount };

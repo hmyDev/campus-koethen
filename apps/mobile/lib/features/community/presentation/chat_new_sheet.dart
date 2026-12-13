@@ -1,9 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -137,6 +137,8 @@ Future<void> showPersonSearch(BuildContext context) =>
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
+      // Keeps a sheet grown tall by search hits below the status bar.
+      useSafeArea: true,
       builder: (BuildContext _) => _PersonSearch(outer: context),
     );
 
@@ -152,6 +154,7 @@ class _PersonSearch extends ConsumerStatefulWidget {
 class _PersonSearchState extends ConsumerState<_PersonSearch> {
   final TextEditingController _search = TextEditingController();
   Timer? _debounce;
+  int _searchSeq = 0;
   List<TalkUserSuggestion> _results = const <TalkUserSuggestion>[];
   bool _searched = false;
   bool _busy = false;
@@ -166,26 +169,28 @@ class _PersonSearchState extends ConsumerState<_PersonSearch> {
 
   void _onChanged(String value) {
     _debounce?.cancel();
+    final int seq = ++_searchSeq;
     _debounce = Timer(const Duration(milliseconds: 350), () async {
       try {
         final List<TalkUserSuggestion> found = await ref
             .read(communityGroupServiceProvider)
             .searchUsers(value);
-        if (!mounted) return;
+        if (!mounted || seq != _searchSeq) return;
         final String? self = ref
             .read(talkAccountControllerProvider)
             .value
-            ?.userId;
+            ?.userId
+            .toLowerCase();
         setState(() {
           _results = <TalkUserSuggestion>[
             for (final TalkUserSuggestion u in found)
-              if (u.id != self) u,
+              if (u.id.toLowerCase() != self) u,
           ];
           _searched = value.trim().length >= 2;
           _error = null;
         });
       } catch (error) {
-        if (!mounted) return;
+        if (!mounted || seq != _searchSeq) return;
         setState(() => _error = communityFailureMessage(context.l10n, error));
       }
     });
@@ -216,80 +221,75 @@ class _PersonSearchState extends ConsumerState<_PersonSearch> {
     final AppLocalizations l10n = context.l10n;
     final TextTheme text = Theme.of(context).textTheme;
     final String? error = _error;
+    // The whole sheet scrolls, as the moderator sheet does: a fixed column
+    // with its own list of hits overflowed above the keyboard on a small
+    // phone or with large text.
     return Padding(
-      padding: EdgeInsets.only(
-        left: AppSpacing.xl,
-        right: AppSpacing.xl,
-        bottom: MediaQuery.viewInsetsOf(context).bottom + AppSpacing.lg,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Semantics(
-            header: true,
-            child: Text(l10n.chatsStartDirect, style: text.titleLarge),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          TextField(
-            controller: _search,
-            enabled: !_busy,
-            autofocus: true,
-            textInputAction: TextInputAction.search,
-            decoration: InputDecoration(
-              hintText: l10n.chatsPersonSearch,
-              prefixIcon: const Icon(AppIcons.person_search_outlined),
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.only(
+          left: AppSpacing.xl,
+          right: AppSpacing.xl,
+          bottom: AppSpacing.lg,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Semantics(
+              header: true,
+              child: Text(l10n.chatsStartDirect, style: text.titleLarge),
             ),
-            onChanged: _onChanged,
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            l10n.chatsPersonHint,
-            style: text.bodySmall?.copyWith(
-              color: context.colors.textSecondary,
+            const SizedBox(height: AppSpacing.md),
+            TextField(
+              controller: _search,
+              enabled: !_busy,
+              autofocus: true,
+              autocorrect: false,
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(
+                hintText: l10n.chatsPersonSearch,
+                prefixIcon: const Icon(AppIcons.person_search_outlined),
+              ),
+              onChanged: _onChanged,
             ),
-          ),
-          if (error != null)
-            Padding(
-              padding: const EdgeInsets.only(top: AppSpacing.sm),
-              child: Text(error),
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              l10n.chatsPersonHint,
+              style: text.bodySmall?.copyWith(
+                color: context.colors.textSecondary,
+              ),
             ),
-          if (_busy)
-            const Padding(
-              padding: EdgeInsets.only(top: AppSpacing.md),
-              child: LinearProgressIndicator(),
-            ),
-          ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.4,
-            ),
-            child: ListView(
-              shrinkWrap: true,
-              children: <Widget>[
-                if (_searched && _results.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      vertical: AppSpacing.md,
-                    ),
-                    child: Text(l10n.chatsPersonNoResults),
-                  ),
-                for (final TalkUserSuggestion user in _results)
-                  Semantics(
-                    button: true,
-                    label: l10n.chatsPersonStart(user.label),
-                    excludeSemantics: true,
-                    child: ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(AppIcons.person_outline),
-                      title: Text(user.label),
-                      trailing: const Icon(AppIcons.chevron_right),
-                      onTap: _busy ? null : () => _start(user),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: AppSpacing.sm),
+                child: Text(error),
+              ),
+            if (_busy)
+              const Padding(
+                padding: EdgeInsets.only(top: AppSpacing.md),
+                child: LinearProgressIndicator(),
+              ),
+            if (_searched && _results.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+                child: Text(l10n.chatsPersonNoResults),
+              ),
+            for (final TalkUserSuggestion user in _results)
+              Semantics(
+                button: true,
+                label: l10n.chatsPersonStart(user.label),
+                excludeSemantics: true,
+                child: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(AppIcons.person_outline),
+                  title: Text(user.label),
+                  trailing: const Icon(AppIcons.chevron_right),
+                  onTap: _busy ? null : () => _start(user),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

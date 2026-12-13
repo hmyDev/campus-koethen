@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import '../../../core/content/content_block.dart';
@@ -26,9 +26,9 @@ final Expando<bool> _unpreviewableBlocksCache = Expando<bool>(
 String newsPreviewText(List<ContentBlock> blocks) {
   final String? cached = _previewTextCache[blocks];
   if (cached != null) return cached;
-  final String result = newsPreviewRuns(
-    blocks,
-  ).map((NewsPreviewRun run) => run.text).join();
+  final String result = newsPreviewRuns(blocks)
+      .map((NewsPreviewRun run) => run.text)
+      .join();
   _previewTextCache[blocks] = result;
   return result;
 }

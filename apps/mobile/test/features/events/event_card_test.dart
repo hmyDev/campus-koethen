@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/content/content_block.dart';
@@ -11,7 +11,7 @@ import 'package:campus_koethen/features/events/domain/unified_event.dart';
 import 'package:campus_koethen/features/events/presentation/event_card.dart';
 import 'package:campus_koethen/features/news/data/news_models.dart';
 import 'package:campus_koethen/features/news/presentation/post_image_preview.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -307,6 +307,41 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byTooltip('Save event'), findsOneWidget);
+  });
+
+  testWidgets('treats exclusive all-day end as inclusive display end', (
+    WidgetTester tester,
+  ) async {
+    await _pumpCard(
+      tester,
+      UnifiedEvent(
+        eventRef: 'calendar:all-day-single',
+        kind: UnifiedEventKind.calendarEvent,
+        title: 'Tag der offenen Tür',
+        start: DateTime.utc(2026, 7, 1),
+        end: DateTime.utc(2026, 7, 2),
+        allDay: true,
+        sourceLabel: 'Campus',
+      ),
+    );
+    expect(find.textContaining('1. Juli 2026'), findsOneWidget);
+    expect(find.textContaining('2. Juli 2026'), findsNothing);
+
+    await _pumpCard(
+      tester,
+      UnifiedEvent(
+        eventRef: 'calendar:all-day-multi',
+        kind: UnifiedEventKind.calendarEvent,
+        title: 'Projektwoche',
+        start: DateTime.utc(2026, 7, 1),
+        end: DateTime.utc(2026, 7, 3),
+        allDay: true,
+        sourceLabel: 'Campus',
+      ),
+    );
+    expect(find.textContaining('1. Juli 2026'), findsOneWidget);
+    expect(find.textContaining('2. Juli 2026'), findsOneWidget);
+    expect(find.textContaining('3. Juli 2026'), findsNothing);
   });
 }
 

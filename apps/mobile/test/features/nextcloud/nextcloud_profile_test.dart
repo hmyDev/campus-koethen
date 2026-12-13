@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/nextcloud/domain/nextcloud_profile.dart';
@@ -74,5 +74,31 @@ void main() {
       ),
       isFalse,
     );
+  });
+
+  test('accepts only exact Login Flow v2 flow paths without query or extra segments', () {
+    expect(
+      profile.allowsLoginUri(
+        Uri.parse('https://cloud.hs-anhalt.de/login/v2/flow/abc123token'),
+      ),
+      isTrue,
+    );
+    expect(
+      profile.allowsLoginUri(
+        Uri.parse(
+          'https://cloud.hs-anhalt.de/index.php/login/v2/flow/abc123token',
+        ),
+      ),
+      isTrue,
+    );
+    for (final String bad in <String>[
+      'https://cloud.hs-anhalt.de/login/v2/flow/',
+      'https://cloud.hs-anhalt.de/login/v2/flow/tok?redirect=https://evil.test',
+      'https://cloud.hs-anhalt.de/login/v2/flow/tok/extra',
+      'https://cloud.hs-anhalt.de/login/v2/flow/..',
+      'https://cloud.hs-anhalt.de/login/v2/flow/tok#frag',
+    ]) {
+      expect(profile.allowsLoginUri(Uri.parse(bad)), isFalse, reason: bad);
+    }
   });
 }

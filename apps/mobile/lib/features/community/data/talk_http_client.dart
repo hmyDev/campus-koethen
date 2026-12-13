@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -11,6 +11,8 @@ import 'package:dio/dio.dart';
 import 'package:http_parser/http_parser.dart';
 
 import '../../../core/documents/app_document.dart';
+import '../../../core/text/truncate.dart';
+import '../../../core/time/unix_time.dart';
 import '../../nextcloud/data/nextcloud_dav_gateway.dart';
 import '../../nextcloud/domain/nextcloud_account.dart';
 import '../../nextcloud/domain/nextcloud_entry.dart';
@@ -25,6 +27,7 @@ import '../domain/talk_message.dart';
 import '../domain/talk_poll.dart';
 import '../domain/talk_room.dart';
 import '../domain/talk_tags.dart';
+import '../domain/talk_user_search.dart';
 import '../domain/talk_user_status.dart';
 import 'talk_parsers.dart';
 
@@ -32,9 +35,9 @@ import 'talk_parsers.dart';
 /// "Devices & sessions" in Nextcloud. Login Flow v2 names the app password
 /// after the user agent of the starting request.
 ///
-/// ASCII only, hence "Koethen": dart:io sends a header's code units as raw
-/// bytes, and the university's Nextcloud answers a Latin-1 "ö" with 500.
-const String kTalkUserAgent = 'Campus Koethen (Community-Gruppen)';
+/// ASCII only: dart:io sends a header's code units as raw bytes, and the
+/// university's Nextcloud answers a Latin-1 "ö" with 500.
+const String kTalkUserAgent = 'Campi Anhalt (Chats)';
 
 const Duration kTalkConnectTimeout = Duration(seconds: 15);
 const Duration kTalkReceiveTimeout = Duration(seconds: 30);
@@ -44,7 +47,11 @@ const Duration kTalkLongPollTimeout = Duration(seconds: 45);
 const int kTalkLongPollSeconds = 30;
 
 /// Upper bound of one JSON answer. Talk lists are far smaller.
-const int _maxBodyCharacters = 8 * 1024 * 1024;
+const int _maxBodyBytes = 8 * 1024 * 1024;
+
+/// Upper bound of an answer the client does not read, such as an error page.
+/// Anything longer is cut off rather than taken in.
+const int _maxDiscardedBytes = 64 * 1024;
 
 /// Talk scales group pictures down; anything larger is not one.
 const int _maxAvatarBytes = 4 * 1024 * 1024;
@@ -63,23 +70,30 @@ Dio talkDio() => Dio(
   ),
 );
 
-/// Paths below the instance origin the Talk integration may call
-/// (AGENTS.md §2). Everything else is refused before a request leaves.
+/// Directory prefixes below the instance origin the Talk integration may call
+/// (AGENTS.md §2). Every prefix ends with `/` so sibling path names cannot
+/// slip past.
 const List<String> _allowedPathPrefixes = <String>[
-  '/ocs/v2.php/cloud/capabilities',
-  '/ocs/v2.php/cloud/user',
   '/ocs/v2.php/apps/spreed/api/v1/',
   '/ocs/v2.php/apps/spreed/api/v4/',
-  '/ocs/v2.php/core/autocomplete/get',
+];
+
+/// Paths allowed either exactly or with a `/` subpath boundary.
+const List<String> _allowedSegmentPrefixes = <String>[
   '/ocs/v2.php/apps/notifications/api/v2/notifications',
-  '/ocs/v2.php/apps/files_sharing/api/v1/shares',
-  '/remote.php/dav/files/',
 ];
 
 /// Nextcloud `user_status`: the own status and the ready-made messages,
 /// exactly — never the list of everyone's statuses or another person's.
 const String _userStatus = '/ocs/v2.php/apps/user_status/api/v1';
 const Set<String> _allowedExactPaths = <String>{
+  // Exact, not prefixes: `cloud/user` would otherwise also admit
+  // `cloud/users/{anyone}`, and `files_sharing/api/v1/shares/{id}` would
+  // admit modifying or deleting unrelated shares.
+  '/ocs/v2.php/cloud/capabilities',
+  '/ocs/v2.php/cloud/user',
+  '/ocs/v2.php/core/autocomplete/get',
+  '/ocs/v2.php/apps/files_sharing/api/v1/shares',
   '$_userStatus/user_status',
   '$_userStatus/user_status/status',
   '$_userStatus/user_status/message',
@@ -89,14 +103,41 @@ const Set<String> _allowedExactPaths = <String>{
 };
 
 /// Whether [uri] is on the exact Talk origin and an allowed path.
-bool talkAllows(Uri uri) {
+///
+/// WebDAV only when [ownUserId] names the connected account, and then only
+/// below that account's own files (AGENTS.md §2): never another account's,
+/// never the root itself, never another WebDAV tree. A check that names no
+/// account, like every OCS call, allows no WebDAV at all.
+bool talkAllows(Uri uri, {String? ownUserId}) {
   if (!const NextcloudProfile().allows(uri) || uri.fragment.isNotEmpty) {
     return false;
   }
-  if (uri.pathSegments.any((String s) => s == '..' || s == '.')) return false;
+  final List<String> segments = uri.pathSegments;
+  if (segments.any(
+    (String s) => s == '..' || s == '.' || s.contains('/') || s.contains('\\'),
+  )) {
+    return false;
+  }
   return _allowedExactPaths.contains(uri.path) ||
-      _allowedPathPrefixes.any(uri.path.startsWith);
+      _allowedPathPrefixes.any(uri.path.startsWith) ||
+      _allowedSegmentPrefixes.any(
+        (String prefix) =>
+            uri.path == prefix || uri.path.startsWith('$prefix/'),
+      ) ||
+      _isOwnFile(segments, ownUserId);
 }
+
+/// `/remote.php/dav/files/{ownUserId}/…`, compared segment by segment after
+/// decoding: neither a longer name nor an encoded slash passes for the own.
+bool _isOwnFile(List<String> segments, String? ownUserId) =>
+    ownUserId != null &&
+    ownUserId.isNotEmpty &&
+    segments.length > 4 &&
+    segments[0] == 'remote.php' &&
+    segments[1] == 'dav' &&
+    segments[2] == 'files' &&
+    segments[3] == ownUserId &&
+    segments.skip(4).every((String s) => s.isNotEmpty);
 
 /// The one component that talks to Nextcloud Talk.
 ///
@@ -175,38 +216,37 @@ class TalkHttpClient implements TalkApi {
       throw const TalkFailure(TalkFailureKind.tlsOrHostRejected);
     }
     _checkCredential(credential);
-    final Response<String> response;
-    try {
-      response = await _dio.requestUri<String>(
-        uri,
-        data: form ?? (body == null ? null : jsonEncode(body)),
-        cancelToken: cancelToken,
-        options: Options(
-          method: method,
-          responseType: ResponseType.plain,
-          contentType: body == null ? null : Headers.jsonContentType,
-          receiveTimeout: receiveTimeout,
-          followRedirects: false,
-          headers: _headers(credential),
-        ),
-      );
-    } on DioException catch (error) {
-      throw _mapDio(error);
-    }
+    final (Response<ResponseBody> response, CancelToken transfer) = await _send(
+      uri,
+      Options(
+        method: method,
+        contentType: body == null ? null : Headers.jsonContentType,
+        receiveTimeout: receiveTimeout,
+        headers: _headers(credential),
+      ),
+      data: form ?? (body == null ? null : jsonEncode(body)),
+      cancelToken: cancelToken,
+    );
     final int status = response.statusCode ?? 0;
     if (emptyStatuses.contains(status)) {
+      await _discard(response, transfer);
       return (data: null, headers: response.headers, status: status);
     }
     final TalkFailureKind? special = statusFailures[status];
-    if (special != null) throw TalkFailure(special);
-    _checkStatus(status);
-    final String text = response.data ?? '';
-    if (text.length > _maxBodyCharacters) {
-      throw const TalkFailure(TalkFailureKind.invalidResponse);
+    if (special != null || status < 200 || status >= 300) {
+      await _discard(response, transfer);
+      if (special != null) throw TalkFailure(special);
+      _checkStatus(status);
     }
+    final Uint8List bytes = await _readCapped(
+      response,
+      transfer,
+      _maxBodyBytes,
+      const TalkFailure(TalkFailureKind.invalidResponse),
+    );
     try {
       return (
-        data: ocsData(jsonDecode(text)),
+        data: ocsData(jsonDecode(utf8.decode(bytes))),
         headers: response.headers,
         status: status,
       );
@@ -214,6 +254,102 @@ class TalkHttpClient implements TalkApi {
       rethrow;
     } catch (_) {
       throw const TalkFailure(TalkFailureKind.invalidResponse);
+    }
+  }
+
+  /// Sends one request whose answer arrives as a stream.
+  ///
+  /// The answer is read by [_readCapped] or [_discard], never in full by Dio:
+  /// a broken or hostile answer would otherwise fill the memory of the phone,
+  /// or of the background isolate that fetches chat hints, before anything
+  /// could measure it. The returned token stops the transfer; it follows
+  /// [cancelToken], so the caller can still cancel.
+  Future<(Response<ResponseBody>, CancelToken)> _send(
+    Uri uri,
+    Options options, {
+    Object? data,
+    CancelToken? cancelToken,
+  }) async {
+    final CancelToken transfer = CancelToken();
+    if (cancelToken != null) {
+      if (cancelToken.isCancelled) transfer.cancel();
+      unawaited(
+        cancelToken.whenCancel.then((_) {
+          if (!transfer.isCancelled) transfer.cancel();
+        }),
+      );
+    }
+    try {
+      final Response<ResponseBody> response = await _dio
+          .requestUri<ResponseBody>(
+            uri,
+            data: data,
+            cancelToken: transfer,
+            options: options.copyWith(
+              responseType: ResponseType.stream,
+              followRedirects: false,
+            ),
+          );
+      return (response, transfer);
+    } on DioException catch (error) {
+      throw _mapDio(error);
+    }
+  }
+
+  /// Reads at most [max] bytes of [response]. A longer answer is refused
+  /// with [tooLarge] while it is still arriving: Dio keeps reading a body it
+  /// handed out until its request is canceled, so [transfer] is what stops
+  /// the transfer.
+  static Future<Uint8List> _readCapped(
+    Response<ResponseBody> response,
+    CancelToken transfer,
+    int max,
+    TalkFailure tooLarge,
+  ) async {
+    final ResponseBody? body = response.data;
+    if (body == null) return Uint8List(0);
+    final int? declared = int.tryParse(
+      response.headers.value(Headers.contentLengthHeader)?.trim() ?? '',
+    );
+    final BytesBuilder bytes = BytesBuilder(copy: false);
+    try {
+      if (declared != null && declared > max) throw tooLarge;
+      await for (final Uint8List chunk in body.stream) {
+        if (bytes.length + chunk.length > max) throw tooLarge;
+        bytes.add(chunk);
+      }
+    } on TalkFailure {
+      transfer.cancel('refused');
+      rethrow;
+    } on DioException catch (error) {
+      transfer.cancel('refused');
+      throw _mapDio(error);
+    } catch (error) {
+      transfer.cancel('refused');
+      throw TalkFailure(
+        error is SocketException || error is HttpException
+            ? TalkFailureKind.networkUnavailable
+            : TalkFailureKind.unknown,
+      );
+    }
+    return bytes.takeBytes();
+  }
+
+  /// Lets a short unread answer finish, so its connection can be used again,
+  /// and cuts off a long one.
+  static Future<void> _discard(
+    Response<ResponseBody> response,
+    CancelToken transfer,
+  ) async {
+    try {
+      await _readCapped(
+        response,
+        transfer,
+        _maxDiscardedBytes,
+        const TalkFailure(TalkFailureKind.invalidResponse),
+      );
+    } on TalkFailure {
+      // Nothing of it was needed.
     }
   }
 
@@ -241,6 +377,9 @@ class TalkHttpClient implements TalkApi {
   }
 
   static TalkFailure _mapDio(DioException error) {
+    if (error.error is TlsException) {
+      return const TalkFailure(TalkFailureKind.tlsOrHostRejected);
+    }
     return TalkFailure(switch (error.type) {
       DioExceptionType.cancel => TalkFailureKind.canceled,
       DioExceptionType.connectionTimeout ||
@@ -249,10 +388,8 @@ class TalkHttpClient implements TalkApi {
       DioExceptionType.badCertificate => TalkFailureKind.tlsOrHostRejected,
       DioExceptionType.connectionError => TalkFailureKind.networkUnavailable,
       _ =>
-        error.error is SocketException || error.error is HandshakeException
-            ? (error.error is HandshakeException
-                  ? TalkFailureKind.tlsOrHostRejected
-                  : TalkFailureKind.networkUnavailable)
+        error.error is SocketException
+            ? TalkFailureKind.networkUnavailable
             : TalkFailureKind.unknown,
     });
   }
@@ -290,9 +427,7 @@ class TalkHttpClient implements TalkApi {
       credential,
       'GET',
       _uri('$_v4/listed-room', <String, Object?>{
-        'searchTerm': searchTerm.length > 200
-            ? searchTerm.substring(0, 200)
-            : searchTerm,
+        'searchTerm': truncateText(searchTerm, 200),
       }),
     );
     return parseRooms(r.data, selfUserId: credential.userId);
@@ -413,29 +548,28 @@ class TalkHttpClient implements TalkApi {
       throw const TalkFailure(TalkFailureKind.tlsOrHostRejected);
     }
     _checkCredential(credential);
-    final Response<List<int>> response;
-    try {
-      response = await _dio.requestUri<List<int>>(
-        uri,
-        options: Options(
-          method: 'GET',
-          responseType: ResponseType.bytes,
-          followRedirects: false,
-          headers: <String, String>{
-            ..._headers(credential),
-            HttpHeaders.acceptHeader: 'image/png, image/jpeg',
-          },
-        ),
-      );
-    } on DioException catch (error) {
-      throw _mapDio(error);
+    final (Response<ResponseBody> response, CancelToken transfer) = await _send(
+      uri,
+      Options(
+        method: 'GET',
+        headers: <String, String>{
+          ..._headers(credential),
+          HttpHeaders.acceptHeader: 'image/png, image/jpeg',
+        },
+      ),
+    );
+    final int status = response.statusCode ?? 0;
+    if (status < 200 || status >= 300) {
+      await _discard(response, transfer);
+      _checkStatus(status);
     }
-    _checkStatus(response.statusCode ?? 0);
-    final List<int> bytes = response.data ?? const <int>[];
-    if (bytes.length > _maxAvatarBytes) {
-      throw const TalkFailure(TalkFailureKind.tooLarge);
-    }
-    return _isRasterImage(bytes) ? Uint8List.fromList(bytes) : null;
+    final Uint8List bytes = await _readCapped(
+      response,
+      transfer,
+      _maxAvatarBytes,
+      const TalkFailure(TalkFailureKind.tooLarge),
+    );
+    return _isRasterImage(bytes) ? bytes : null;
   }
 
   /// PNG or JPEG by signature; the declared content type is not trusted.
@@ -751,6 +885,8 @@ class TalkHttpClient implements TalkApi {
     return TalkChatPage(
       messages: parsed.messages,
       updates: parsed.updates,
+      entryCount: parsed.received,
+      clearedBefore: parsed.clearedBefore,
       lastGiven: int.tryParse(r.headers.value('x-chat-last-given') ?? ''),
       lastCommonRead: int.tryParse(
         r.headers.value('x-chat-last-common-read') ?? '',
@@ -859,22 +995,57 @@ class TalkHttpClient implements TalkApi {
     NextcloudCredential credential,
     String search,
   ) async {
-    final String trimmed = search.trim();
-    if (trimmed.isEmpty) return const <TalkUserSuggestion>[];
-    final r = await _ocs(
-      credential,
-      'GET',
-      _uri('/ocs/v2.php/core/autocomplete/get', <String, Object?>{
-        'search': trimmed.length > 100 ? trimmed.substring(0, 100) : trimmed,
-        'itemType': 'call',
-        'itemId': 'new',
-        'shareTypes[]': <int>[0],
-        'limit': 10,
-      }),
-    );
-    return parseSuggestions(
-      r.data,
-    ).where((TalkUserSuggestion s) => s.id != credential.userId).toList();
+    final List<String> terms = userSearchTerms(search);
+    if (terms.isEmpty) return const <TalkUserSuggestion>[];
+    // The whole text and each word: some address books match one word at a
+    // time, so "Lisa Meier" alone finds nobody stored as "Meier, Lisa". Keep
+    // successful term lookups if another fails transiently, but never hide
+    // authentication/TLS failures or total failure.
+    final List<({List<TalkUserSuggestion>? hits, Object? error})> outcomes =
+        await Future.wait(
+          terms.map((String term) async {
+            try {
+              final r = await _ocs(
+                credential,
+                'GET',
+                _uri('/ocs/v2.php/core/autocomplete/get', <String, Object?>{
+                  'search': truncateText(term, 100),
+                  'itemType': 'call',
+                  'itemId': 'new',
+                  'shareTypes[]': <int>[0],
+                  // Nextcloud sorts its hits alphabetically and cuts them off
+                  // there; asking for more lets the ranking below find the
+                  // names that match.
+                  'limit': 30,
+                }),
+              );
+              return (hits: parseSuggestions(r.data), error: null);
+            } catch (error) {
+              return (hits: null, error: error);
+            }
+          }),
+        );
+    for (final outcome in outcomes) {
+      final Object? error = outcome.error;
+      if (error is TalkFailure &&
+          (error.kind == TalkFailureKind.notConnected ||
+              error.kind == TalkFailureKind.sessionExpired ||
+              error.kind == TalkFailureKind.tlsOrHostRejected)) {
+        throw error;
+      }
+    }
+    final List<List<TalkUserSuggestion>> pages = <List<TalkUserSuggestion>>[
+      for (final outcome in outcomes) ?outcome.hits,
+    ];
+    if (pages.isEmpty) {
+      throw outcomes.first.error!;
+    }
+    final Set<String> seen = <String>{credential.userId.toLowerCase()};
+    return rankUserSuggestions(terms.first, <TalkUserSuggestion>[
+      for (final List<TalkUserSuggestion> page in pages)
+        for (final TalkUserSuggestion s in page)
+          if (seen.add(s.id.toLowerCase())) s,
+    ]);
   }
 
   static TalkPoll _pollOf(Object? data, NextcloudCredential credential) =>
@@ -1015,10 +1186,13 @@ class TalkHttpClient implements TalkApi {
     final Object? seconds = data is Map<String, Object?>
         ? data['timestamp']
         : null;
-    if (seconds is! int || seconds <= 0) {
+    final DateTime? remindAt = seconds is int && seconds > 0
+        ? dateTimeFromUnixSeconds(seconds, isUtc: true)
+        : null;
+    if (remindAt == null) {
       throw const TalkFailure(TalkFailureKind.invalidResponse);
     }
-    return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+    return remindAt;
   }
 
   @override
@@ -1071,6 +1245,9 @@ class TalkHttpClient implements TalkApi {
     bool voiceMessage = false,
   }) async {
     _room(token);
+    if (!isValidTalkAttachmentsFolder(folder)) {
+      throw const TalkFailure(TalkFailureKind.tlsOrHostRejected);
+    }
     final String name = file.filename;
     String? uploaded;
     for (var attempt = 0; attempt < 5 && uploaded == null; attempt++) {
@@ -1139,25 +1316,17 @@ class TalkHttpClient implements TalkApi {
     } on ArgumentError {
       throw const TalkFailure(TalkFailureKind.invalidResponse);
     }
-    if (!talkAllows(uri)) {
+    if (!talkAllows(uri, ownUserId: credential.userId)) {
       throw const TalkFailure(TalkFailureKind.tlsOrHostRejected);
     }
-    try {
-      final Response<String> response = await _dio.requestUri<String>(
-        uri,
-        options: Options(
-          method: 'MKCOL',
-          responseType: ResponseType.plain,
-          followRedirects: false,
-          headers: _headers(credential),
-        ),
-      );
-      final int status = response.statusCode ?? 0;
-      // 405: the folder exists already.
-      if (status != 201 && status != 405) _checkStatus(status);
-    } on DioException catch (error) {
-      throw _mapDio(error);
-    }
+    final (Response<ResponseBody> response, CancelToken transfer) = await _send(
+      uri,
+      Options(method: 'MKCOL', headers: _headers(credential)),
+    );
+    await _discard(response, transfer);
+    final int status = response.statusCode ?? 0;
+    // 405: the folder exists already.
+    if (status != 201 && status != 405) _checkStatus(status);
   }
 
   static String _numbered(String name, int n) {

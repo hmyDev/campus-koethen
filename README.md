@@ -1,9 +1,9 @@
-# Campus Köthen App
+# Campi Anhalt App
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
-Monorepo für die **Campus Köthen** App — News, Kalender, Mensapläne, Kontakte sowie direkt
-angebundene persönliche Dienste (Studenten-E-Mail, Notenspiegel, Moodle, Nextcloud, Community-Gruppen über Nextcloud Talk) für den Campus Köthen.
+Monorepo für die **Campi Anhalt** App — News, Kalender, Mensapläne, Hochschulsport, Kontakte sowie direkt
+angebundene persönliche Dienste (Studenten-E-Mail, Notenspiegel, Moodle, Nextcloud, Community-Gruppen über Nextcloud Talk) für Studierende an den Standorten Köthen, Bernburg und Dessau.
 
 ---
 
@@ -11,21 +11,17 @@ angebundene persönliche Dienste (Studenten-E-Mail, Notenspiegel, Moodle, Nextcl
 
 > **Deutsch**
 >
-> Campus Köthen ist keine offizielle App der Hochschule Anhalt. Die App wird von Erik Engler über die App Stores bereitgestellt. Das Campus-Backend und die redaktionellen Inhalte werden von der rechtlich selbstständigen Studierendenschaft der Hochschule Anhalt betrieben. Die Hochschule Anhalt selbst ist weder Entwicklerin noch Betreiberin der App.
+> Campi Anhalt ist keine offizielle App der Hochschule Anhalt. Die App wird von Erik Engler über die App Stores bereitgestellt. Das Campus-Backend und die redaktionellen Inhalte werden von der rechtlich selbstständigen Studierendenschaft der Hochschule Anhalt betrieben. Die Hochschule Anhalt selbst ist weder Entwicklerin noch Betreiberin der App.
 
 > **English**
 >
-> Campus Köthen is not an official Hochschule Anhalt app. The app is distributed through app stores by Erik Engler. The Campus backend and editorial content are operated by the legally independent student body of Hochschule Anhalt. Hochschule Anhalt itself neither develops nor operates the app.
+> Campi Anhalt is not an official Hochschule Anhalt app. The app is distributed through app stores by Erik Engler. The Campus backend and editorial content are operated by the legally independent student body of Hochschule Anhalt. Hochschule Anhalt itself neither develops nor operates the app.
 
 Dieses Projekt verwendet **keine** Logos, Wappen, Markenassets oder Designsysteme der Hochschule Anhalt.
 
 ---
 
-## Status
-
-**MVP in Entwicklung.** Es gibt noch kein öffentliches Deployment.
-
-## Umfang des MVP
+## Funktionsumfang
 
 | Enthalten                                                                                                                                        | Nicht enthalten                                            |
 | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
@@ -34,11 +30,12 @@ Dieses Projekt verwendet **keine** Logos, Wappen, Markenassets oder Designsystem
 | Gruppenstundenplan (WebUntis, serverseitig schaltbar)                                                                                            | Persönlicher WebUntis-Login                                |
 | Öffentliche Google-Kalender (öffentlicher ICS-Feed)                                                                                              | Nicht freigegebene reale Gebäudepläne                      |
 | Mensapläne und lokaler NFC-Guthabencheck (Android/iOS)                                                                                           | Analytics, Tracking, Crash-Reporting                       |
+| Hochschulsport: Kurse aller Standorte mit nötiger Karte, Karten und Aktionen; Buchung per Link auf anny                                          | Buchen, Login bei anny, Termine und freie Plätze           |
 | Kontakte und Kontaktbereiche                                                                                                                     | Redis, SMTP                                                |
 | Studenten-E-Mail (IMAP/SMTP und optional lesender Exchange-Kalender, direkt vom Gerät)                                                           | Automatisches Deployment                                   |
 | Notenspiegel HISinOne und HIS-QIS, zusätzlich auf HISinOne: Bescheinigungen, Personen-/Kontaktdaten und Studiengangsübersicht (direkt vom Gerät) | Globale Volltextsuche                                      |
-| Moodle: Kurse, Materialien, Aufgaben, Ankündigungen                                                                                              | Schreibzugriffe auf Moodle                                 |
-| Nextcloud-Dateiexplorer: Browser-Login, Ordner, Download, Upload, Löschen und nur lesbare öffentliche Freigabelinks                              | Umbenennen, Verschieben oder Hintergrund-Sync in Nextcloud |
+| Moodle: Kurse, Materialien, Aufgaben, Ankündigungen                                                                                              | Schreibzugriffe auf Moodle außer Forenantworten            |
+| Nextcloud-Dateiexplorer: Browser-Login, Ordner, Download, Upload und Löschen                                                                     | Umbenennen, Verschieben oder Hintergrund-Sync in Nextcloud |
 | Community-Gruppen über Nextcloud Talk: Verzeichnis, Beitritt, Chat, eigene Gruppen, Abschnitte als Talk-Schlagworte, optionale lokale Hinweise   | Anrufe/Video in der App, Push über APNs/FCM                |
 | Optionaler zentraler Hochschulzugang, nur lokal                                                                                                  | Gemeinsame SSO-Sitzung oder App-Konto                      |
 | Lokale Aufgabenliste (rein auf dem Gerät)                                                                                                        | Serverseitige Synchronisierung der Aufgaben                |
@@ -71,8 +68,10 @@ Flutter ──/v1──► Campus API (NestJS) ──► campus_app_* (PostgreSQ
                         │
                         ├──► meine-mensa.de (alle 2 Stunden)
                         ├──► WebUntis, öffentliche Ansicht (WEBUNTIS_ENABLED)
-                        └──► calendar.google.com, öffentlicher ICS-Feed
-                             (PUBLIC_CALENDAR_ENABLED)
+                        ├──► calendar.google.com, öffentlicher ICS-Feed
+                        │    (PUBLIC_CALENDAR_ENABLED)
+                        └──► b.anny.co, öffentliche Hochschulsport-Liste
+                             (alle 6 Stunden, SPORTS_ENABLED)
 ```
 
 **Pfad 2 — persönliche oder besonders sensible Dienste: direkt vom Gerät, bewusst am Backend vorbei**
@@ -170,6 +169,7 @@ docs/                          Produkt-, Architektur- und Betriebsdokumentation
 | [community-groups.md](docs/community-groups.md)                   | Community-Gruppen über Nextcloud Talk (direkt vom Gerät)        |
 | [requests.md](docs/requests.md)                                   | Feedback direkt und Link zum Finanzantragsportal                |
 | [local-development.md](docs/local-development.md)                 | Lokaler Stack, Schritt für Schritt                              |
+| [operations.md](docs/operations.md)                               | Betrieb ohne Logs: Startfehler, Sync-Läufe, Sicherung           |
 | [content-editor-guide.md](docs/content-editor-guide.md)           | Handbuch für die Redaktion in Strapi                            |
 | [legal/dependency-licenses.md](docs/legal/dependency-licenses.md) | Lizenzbewertung der Abhängigkeiten                              |
 | [adr/](docs/adr/)                                                 | Langlebige Architekturentscheidungen                            |
@@ -236,7 +236,8 @@ cd apps/mobile
 flutter gen-l10n && dart format --output=none --set-exit-if-changed . \
   && flutter analyze --fatal-infos --fatal-warnings && flutter test
 
-# Prüft die gesperrten Dart-Abhängigkeiten gegen die OSV-Datenbank.
+# Prüft die gesperrten Dart-Abhängigkeiten und die Android-Bibliotheken des
+# Release-Builds (android/app/gradle.lockfile) gegen die OSV-Datenbank.
 # Braucht Netz und scheitert bewusst, wenn die Prüfung selbst nicht laufen
 # kann — ein nicht ausgeführtes Audit darf nicht wie ein sauberes aussehen.
 dart run tool/audit_dependencies.dart
@@ -244,13 +245,16 @@ dart run tool/audit_dependencies.dart
 
 Die CI führt zusätzlich aus: Prisma-Migrationen gegen ein echtes PostgreSQL, den Abgleich von
 [`packages/openapi/openapi.json`](packages/openapi/openapi.json) gegen den Code, einen Secret-Scan,
-ein Dependency-Audit für Node **und** Dart sowie Greps gegen hartkodierte UI-Texte und gegen jede
-Verwendung von `food.image_url`. Nach einem vollständig grünen Lauf auf `main` oder einem
+ein Dependency-Audit für Node, Dart **und** die Android-Bibliotheken, die Prüfung, dass
+`android/app/gradle.lockfile` zu den Plugins passt, sowie Greps gegen hartkodierte UI-Texte und
+gegen jede Verwendung von `food.image_url`. Nach einem vollständig grünen Lauf auf `main` oder einem
 Version-Tag baut [`.github/workflows/images.yml`](.github/workflows/images.yml) die Backend- und
 CMS-Images für `linux/amd64`, prüft sie vor der Veröffentlichung mit Trivy und veröffentlicht sie
 mit SBOM und Provenance unter `ghcr.io/leviora-studio/campus-koethen/{backend,cms}`. Zusätzlich
-lässt sich `images.yml` manuell (`workflow_dispatch`) für einen expliziten Rebuild starten. Ein
-manueller Start durchläuft die CI-Gates nicht selbst, scannt aber weiterhin mit Trivy und
+lässt sich `images.yml` manuell (`workflow_dispatch`) für einen expliziten Rebuild von `main` oder
+eines Version-Tags starten; von jedem anderen Branch aus veröffentlicht er nichts. Ein Tag
+veröffentlicht nur, wenn er eine Versionsnummer (`1.2.3`) ist und sein Commit auf `main` liegt.
+Ein manueller Start durchläuft die CI-Gates nicht selbst, scannt aber weiterhin mit Trivy und
 überschreibt auf `main` den Tag `main`. Es findet kein automatisches Deployment statt.
 
 ## Lizenz
@@ -258,6 +262,11 @@ manueller Start durchläuft die CI-Gates nicht selbst, scannt aber weiterhin mit
 **AGPL-3.0-only** — siehe [LICENSE](LICENSE).
 
 `Copyright © 2026 Leviora Studio and Jona Loreen Sommer`
+
+Wir danken außerdem weiteren Mitwirkenden:
+
+- **Luisa Marlen Eichler** — Ideenfindung und Namensgebung
+- **Jeremy Becker** — Nextcloud, personalisierter Stundenplan sowie Verbesserungen an Kalender und Moodle
 
 Drittanbieter-Abhängigkeiten und separat lizenzierte Assets (u. a. die gebündelte Schrift
 Albert Sans unter SIL OFL 1.1 und Tabler Icons unter MIT) sind in

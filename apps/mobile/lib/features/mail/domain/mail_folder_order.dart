@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'mail_folder.dart';
@@ -32,9 +32,8 @@ List<MailFolder> sortMailFolders(List<MailFolder> folders, List<String> order) {
     if (pa != null && pb != null) return pa.compareTo(pb);
     if (pa != null) return -1;
     if (pb != null) return 1;
-    final int byRole = _defaultRank(
-      a.$2.role,
-    ).compareTo(_defaultRank(b.$2.role));
+    final int byRole = _defaultRank(a.$2.role)
+        .compareTo(_defaultRank(b.$2.role));
     // Stable: the server's own order decides between equals.
     return byRole != 0 ? byRole : a.$1.compareTo(b.$1);
   });

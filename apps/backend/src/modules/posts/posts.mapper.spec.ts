@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import { mapChannel, mapPostDetail, mapPostListItem, mapTag } from './posts.mapper';
@@ -150,6 +150,25 @@ describe('posts mappers', () => {
       eventEnd: '2026-10-01T12:00:00.000Z',
       eventAllDay: false,
     };
+
+    it('publishes no hero image size it cannot stand behind', () => {
+      for (const [width, height] of [
+        [0, 900],
+        [1600, 0],
+        [-1600, 900],
+        [1600.5, 900],
+      ]) {
+        const { item } = mapPostListItem({
+          ...raw,
+          heroImage: { ...raw.heroImage, width, height },
+        });
+        expect([width, height, item?.heroImage]).toEqual([
+          width,
+          height,
+          expect.objectContaining({ width: null, height: null }),
+        ]);
+      }
+    });
 
     it('maps the public listing shape with tag, primaryChannel and event fields', () => {
       const result = mapPostListItem(raw).item;

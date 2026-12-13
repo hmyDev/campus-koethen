@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -17,6 +17,7 @@ import 'package:campus_koethen/features/mail/domain/mail_failure.dart';
 import 'package:campus_koethen/features/mail/domain/mail_folder.dart';
 import 'package:campus_koethen/features/mail/domain/mail_gateway.dart';
 import 'package:campus_koethen/features/mail/domain/mail_message.dart';
+import 'package:campus_koethen/core/prefs/preference_keys.dart';
 import 'package:campus_koethen/core/prefs/settings_controller.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -76,6 +77,31 @@ MailMessageHeader _hdrAt(String id, DateTime date) => MailMessageHeader(
 /// The inbox fixtures are dated 20 July 2026. Retention judges message age
 /// against the clock, so the caches read a fixed clock near the fixtures.
 DateTime _testClock() => DateTime.utc(2026, 7, 26);
+
+class _GatedMailCredentialStore extends InMemoryMailCredentialStore {
+  _GatedMailCredentialStore({
+    required this.writeStarted,
+    required this.writeGate,
+  });
+
+  final Completer<void> writeStarted;
+  final Completer<void> writeGate;
+  bool _gated = false;
+
+  void seed(MailCredentials credentials) {
+    super.write(credentials);
+  }
+
+  @override
+  Future<void> write(MailCredentials credentials) async {
+    if (!_gated) {
+      _gated = true;
+      if (!writeStarted.isCompleted) writeStarted.complete();
+      await writeGate.future;
+    }
+    await super.write(credentials);
+  }
+}
 
 void main() {
   group('account load', () {
@@ -214,6 +240,86 @@ void main() {
       },
     );
 
+    test(
+      'switching accounts withdraws the Exchange calendar consent',
+      () async {
+        // The opt-in covered the previous mailbox's appointments. The next
+        // account has to be opted in again (AGENTS.md §2: explicit opt-in).
+        final store = InMemoryMailCredentialStore()..write(_creds);
+        final container = _container(gateway: FakeMailGateway(), store: store);
+        await container
+            .read(settingsProvider.notifier)
+            .setMailExchangeCalendarEnabled(true);
+        final controller = container.read(
+          mailAccountControllerProvider.notifier,
+        );
+        await container.read(mailAccountControllerProvider.future);
+
+        await controller.signIn(
+          email: 'other@hs-anhalt.de',
+          password: 'new-pw',
+        );
+
+        expect(
+          container.read(settingsProvider).mailExchangeCalendarEnabled,
+          isFalse,
+        );
+        expect(
+          container
+              .read(keyValueStoreProvider)
+              .getInt(PreferenceKeys.mailExchangeCalendarEnabled),
+          isNot(1),
+        );
+      },
+    );
+
+    test('a first sign-in keeps an Exchange consent given before it', () async {
+      // Onboarding offers the Exchange calendar before the mailbox is
+      // connected; the opt-in is for the mailbox that comes next.
+      final store = InMemoryMailCredentialStore();
+      final container = _container(gateway: FakeMailGateway(), store: store);
+      await container
+          .read(settingsProvider.notifier)
+          .setMailExchangeCalendarEnabled(true);
+      final controller = container.read(mailAccountControllerProvider.notifier);
+      await container.read(mailAccountControllerProvider.future);
+
+      await controller.signIn(
+        email: _creds.emailAddress,
+        password: _creds.password,
+      );
+
+      expect(
+        container.read(settingsProvider).mailExchangeCalendarEnabled,
+        isTrue,
+      );
+    });
+
+    test(
+      'a password change for the same mailbox keeps the Exchange consent',
+      () async {
+        final store = InMemoryMailCredentialStore()..write(_creds);
+        final container = _container(gateway: FakeMailGateway(), store: store);
+        await container
+            .read(settingsProvider.notifier)
+            .setMailExchangeCalendarEnabled(true);
+        final controller = container.read(
+          mailAccountControllerProvider.notifier,
+        );
+        await container.read(mailAccountControllerProvider.future);
+
+        await controller.signIn(
+          email: _creds.emailAddress.toUpperCase(),
+          password: 'new-pw',
+        );
+
+        expect(
+          container.read(settingsProvider).mailExchangeCalendarEnabled,
+          isTrue,
+        );
+      },
+    );
+
     test('a password change with another spelling of the same address keeps '
         'the offline cache', () async {
       final store = InMemoryMailCredentialStore()..write(_creds);
@@ -235,29 +341,24 @@ void main() {
       expect(await cache.readHeaders(), hasLength(1));
     });
 
-    test(
-      'a failed account-switch wipe never leaves the old mailbox shown as connected',
-      () async {
-        final store = InMemoryMailCredentialStore(clearAvailable: false)
-          ..write(_creds);
-        final container = _container(
-          gateway: FakeMailGateway(),
-          store: store,
-          cache: MemoryMailCache(now: _testClock),
-        );
-        final controller = container.read(
-          mailAccountControllerProvider.notifier,
-        );
-        await container.read(mailAccountControllerProvider.future);
+    test('a failed account-switch wipe never leaves the old mailbox shown as connected', () async {
+      final store = InMemoryMailCredentialStore(clearAvailable: false)
+        ..write(_creds);
+      final container = _container(
+        gateway: FakeMailGateway(),
+        store: store,
+        cache: MemoryMailCache(now: _testClock),
+      );
+      final controller = container.read(mailAccountControllerProvider.notifier);
+      await container.read(mailAccountControllerProvider.future);
 
-        await expectLater(
-          controller.signIn(email: 'other@hs-anhalt.de', password: 'new-pw'),
-          throwsA(isA<MailFailure>()),
-        );
+      await expectLater(
+        controller.signIn(email: 'other@hs-anhalt.de', password: 'new-pw'),
+        throwsA(isA<MailFailure>()),
+      );
 
-        expect(container.read(mailAccountControllerProvider).hasError, isTrue);
-      },
-    );
+      expect(container.read(mailAccountControllerProvider).hasError, isTrue);
+    });
 
     test('rejects an invalid email without ever calling the server', () async {
       final gateway = FakeMailGateway();
@@ -413,6 +514,23 @@ void main() {
   });
 
   group('sign out', () {
+    test('withdraws the Exchange calendar consent', () async {
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final container = _container(gateway: FakeMailGateway(), store: store);
+      await container
+          .read(settingsProvider.notifier)
+          .setMailExchangeCalendarEnabled(true);
+      final controller = container.read(mailAccountControllerProvider.notifier);
+      await container.read(mailAccountControllerProvider.future);
+
+      await controller.signOut();
+
+      expect(
+        container.read(settingsProvider).mailExchangeCalendarEnabled,
+        isFalse,
+      );
+    });
+
     test('clears credentials completely', () async {
       final store = InMemoryMailCredentialStore()..write(_creds);
       final container = _container(gateway: FakeMailGateway(), store: store);
@@ -474,6 +592,82 @@ void main() {
         );
       },
     );
+
+    test('signOut during signIn verification prevents late credential write and sign-in', () async {
+      final Completer<void> verifyStarted = Completer<void>();
+      final Completer<void> verifyGate = Completer<void>();
+      final gateway = FakeMailGateway(
+        verifyStarted: verifyStarted,
+        verifyGate: verifyGate,
+      );
+      final store = InMemoryMailCredentialStore();
+      final container = _container(gateway: gateway, store: store);
+      final controller = container.read(mailAccountControllerProvider.notifier);
+      await container.read(mailAccountControllerProvider.future);
+
+      final Future<void> signingIn = controller.signIn(
+        email: _creds.emailAddress,
+        password: _creds.password,
+      );
+      await verifyStarted.future;
+
+      await controller.signOut();
+      verifyGate.complete();
+
+      await expectLater(
+        signingIn,
+        throwsA(
+          isA<MailFailure>().having(
+            (MailFailure e) => e.kind,
+            'kind',
+            MailFailureKind.invalidCredentials,
+          ),
+        ),
+      );
+      expect(await store.read(), isNull);
+      expect(
+        container.read(mailAccountControllerProvider).requireValue.isSignedIn,
+        isFalse,
+      );
+    });
+
+    test('signOut during signIn or updateSettings credential write wipes after write finishes', () async {
+      final Completer<void> writeStarted = Completer<void>();
+      final Completer<void> writeGate = Completer<void>();
+      final store = _GatedMailCredentialStore(
+        writeStarted: writeStarted,
+        writeGate: writeGate,
+      )..seed(_creds);
+      final container = _container(gateway: FakeMailGateway(), store: store);
+      final controller = container.read(mailAccountControllerProvider.notifier);
+      await container.read(mailAccountControllerProvider.future);
+
+      final Future<void> updating = controller.updateSettings(
+        displayName: 'Updated',
+      );
+      await writeStarted.future;
+
+      bool signOutFinished = false;
+      final Future<void> logout = controller.signOut().whenComplete(
+        () => signOutFinished = true,
+      );
+      await pumpEventQueue();
+      expect(
+        signOutFinished,
+        isFalse,
+        reason: 'signOut must wait for an in-flight credential write',
+      );
+
+      writeGate.complete();
+      await expectLater(updating, throwsA(isA<MailFailure>()));
+      await logout;
+
+      expect(await store.read(), isNull);
+      expect(
+        container.read(mailAccountControllerProvider).requireValue.isSignedIn,
+        isFalse,
+      );
+    });
   });
 
   group('inbox', () {
@@ -796,38 +990,35 @@ void main() {
       },
     );
 
-    test(
-      'a failed server \\Seen mark still leaves the message readable and seen locally',
-      () async {
-        final store = InMemoryMailCredentialStore()..write(_creds);
-        final cache = MemoryMailCache(now: _testClock);
-        await cache.saveHeaders(<MailMessageHeader>[_hdr('3')]);
-        await cache.saveMessage(_dtl('3'));
-        final gateway = FakeMailGateway(
-          markSeenError: const MailFailure(MailFailureKind.network),
-        );
-        final container = _container(
-          gateway: gateway,
-          store: store,
-          cache: cache,
-        );
-        await container.read(mailAccountControllerProvider.future);
+    test('a failed server \\Seen mark still leaves the message readable and seen locally', () async {
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final cache = MemoryMailCache(now: _testClock);
+      await cache.saveHeaders(<MailMessageHeader>[_hdr('3')]);
+      await cache.saveMessage(_dtl('3'));
+      final gateway = FakeMailGateway(
+        markSeenError: const MailFailure(MailFailureKind.network),
+      );
+      final container = _container(
+        gateway: gateway,
+        store: store,
+        cache: cache,
+      );
+      await container.read(mailAccountControllerProvider.future);
 
-        final MailMessageDetail detail = await container.read(
-          mailMessageProvider((mailboxPath: kInboxPath, id: '3')).future,
-        );
-        expect(detail.id, '3');
+      final MailMessageDetail detail = await container.read(
+        mailMessageProvider((mailboxPath: kInboxPath, id: '3')).future,
+      );
+      expect(detail.id, '3');
 
-        // Let the best-effort, unawaited server call settle.
-        await Future<void>.delayed(Duration.zero);
+      // Let the best-effort, unawaited server call settle.
+      await Future<void>.delayed(Duration.zero);
 
-        final List<MailMessageHeader> after = await container.read(
-          mailInboxControllerProvider.future,
-        );
-        expect(after.single.isSeen, isTrue);
-        expect(gateway.markedSeen, isEmpty);
-      },
-    );
+      final List<MailMessageHeader> after = await container.read(
+        mailInboxControllerProvider.future,
+      );
+      expect(after.single.isSeen, isTrue);
+      expect(gateway.markedSeen, isEmpty);
+    });
 
     test('a non-INBOX message open never touches the INBOX cache', () async {
       final store = InMemoryMailCredentialStore()..write(_creds);
@@ -937,9 +1128,8 @@ void main() {
         ..inbox = <MailMessageHeader>[_hdr('8')];
       await container.read(mailSyncControllerProvider.notifier).syncNow();
       expect(
-        (await container.read(
-          mailInboxControllerProvider.future,
-        )).map((MailMessageHeader h) => h.id),
+        (await container.read(mailInboxControllerProvider.future))
+            .map((MailMessageHeader h) => h.id),
         <String>['8'],
       );
     });
@@ -974,47 +1164,42 @@ void main() {
       expect(await cache.cachedMessageIds(), isEmpty);
     });
 
-    test(
-      'caches headers and prefetches new bodies, accumulating over time',
-      () async {
-        final store = InMemoryMailCredentialStore()..write(_creds);
-        final cache = MemoryMailCache(now: _testClock);
-        final gateway = FakeMailGateway(
-          inbox: <MailMessageHeader>[_hdr('1')],
-          detailsById: <String, MailMessageDetail>{'1': _dtl('1')},
-        );
-        final container = _container(
-          gateway: gateway,
-          store: store,
-          cache: cache,
-        );
-        await container.read(mailAccountControllerProvider.future);
+    test('caches headers and prefetches new bodies, accumulating over time', () async {
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final cache = MemoryMailCache(now: _testClock);
+      final gateway = FakeMailGateway(
+        inbox: <MailMessageHeader>[_hdr('1')],
+        detailsById: <String, MailMessageDetail>{'1': _dtl('1')},
+      );
+      final container = _container(
+        gateway: gateway,
+        store: store,
+        cache: cache,
+      );
+      await container.read(mailAccountControllerProvider.future);
 
-        await container.read(mailSyncControllerProvider.notifier).syncNow();
-        expect(
-          (await cache.readHeaders()).map((MailMessageHeader h) => h.id),
-          <String>['1'],
-        );
-        expect(await cache.cachedMessageIds(), <String>{'1'});
+      await container.read(mailSyncControllerProvider.notifier).syncNow();
+      expect(
+        (await cache.readHeaders()).map((MailMessageHeader h) => h.id),
+        <String>['1'],
+      );
+      expect(await cache.cachedMessageIds(), <String>{'1'});
 
-        // The server now shows a newer message and message 1 has scrolled off
-        // the fetched window of a mailbox larger than that window.
-        gateway
-          ..inbox = <MailMessageHeader>[_hdr('2')]
-          ..messagesExists = 120;
-        gateway.detailsById = <String, MailMessageDetail>{'2': _dtl('2')};
-        await container.read(mailSyncControllerProvider.notifier).syncNow();
+      // The server now shows a newer message and message 1 has scrolled off
+      // the fetched window of a mailbox larger than that window.
+      gateway
+        ..inbox = <MailMessageHeader>[_hdr('2')]
+        ..messagesExists = 120;
+      gateway.detailsById = <String, MailMessageDetail>{'2': _dtl('2')};
+      await container.read(mailSyncControllerProvider.notifier).syncNow();
 
-        // Accumulated: the previously cached message stays, the new one is added.
-        expect(
-          (await cache.readHeaders())
-              .map((MailMessageHeader h) => h.id)
-              .toSet(),
-          <String>{'1', '2'},
-        );
-        expect(await cache.cachedMessageIds(), <String>{'1', '2'});
-      },
-    );
+      // Accumulated: the previously cached message stays, the new one is added.
+      expect(
+        (await cache.readHeaders()).map((MailMessageHeader h) => h.id).toSet(),
+        <String>{'1', '2'},
+      );
+      expect(await cache.cachedMessageIds(), <String>{'1', '2'});
+    });
 
     test('removes mails deleted elsewhere when the window is the whole mailbox '
         '(C-06)', () async {
@@ -1787,6 +1972,33 @@ void main() {
       expect(state.server, isEmpty, reason: 'stale hits never appear');
       expect(state.serverStatus, MailServerSearchStatus.idle);
     });
+    test('a late answer for the previous account is dropped', () async {
+      final store = InMemoryMailCredentialStore()..write(_creds);
+      final gateway = FakeMailGateway(
+        searchGate: Completer<void>(),
+        searchStarted: Completer<void>(),
+        searchResults: <MailMessageHeader>[_hdr('9')],
+      );
+      final container = _container(gateway: gateway, store: store);
+      await container.read(mailAccountControllerProvider.future);
+      final controller = container.read(mailSearchControllerProvider.notifier);
+      await controller.run('Rechnung');
+
+      final Future<void> search = controller.searchServer();
+      await gateway.searchStarted!.future;
+      // The account is removed or replaced while the server still searches.
+      container.read(mailSessionGenerationProvider.notifier).advance();
+      expect(container.read(mailSearchControllerProvider).query, isEmpty);
+      gateway.searchGate!.complete();
+      await search;
+
+      final MailSearchState state = container.read(
+        mailSearchControllerProvider,
+      );
+      expect(state.server, isEmpty, reason: 'hits of the other account');
+      expect(state.serverStatus, MailServerSearchStatus.idle);
+      expect(state.query, isEmpty);
+    });
   });
 
   group('mergeInboxHeaders', () {
@@ -1882,6 +2094,169 @@ void main() {
         );
       },
     );
+
+    test('a refresh of another folder that answers after a switch back to '
+        'the INBOX cannot replace the INBOX list', () async {
+      final MemoryMailCache cache = MemoryMailCache(now: _testClock);
+      await cache.saveHeaders(<MailMessageHeader>[_hdr('1')]);
+      final FakeMailGateway gateway = FakeMailGateway(
+        inbox: <MailMessageHeader>[_hdr('7')],
+      );
+      final ProviderContainer container = _container(
+        gateway: gateway,
+        store: InMemoryMailCredentialStore()..write(_creds),
+        cache: cache,
+      );
+      await container.read(mailAccountControllerProvider.future);
+      container.listen(mailInboxControllerProvider, (_, _) {});
+      container
+          .read(selectedMailboxProvider.notifier)
+          .select(const MailFolder(path: 'Sent', name: 'Sent'));
+      await container.read(mailInboxControllerProvider.future);
+
+      gateway.fetchHeadersGate = Completer<void>();
+      final Future<void> refresh = container
+          .read(mailInboxControllerProvider.notifier)
+          .refresh();
+      container
+          .read(selectedMailboxProvider.notifier)
+          .select(const MailFolder.inbox());
+      await container.read(mailInboxControllerProvider.future);
+      gateway.fetchHeadersGate!.complete();
+      await refresh;
+
+      expect(
+        container
+            .read(mailInboxControllerProvider)
+            .requireValue
+            .map((MailMessageHeader h) => h.id),
+        <String>['1'],
+        reason: 'Sent UID 7 would open or delete INBOX UID 7',
+      );
+    });
+
+    test('of two refreshes of a folder, the older answer cannot replace the '
+        'newer one', () async {
+      final FakeMailGateway gateway = FakeMailGateway(
+        inbox: <MailMessageHeader>[_hdr('8'), _hdr('7')],
+      );
+      final ProviderContainer container = _container(
+        gateway: gateway,
+        store: InMemoryMailCredentialStore()..write(_creds),
+      );
+      await container.read(mailAccountControllerProvider.future);
+      container.listen(mailInboxControllerProvider, (_, _) {});
+      container
+          .read(selectedMailboxProvider.notifier)
+          .select(const MailFolder(path: 'Sent', name: 'Sent'));
+      await container.read(mailInboxControllerProvider.future);
+      final MailInboxController inbox = container.read(
+        mailInboxControllerProvider.notifier,
+      );
+
+      // A slow refresh, then a second pull after 7 was deleted elsewhere.
+      final Completer<void> slow = Completer<void>();
+      gateway.fetchHeadersGate = slow;
+      final Future<void> first = inbox.refresh();
+      await pumpEventQueue();
+      gateway
+        ..fetchHeadersGate = null
+        ..inbox = <MailMessageHeader>[_hdr('8')];
+      await inbox.refresh();
+      // The slow answer was taken before the deletion.
+      gateway.inbox = <MailMessageHeader>[_hdr('8'), _hdr('7')];
+      slow.complete();
+      await first;
+
+      expect(
+        container
+            .read(mailInboxControllerProvider)
+            .requireValue
+            .map((MailMessageHeader h) => h.id),
+        <String>['8'],
+      );
+    });
+
+    test(
+      'a folder load still running cannot replace a newer refresh',
+      () async {
+        final FakeMailGateway gateway = FakeMailGateway(
+          inbox: <MailMessageHeader>[_hdr('8'), _hdr('7')],
+        );
+        final ProviderContainer container = _container(
+          gateway: gateway,
+          store: InMemoryMailCredentialStore()..write(_creds),
+        );
+        await container.read(mailAccountControllerProvider.future);
+        container.listen(mailInboxControllerProvider, (_, _) {});
+        final MailInboxController inbox = container.read(
+          mailInboxControllerProvider.notifier,
+        );
+
+        // Switching folders starts a slow load; a pull after 7 was deleted
+        // elsewhere answers first.
+        final Completer<void> slow = Completer<void>();
+        gateway.fetchHeadersGate = slow;
+        container
+            .read(selectedMailboxProvider.notifier)
+            .select(const MailFolder(path: 'Sent', name: 'Sent'));
+        container.read(mailInboxControllerProvider);
+        await pumpEventQueue();
+        gateway
+          ..fetchHeadersGate = null
+          ..inbox = <MailMessageHeader>[_hdr('8')];
+        await inbox.refresh();
+        // The slow load's answer was taken before the deletion.
+        gateway.inbox = <MailMessageHeader>[_hdr('8'), _hdr('7')];
+        slow.complete();
+        await pumpEventQueue();
+
+        expect(
+          container
+              .read(mailInboxControllerProvider)
+              .requireValue
+              .map((MailMessageHeader h) => h.id),
+          <String>['8'],
+        );
+      },
+    );
+
+    test('a failing folder load cannot replace a newer refresh', () async {
+      final FakeMailGateway gateway = FakeMailGateway(
+        inbox: <MailMessageHeader>[_hdr('8')],
+      );
+      final ProviderContainer container = _container(
+        gateway: gateway,
+        store: InMemoryMailCredentialStore()..write(_creds),
+      );
+      await container.read(mailAccountControllerProvider.future);
+      container.listen(mailInboxControllerProvider, (_, _) {});
+      final MailInboxController inbox = container.read(
+        mailInboxControllerProvider.notifier,
+      );
+
+      final Completer<void> slow = Completer<void>();
+      gateway.fetchHeadersGate = slow;
+      container
+          .read(selectedMailboxProvider.notifier)
+          .select(const MailFolder(path: 'Sent', name: 'Sent'));
+      container.read(mailInboxControllerProvider);
+      await pumpEventQueue();
+      gateway.fetchHeadersGate = null;
+      await inbox.refresh();
+      // The slow load fails after the refresh has shown its list.
+      gateway.fetchInboxError = const MailFailure(MailFailureKind.network);
+      slow.complete();
+      await pumpEventQueue();
+
+      final AsyncValue<List<MailMessageHeader>> shown = container.read(
+        mailInboxControllerProvider,
+      );
+      expect(shown.hasError, isFalse);
+      expect(shown.requireValue.map((MailMessageHeader h) => h.id), <String>[
+        '8',
+      ]);
+    });
 
     test('stays empty while signed out', () async {
       final container = _container(

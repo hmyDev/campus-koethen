@@ -4,6 +4,7 @@ import { ApiError } from '../errors/api-error';
 import {
   dateRangeSchema,
   isoDate,
+  MAX_FILTER_LIST_BYTES,
   MAX_FILTER_VALUES,
   MAX_FILTER_VALUE_LENGTH,
   MAX_PAGE,
@@ -60,6 +61,30 @@ describe('list filter parsing', () => {
         });
       });
 
+      it('accepts a selection of every catalogue entry but one', () => {
+        // Three locations bring the channel catalogue to about 300 entries,
+        // and the app sends the selection whenever it is not everything: a
+        // smaller bound failed the whole feed once the catalogue grew past it.
+        expect(parse(listOf(299)).values).toHaveLength(299);
+      });
+
+      it('accepts 300 slugs of the longest length the CMS allows (80)', () => {
+        const longest = Array.from(
+          { length: 300 },
+          (_, index) => `${String(index).padStart(3, '0')}-${'x'.repeat(76)}`,
+        ).join(',');
+        expect(longest.length).toBeLessThanOrEqual(MAX_FILTER_LIST_BYTES);
+        expect(parse(longest).values).toHaveLength(300);
+      });
+
+      it('refuses a parameter longer than the byte limit before splitting it', () => {
+        expect(() => parse(`a,${'x'.repeat(MAX_FILTER_LIST_BYTES)}`)).toThrow(ApiError);
+        // Joined from repeated parameters, the limit applies to the whole list.
+        expect(() => parse([listOf(200, 'y'.repeat(70)), listOf(200, 'z'.repeat(70))])).toThrow(
+          ApiError,
+        );
+      });
+
       it(`accepts exactly ${MAX_FILTER_VALUES} values`, () => {
         expect(parse(listOf(MAX_FILTER_VALUES)).values).toHaveLength(MAX_FILTER_VALUES);
       });
@@ -90,6 +115,19 @@ describe('list filter parsing', () => {
         expect(apiError.getStatus()).toBe(400);
         expect(apiError.details?.join(' ')).toContain(name);
       });
+
+      it('refuses structured objects or non-string array entries (HPP)', () => {
+        expect(() => parse({ nested: 'value' })).toThrow(ApiError);
+        expect(() => parse(['valid', { nested: 'value' }])).toThrow(ApiError);
+      });
+
+      it('refuses non-slug characters, NUL bytes and cache-key delimiters, and deduplicates valid slugs', () => {
+        expect(() => parse('campus-news\x00')).toThrow(ApiError);
+        expect(() => parse('campus-news|other')).toThrow(ApiError);
+        expect(() => parse('UPPERCASE')).toThrow(ApiError);
+        expect(() => parse('../etc')).toThrow(ApiError);
+        expect(parse('a,b,a')).toEqual({ values: ['a', 'b'], present: true });
+      });
     });
   }
 });
@@ -119,6 +157,9 @@ describe('date range parsing', () => {
     ['day 00', '2026-03-00'],
     ['day 32', '2026-03-32'],
     ['month 13', '2026-13-01'],
+    ['extreme future year that overflows 9999', '9999-12-01'],
+    ['year 0000 (JS Date.UTC 1900-shift range)', '0000-01-01'],
+    ['year 0099 (JS Date.UTC 1900-shift range)', '0099-06-15'],
   ])('refuses %s (%s) instead of shifting it', (_label, day) => {
     const result = parse({ from: day, to: '2026-03-05' });
     expect(result.success).toBe(false);
@@ -254,5 +295,13 @@ describe('pagination parsing', () => {
 
   it('keeps the defaults', () => {
     expect(paginationSchema.parse({})).toEqual({ page: 1, pageSize: 20 });
+  });
+
+  it('rejects HPP arrays, objects, booleans, and non-decimal numbers', () => {
+    expect(paginationSchema.safeParse({ page: ['2'] }).success).toBe(false);
+    expect(paginationSchema.safeParse({ page: ['1', '2'] }).success).toBe(false);
+    expect(paginationSchema.safeParse({ page: true }).success).toBe(false);
+    expect(paginationSchema.safeParse({ page: { a: '1' } }).success).toBe(false);
+    expect(paginationSchema.safeParse({ pageSize: '0x10' }).success).toBe(false);
   });
 });

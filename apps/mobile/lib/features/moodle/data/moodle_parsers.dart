@@ -1,9 +1,11 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
 
+import '../../../core/network/uri_segments.dart';
 import '../../../core/text/html_content.dart';
+import '../../../core/time/unix_time.dart';
 import '../domain/moodle_account.dart';
 import '../domain/moodle_announcement.dart';
 import '../domain/moodle_assignment.dart';
@@ -60,7 +62,7 @@ bool _asBool(Object? v) {
 DateTime? _dateFromUnix(Object? v) {
   final int? seconds = _asIntOrNull(v);
   if (seconds == null || seconds <= 0) return null;
-  return DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+  return dateTimeFromUnixSeconds(seconds);
 }
 
 String _plain(Object? v) => htmlToSafeText(_asStringOrNull(v));
@@ -247,9 +249,9 @@ List<MoodleForumPost> parseForumPosts(
           // unexpected format must not make the whole thread unreadable.
           html: _forumInt(post['messageformat']) == 1
               ? message
-              : const HtmlEscape(
-                  HtmlEscapeMode.element,
-                ).convert(message).replaceAll('\n', '<br>'),
+              : const HtmlEscape(HtmlEscapeMode.element)
+                    .convert(message)
+                    .replaceAll('\n', '<br>'),
           author: name is String ? htmlToSafeText(name) : null,
           created: _dateFromUnix(post['timecreated']),
           attachments: attachments
@@ -535,8 +537,9 @@ List<MoodleFile> _parseModuleContents(Object? json, {bool isBook = false}) {
           const MoodleProfile().allows(uri) &&
           !uri.hasQuery &&
           !uri.hasFragment) {
-        final segments = uri.pathSegments;
-        if (segments.length == 7 &&
+        final segments = decodedPathSegments(uri);
+        if (segments != null &&
+            segments.length == 7 &&
             segments[0] == 'webservice' &&
             segments[1] == 'pluginfile.php' &&
             RegExp(r'^[1-9][0-9]*$').hasMatch(segments[2]) &&

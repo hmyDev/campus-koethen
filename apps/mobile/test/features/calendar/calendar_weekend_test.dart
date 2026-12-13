@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/prefs/key_value_store.dart';
@@ -37,9 +37,9 @@ void main() {
 
   test('the choice survives a restart', () async {
     final InMemoryKeyValueStore store = InMemoryKeyValueStore();
-    await _container(
-      store,
-    ).read(calendarShowWeekendProvider.notifier).set(true);
+    await _container(store)
+        .read(calendarShowWeekendProvider.notifier)
+        .set(true);
 
     expect(store.getInt(PreferenceKeys.calendarShowWeekend), 1);
     expect(_container(store).read(calendarShowWeekendProvider), isTrue);

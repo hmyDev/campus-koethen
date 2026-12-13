@@ -1,8 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:typed_data';
 
+import 'package:campus_koethen/core/text/html_in_background.dart';
 import 'package:campus_koethen/features/mail/domain/mail_message.dart';
 import 'package:campus_koethen/features/mail/presentation/reply_quote.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,6 +44,92 @@ void main() {
       );
     });
 
+    test('quotes an original too deep to parse safely as its text', () {
+      final String html = _quote(
+        html: '${'<span data-n="1"><div></span>' * 300}x',
+      ).html('Danke');
+
+      expect(html, contains('Zeile eins<br>Zeile zwei'));
+      expect(html, isNot(contains('data-n')));
+    });
+
+    test('quotes formatting a block closed once, not reopened in every '
+        'block after it', () {
+      final String html = _quote(
+        html: <String>[
+          for (int i = 0; i < 600; i++) '<div><b title="$i"></div>',
+        ].join(),
+      ).html('Danke');
+
+      expect(html, contains('<div><b title="599"></b></div>'));
+      expect('<b '.allMatches(html), hasLength(600));
+    });
+
+    test('drops many elements of an original in linear time', () {
+      final ReplyQuote quote = _quote(html: '<p>hi</p>${'<meta>' * 18000}');
+      final Stopwatch watch = Stopwatch()..start();
+
+      final String html = quote.html('x');
+
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(html, contains('<p>hi</p>'));
+      expect(html, isNot(contains('<meta>')));
+    });
+
+    test('quotes an original of more nodes than can be laid out as its '
+        'text', () {
+      final Stopwatch watch = Stopwatch()..start();
+
+      final String html = _quote(html: '<p>hi</p>${'<meta>' * 60000}')
+          .html('x');
+
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(html, contains('Zeile eins<br>Zeile zwei'));
+      expect(html, isNot(contains('<p>hi</p>')));
+    });
+
+    test('formats a large original once, off the UI isolate', () async {
+      final ReplyQuote quote = _quote(
+        html:
+            '<p>Original</p>${'<p>Zeile</p>' * 8000}'
+            '<img src="cid:logo@demo"><img src="cid:missing@demo">',
+        images: <String, Uint8List>{'logo@demo': _png},
+      );
+
+      final ReplyQuoteParts parts = await quote.formatted('Danke');
+
+      expect(parts.html, contains('<p>Original</p>'));
+      expect(parts.html, contains('src="cid:logo@demo"'));
+      expect(parts.html, isNot(contains('missing@demo')));
+      expect(parts.inlineImages.single.contentId, 'logo@demo');
+      expect(parts.html, quote.html('Danke'));
+    });
+
+    test('formats a short original too costly to parse on the spot, in the '
+        'background', () async {
+      final StringBuffer costly = StringBuffer('<div>' * 60);
+      while (costly.length < inlineHtmlParseLimit - 40) {
+        costly.write('</h1>');
+      }
+      costly.write('<p>Original</p>');
+      expect(parseHtmlInline(costly.toString()), isNull);
+
+      final ReplyQuoteParts parts = await _quote(html: costly.toString())
+          .formatted('Danke');
+
+      expect(parts.html, contains('<p>Original</p>'));
+      expect(parts.html, isNot(contains('Zeile eins')));
+    });
+
+    test('formats an original too deep to parse as its text', () async {
+      final ReplyQuoteParts parts = await _quote(
+        html: '${'<span><div></span>' * 3000}x',
+      ).formatted('Danke');
+
+      expect(parts.html, contains('Zeile eins<br>Zeile zwei'));
+      expect(parts.inlineImages, isEmpty);
+    });
+
     test('quotes a plain-text original line by line', () {
       final String html = _quote().html('Danke');
 
@@ -60,6 +147,47 @@ void main() {
       expect(html, isNot(contains('script')));
       expect(html, isNot(contains('iframe')));
       expect(html, isNot(contains('<form')));
+    });
+
+    test('strips event handlers, unsafe schemes, active tags, styles, '
+        'comments and remote tracking images from quotes', () {
+      final String html = _quote(
+        html:
+            '<body>'
+            '<!--[if mso]><script>alert(1)</script><![endif]-->'
+            '<p onclick="alert(1)" style="background:url(https://evil.example/t)">'
+            'Hallo <a href="javascript:alert(1)" onmouseover="x()">BadLink</a> '
+            '<a href="https://example.org/ok">GoodLink</a>'
+            '</p>'
+            '<svg onload="alert(1)"><foreignObject>x</foreignObject></svg>'
+            '<math><mtext>m</mtext></math>'
+            '<template><p>t</p></template>'
+            '<video src="https://evil.example/v.mp4"></video>'
+            '<img src="https://tracker.example/pixel.gif" onerror="alert(1)">'
+            '<img src="data:image/svg+xml,<svg/>">'
+            '<img src="cid:logo@demo" onclick="evil()" alt="Logo">'
+            '</body>',
+        images: <String, Uint8List>{'logo@demo': _png},
+      ).html('Antwort');
+
+      expect(html, contains('Hallo'));
+      expect(html, contains('BadLink'));
+      expect(html, contains('href="https://example.org/ok"'));
+      expect(html, contains('src="cid:logo@demo"'));
+      expect(html, contains('alt="Logo"'));
+      expect(html, isNot(contains('onclick')));
+      expect(html, isNot(contains('onmouseover')));
+      expect(html, isNot(contains('onload')));
+      expect(html, isNot(contains('onerror')));
+      expect(html, isNot(contains('javascript:')));
+      expect(html, isNot(contains('tracker.example')));
+      expect(html, isNot(contains('evil.example')));
+      expect(html, isNot(contains('data:image')));
+      expect(html, isNot(contains('<svg')));
+      expect(html, isNot(contains('<math')));
+      expect(html, isNot(contains('<template')));
+      expect(html, isNot(contains('<video')));
+      expect(html, isNot(contains('<!--[if mso]')));
     });
   });
 
@@ -121,9 +249,8 @@ void main() {
     });
 
     test('shows the original in full, not as a cited quote', () {
-      final String html = forward(
-        html: '<body><p>Original</p></body>',
-      ).html('Zur Info');
+      final String html = forward(html: '<body><p>Original</p></body>')
+          .html('Zur Info');
 
       expect(html, isNot(contains('<blockquote')));
       expect(

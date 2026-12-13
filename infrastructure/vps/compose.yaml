@@ -1,4 +1,4 @@
-# Campus Koethen - portable VPS deployment
+# Campi Anhalt - portable VPS deployment
 #
 # This stack pulls immutable images from a container registry. It deliberately
 # has no build section and no bind mounts into a source checkout: compose.yaml
@@ -23,6 +23,8 @@ x-backend-environment: &backend-environment
   STRAPI_TIMEOUT_MS: ${STRAPI_TIMEOUT_MS:-10000}
   STRAPI_RETRY_ATTEMPTS: ${STRAPI_RETRY_ATTEMPTS:-2}
   WORKER_TIME_ZONE: ${WORKER_TIME_ZONE:-UTC}
+  SYNC_RUN_RETENTION_DAYS: ${SYNC_RUN_RETENTION_DAYS:-}
+  SYNC_RUN_RETENTION_CRON: '${SYNC_RUN_RETENTION_CRON:-50 3 * * *}'
   USER_TEST_DATA_ENABLED: '${USER_TEST_DATA_ENABLED:-false}'
   CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?Set CORS_ALLOWED_ORIGINS to an explicit comma-separated allowlist}
   # ON by deliberate decision (Erik, LEVIORA-180): the API is a public
@@ -30,7 +32,7 @@ x-backend-environment: &backend-environment
   # not an oversight. The code default stays conservative (off in production) —
   # this line is where the project overrides it, so the choice is versioned and
   # attributable rather than implicit.
-  DOCS_ENABLED: '${DOCS_ENABLED:-true}'
+  DOCS_ENABLED: '${DOCS_ENABLED-true}'
   CANTEEN_SOURCE_URL: ${CANTEEN_SOURCE_URL:-https://meine-mensa.de/api/food_plans}
   CANTEEN_HTTP_TIMEOUT_MS: ${CANTEEN_HTTP_TIMEOUT_MS:-15000}
   CANTEEN_RETRY_ATTEMPTS: ${CANTEEN_RETRY_ATTEMPTS:-3}
@@ -47,12 +49,12 @@ x-backend-environment: &backend-environment
   WEBUNTIS_RETRY_ATTEMPTS: ${WEBUNTIS_RETRY_ATTEMPTS:-3}
   WEBUNTIS_REQUEST_SPACING_MS: ${WEBUNTIS_REQUEST_SPACING_MS:-1500}
   WEBUNTIS_MAX_RESPONSE_BYTES: ${WEBUNTIS_MAX_RESPONSE_BYTES:-16000000}
-  WEBUNTIS_GROUP_SYNC_CRON: '${WEBUNTIS_GROUP_SYNC_CRON:-0 * * * *}'
-  WEBUNTIS_ENTRY_SYNC_CRON: '${WEBUNTIS_ENTRY_SYNC_CRON:-0 * * * *}'
+  WEBUNTIS_GROUP_SYNC_CRON: '${WEBUNTIS_GROUP_SYNC_CRON:-0 2 * * *}'
+  WEBUNTIS_ENTRY_SYNC_CRON: '${WEBUNTIS_ENTRY_SYNC_CRON:-15 2 * * *}'
   WEBUNTIS_SYNC_ON_BOOT: '${WEBUNTIS_SYNC_ON_BOOT:-true}'
   WEBUNTIS_LOOKBACK_DAYS: ${WEBUNTIS_LOOKBACK_DAYS:-7}
   WEBUNTIS_LOOKAHEAD_DAYS: ${WEBUNTIS_LOOKAHEAD_DAYS:-28}
-  WEBUNTIS_STALE_AFTER_MINUTES: ${WEBUNTIS_STALE_AFTER_MINUTES:-180}
+  WEBUNTIS_STALE_AFTER_MINUTES: ${WEBUNTIS_STALE_AFTER_MINUTES:-1800}
   SPORTS_ENABLED: '${SPORTS_ENABLED:-true}'
   SPORTS_SYNC_CRON: '${SPORTS_SYNC_CRON:-0 */6 * * *}'
   SPORTS_SYNC_ON_BOOT: '${SPORTS_SYNC_ON_BOOT:-true}'
@@ -65,6 +67,9 @@ x-backend-environment: &backend-environment
   SPORTS_MAX_RESPONSE_BYTES: ${SPORTS_MAX_RESPONSE_BYTES:-}
   SPORTS_STALE_AFTER_MINUTES: ${SPORTS_STALE_AFTER_MINUTES:-}
   SPORTS_USER_AGENT: ${SPORTS_USER_AGENT:-}
+  POST_ENGAGEMENT_CLEANUP_ENABLED: '${POST_ENGAGEMENT_CLEANUP_ENABLED:-true}'
+  POST_ENGAGEMENT_CLEANUP_CRON: '${POST_ENGAGEMENT_CLEANUP_CRON:-40 3 * * *}'
+  POST_ENGAGEMENT_MAX_PER_POST: ${POST_ENGAGEMENT_MAX_PER_POST:-}
   PUBLIC_CALENDAR_ENABLED: '${PUBLIC_CALENDAR_ENABLED:-false}'
   PUBLIC_CALENDAR_HTTP_TIMEOUT_MS: ${PUBLIC_CALENDAR_HTTP_TIMEOUT_MS:-}
   PUBLIC_CALENDAR_RETRY_ATTEMPTS: ${PUBLIC_CALENDAR_RETRY_ATTEMPTS:-}
@@ -78,9 +83,11 @@ x-backend-environment: &backend-environment
   PUBLIC_CALENDAR_MAX_OCCURRENCES_PER_EVENT: ${PUBLIC_CALENDAR_MAX_OCCURRENCES_PER_EVENT:-}
   PUBLIC_CALENDAR_MAX_SCANNED_OCCURRENCES: ${PUBLIC_CALENDAR_MAX_SCANNED_OCCURRENCES:-}
   PUBLIC_CALENDAR_MAX_TEXT_LENGTH: ${PUBLIC_CALENDAR_MAX_TEXT_LENGTH:-}
+  PUBLIC_CALENDAR_MAX_PARSE_MS: ${PUBLIC_CALENDAR_MAX_PARSE_MS:-}
   PUBLIC_CALENDAR_LOOKBACK_DAYS: ${PUBLIC_CALENDAR_LOOKBACK_DAYS:-}
   PUBLIC_CALENDAR_LOOKAHEAD_DAYS: ${PUBLIC_CALENDAR_LOOKAHEAD_DAYS:-}
   PUBLIC_CALENDAR_STALE_AFTER_MINUTES: ${PUBLIC_CALENDAR_STALE_AFTER_MINUTES:-}
+  PUBLIC_CALENDAR_REVOCATION_GRACE_HOURS: ${PUBLIC_CALENDAR_REVOCATION_GRACE_HOURS:-}
   PUBLIC_CALENDAR_FALLBACK_TIME_ZONE: ${PUBLIC_CALENDAR_FALLBACK_TIME_ZONE:-}
   PUBLIC_CALENDAR_USER_AGENT: ${PUBLIC_CALENDAR_USER_AGENT:-}
   PUBLIC_CALENDAR_API_MAX_CALENDARS: ${PUBLIC_CALENDAR_API_MAX_CALENDARS:-}
@@ -89,7 +96,7 @@ x-backend-environment: &backend-environment
 
 services:
   db:
-    image: ${POSTGRES_IMAGE:-postgres:16.16-alpine}
+    image: ${POSTGRES_IMAGE:-postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d}
     restart: ${RESTART_POLICY:-unless-stopped}
     environment:
       POSTGRES_USER: ${POSTGRES_ADMIN_USERNAME:-campus_admin}
@@ -107,17 +114,34 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    # Runs as the image's postgres user from the start (AGENTS.md §3), so no
+    # process in the container is root and it needs no capability at all. The
+    # entrypoint's root step only hands the data and socket directories to
+    # postgres; the named volume already belongs to it, from the image or
+    # from an earlier root start, and the socket tmpfs is world-writable.
+    # Verified with the pinned image on a fresh volume and on one first
+    # initialised the old way.
+    user: postgres
     security_opt:
       - no-new-privileges:true
+    # The root filesystem is read-only; Postgres writes only to its volume,
+    # its socket directory and /tmp.
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 200
+    tmpfs:
+      - /var/run/postgresql:size=1m,noexec,nosuid,nodev
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
     networks:
-      - campus_internal
+      - db_internal
     logging: *default-logging
 
   # Idempotently creates the two isolated, non-superuser application roles and
   # databases. Keeping this inside Compose removes the last runtime dependency
   # on a cloned repository or a separately copied init script.
   db-init:
-    image: ${POSTGRES_IMAGE:-postgres:16.16-alpine}
+    image: ${POSTGRES_IMAGE:-postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d}
     restart: 'no'
     user: postgres
     environment:
@@ -146,10 +170,11 @@ services:
         psql --set=ON_ERROR_STOP=1 \
           --set=cms_database="$$CMS_DATABASE_NAME" \
           --set=cms_username="$$CMS_DATABASE_USERNAME" \
-          --set=cms_password="$$CMS_DATABASE_PASSWORD" \
           --set=app_database="$$APP_DATABASE_NAME" \
           --set=app_username="$$APP_DATABASE_USERNAME" \
-          --set=app_password="$$APP_DATABASE_PASSWORD" <<'SQL'
+          --set=admin_database="$$PGDATABASE" <<'SQL'
+        \getenv cms_password CMS_DATABASE_PASSWORD
+        \getenv app_password APP_DATABASE_PASSWORD
         SELECT format(
           'CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD %L',
           :'cms_username', :'cms_password'
@@ -180,12 +205,16 @@ services:
         SELECT format('CREATE DATABASE %I OWNER %I', :'app_database', :'app_username')
         WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'app_database')
         \gexec
-        -- Nobody may connect by default; each role reaches only its own
-        -- database (AGENTS.md §2.3). Idempotent, so existing servers converge.
-        REVOKE CONNECT ON DATABASE :"cms_database" FROM PUBLIC;
-        REVOKE CONNECT ON DATABASE :"app_database" FROM PUBLIC;
+        -- Nobody may connect or create temporary tables by default; each role
+        -- reaches only its own database (AGENTS.md §2.3). Idempotent, so
+        -- existing servers converge.
+        REVOKE ALL ON DATABASE :"cms_database" FROM PUBLIC;
+        REVOKE ALL ON DATABASE :"app_database" FROM PUBLIC;
+        REVOKE ALL ON DATABASE :"admin_database" FROM PUBLIC;
+        REVOKE ALL ON DATABASE template1 FROM PUBLIC;
         GRANT CONNECT ON DATABASE :"cms_database" TO :"cms_username";
         GRANT CONNECT ON DATABASE :"app_database" TO :"app_username";
+        REVOKE ALL ON SCHEMA public FROM PUBLIC;
         SQL
         # Lock the public schema inside each database down to its owner.
         psql --set=ON_ERROR_STOP=1 --dbname="$$CMS_DATABASE_NAME" \
@@ -203,8 +232,14 @@ services:
         condition: service_healthy
     security_opt:
       - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
     networks:
-      - campus_internal
+      - db_internal
     logging: *default-logging
 
   cms:
@@ -240,10 +275,12 @@ services:
       ENCRYPTION_KEY: ${STRAPI_ENCRYPTION_KEY:?Set STRAPI_ENCRYPTION_KEY}
       STRAPI_DEFAULT_LOCALE: ${STRAPI_DEFAULT_LOCALE:-de}
       STRAPI_TELEMETRY_DISABLED: '${STRAPI_TELEMETRY_DISABLED:-true}'
-      SEED_DEMO_CONTENT: '${SEED_DEMO_CONTENT:-false}'
+      # Hardcoded off in server deployments so a misconfigured .env can never
+      # overwrite live editorial entries with demo placeholders.
+      SEED_DEMO_CONTENT: 'false'
       # Unset would mean the plugin default of 1 GB per file against a volume
       # with no quota; the editor role is the lower of the two roles.
-      UPLOAD_SIZE_LIMIT_BYTES: ${UPLOAD_SIZE_LIMIT_BYTES:-26214400}
+      UPLOAD_SIZE_LIMIT_BYTES: ${UPLOAD_SIZE_LIMIT_BYTES:-12582912}
     ports:
       - '${CMS_BIND_ADDRESS:-127.0.0.1}:${CMS_HOST_PORT:-3020}:${CMS_CONTAINER_PORT:-1337}'
     volumes:
@@ -265,8 +302,21 @@ services:
       start_period: 90s
     security_opt:
       - no-new-privileges:true
+    # Runs as `node` without any capability. Strapi writes only to the uploads
+    # volume, its scratch directory .tmp and /tmp (upload processing).
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 1024m
+    pids_limit: 200
+    tmpfs:
+      # Each upload lands here with Strapi's optimised copy and its formats,
+      # about three times the file: room for several 12 MiB photos at once.
+      # A tmpfs takes memory only for what it holds.
+      - /tmp:size=256m,mode=1777,noexec,nosuid,nodev
+      - /opt/app/.tmp:size=64m,uid=1000,gid=1000,mode=0700,noexec,nosuid,nodev
     networks:
       - campus_internal
+      - db_internal
     logging: *default-logging
 
   migrate:
@@ -284,8 +334,14 @@ services:
       disable: true
     security_opt:
       - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
     networks:
-      - campus_internal
+      - db_internal
     logging: *default-logging
 
   # Deliberate, one-off user-test dataset management. The fixed entrypoint
@@ -306,8 +362,14 @@ services:
       disable: true
     security_opt:
       - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
     networks:
-      - campus_internal
+      - db_internal
     logging: *default-logging
 
   api:
@@ -338,8 +400,17 @@ services:
       start_period: 20s
     security_opt:
       - no-new-privileges:true
+    # Runs as `node` without any capability on a read-only root filesystem;
+    # the image writes nothing under /opt/app at runtime.
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 200
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
     networks:
       - campus_internal
+      - db_internal
     logging: *default-logging
 
   worker:
@@ -358,13 +429,23 @@ services:
         condition: service_healthy
     security_opt:
       - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 200
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
     networks:
       - campus_internal
+      - db_internal
     logging: *default-logging
 
 networks:
   campus_internal:
     driver: bridge
+  db_internal:
+    driver: bridge
+    internal: true
 
 volumes:
   postgres_data:

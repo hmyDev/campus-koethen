@@ -32,6 +32,7 @@ function baseOptions(overrides: Partial<ParseOptions> = {}): ParseOptions {
     maxOccurrencesPerEvent: 750,
     maxScannedOccurrences: 250_000,
     maxTextLength: 2000,
+    maxParseMilliseconds: 10_000,
     ...overrides,
   };
 }
@@ -75,6 +76,86 @@ describe('parseIcsFeed — source event count', () => {
     const withoutUid = pastEvent.filter((line) => !line.startsWith('UID:'));
     const feed = parseIcsFeed(ics([...VCAL_OPEN, ...withoutUid, ...VCAL_CLOSE]), baseOptions());
     expect(feed.sourceEventCount).toBe(0);
+  });
+
+  it('skips an event without DTSTART instead of failing the whole feed', () => {
+    const withoutStart = [
+      'BEGIN:VEVENT',
+      'UID:evt-no-start',
+      'DTSTAMP:20260301T120000Z',
+      'SUMMARY:Beispieltermin ohne Beginn',
+      'END:VEVENT',
+    ];
+    const usable = [
+      'BEGIN:VEVENT',
+      'UID:evt-usable',
+      'DTSTAMP:20260301T120000Z',
+      'DTSTART:20260610T080000Z',
+      'DTEND:20260610T093000Z',
+      'SUMMARY:Gültiger Beispieltermin',
+      'END:VEVENT',
+    ];
+    const feed = parseIcsFeed(
+      ics([...VCAL_OPEN, ...withoutStart, ...usable, ...VCAL_CLOSE]),
+      baseOptions(),
+    );
+    expect(feed.events.map((event) => event.uid)).toEqual(['evt-usable']);
+    expect(feed.sourceEventCount).toBe(1);
+  });
+});
+
+describe('parseIcsFeed — a UID that cannot be stored', () => {
+  const event = (uid: string, summary: string): string[] => [
+    'BEGIN:VEVENT',
+    `UID:${uid}`,
+    'DTSTAMP:20260301T120000Z',
+    'DTSTART:20260610T080000Z',
+    'DTEND:20260610T093000Z',
+    `SUMMARY:${summary}`,
+    'END:VEVENT',
+  ];
+
+  // PostgreSQL refuses a NUL byte in text, and the unique index over the
+  // occurrence key refuses a key of several kilobytes. Either made the write
+  // of the WHOLE calendar fail, on every run, for one event of the feed.
+  it('skips an event whose UID holds a control character', () => {
+    const feed = parseIcsFeed(
+      ics([
+        ...VCAL_OPEN,
+        ...event('evt-with\u0000nul', 'Beispieltermin mit NUL'),
+        ...event('evt-usable', 'Gültiger Beispieltermin'),
+        ...VCAL_CLOSE,
+      ]),
+      baseOptions(),
+    );
+
+    expect(feed.events.map((entry) => entry.uid)).toEqual(['evt-usable']);
+    expect(feed.sourceEventCount).toBe(1);
+  });
+
+  it('skips an event whose UID is far longer than any real one', () => {
+    const feed = parseIcsFeed(
+      ics([
+        ...VCAL_OPEN,
+        ...event('x'.repeat(5000), 'Beispieltermin mit Riesen-UID'),
+        ...event('evt-usable', 'Gültiger Beispieltermin'),
+        ...VCAL_CLOSE,
+      ]),
+      baseOptions(),
+    );
+
+    expect(feed.events.map((entry) => entry.uid)).toEqual(['evt-usable']);
+    expect(feed.sourceEventCount).toBe(1);
+  });
+
+  it('keeps a UID at the length Google and RFC 7986 use', () => {
+    const uid = `${'a'.repeat(240)}@google.com`;
+    const feed = parseIcsFeed(
+      ics([...VCAL_OPEN, ...event(uid, 'Beispieltermin'), ...VCAL_CLOSE]),
+      baseOptions(),
+    );
+
+    expect(feed.events.map((entry) => entry.uid)).toEqual([uid]);
   });
 });
 
@@ -566,6 +647,68 @@ describe('parseIcs — recurrence', () => {
     expect(new Set(events.map((e) => e.occurrenceKey)).size).toBe(events.length);
   });
 
+  // The store keeps (calendar, occurrenceKey) unique and writes a whole sync
+  // in one transaction. One repeated key therefore failed every sync of the
+  // calendar until the feed changed — the stored events froze.
+  describe('never emits the same occurrence key twice', () => {
+    const juneWindow = baseOptions({
+      windowStart: new Date('2026-06-01T00:00:00.000Z'),
+      windowEnd: new Date('2026-06-30T00:00:00.000Z'),
+    });
+    const keysOf = (events: ParsedEvent[]): string[] => events.map((e) => e.occurrenceKey);
+
+    it('when an RDATE repeats a slot of the RRULE', () => {
+      const events = parseIcs(
+        ics([
+          ...VCAL_OPEN,
+          'BEGIN:VEVENT',
+          'UID:series-rdate',
+          'DTSTAMP:20260301T120000Z',
+          'DTSTART:20260601T080000Z',
+          'DTEND:20260601T090000Z',
+          'RRULE:FREQ=WEEKLY;COUNT=3',
+          'RDATE:20260608T080000Z',
+          'SUMMARY:Serie mit RDATE',
+          'END:VEVENT',
+          ...VCAL_CLOSE,
+        ]),
+        juneWindow,
+      );
+
+      expect(keysOf(events)).toEqual([
+        'series-rdate::2026-06-01T08:00:00.000Z',
+        'series-rdate::2026-06-08T08:00:00.000Z',
+        'series-rdate::2026-06-15T08:00:00.000Z',
+      ]);
+    });
+
+    it('when two overrides without a master name the same slot', () => {
+      const override = (summary: string): string[] => [
+        'BEGIN:VEVENT',
+        'UID:orphan-series',
+        'RECURRENCE-ID:20260608T080000Z',
+        'DTSTAMP:20260301T120000Z',
+        'DTSTART:20260608T100000Z',
+        'DTEND:20260608T110000Z',
+        `SUMMARY:${summary}`,
+        'END:VEVENT',
+      ];
+      const events = parseIcs(
+        ics([
+          ...VCAL_OPEN,
+          ...override('Erste Fassung'),
+          ...override('Zweite Fassung'),
+          ...VCAL_CLOSE,
+        ]),
+        juneWindow,
+      );
+
+      expect(keysOf(events)).toEqual(['orphan-series::2026-06-08T08:00:00.000Z']);
+      // The later component wins, as it does for overrides of a master.
+      expect(first(events).title).toBe('Zweite Fassung');
+    });
+  });
+
   it('marks a cancelled whole event', () => {
     const events = parseIcs(
       ics([
@@ -939,6 +1082,42 @@ describe('parseIcs — resource limits', () => {
       ),
     ).toThrow(IcsParseError);
   });
+  // ical.js tests candidate dates inside ONE iterator step until the rule's
+  // filters match. No date matches these, so the step never ends and no count
+  // of occurrences or steps is ever reached: a single calendar editor could
+  // stall every job of the worker for good.
+  it.each([
+    'FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30;COUNT=3',
+    'FREQ=DAILY;BYMONTH=4;BYMONTHDAY=31',
+    'FREQ=HOURLY;BYMONTH=4;BYMONTHDAY=31',
+  ])('stops a rule no date satisfies at the time limit: %s', (rule) => {
+    const started = Date.now();
+    let thrown: unknown;
+    try {
+      parseIcs(
+        ics([
+          ...VCAL_OPEN,
+          'BEGIN:VEVENT',
+          'UID:evt-impossible',
+          'DTSTAMP:20260301T120000Z',
+          'DTSTART:20260101T100000Z',
+          'DTEND:20260101T110000Z',
+          `RRULE:${rule}`,
+          'SUMMARY:Nie',
+          'END:VEVENT',
+          ...VCAL_CLOSE,
+        ]),
+        baseOptions({ maxParseMilliseconds: 200 }),
+      );
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(IcsParseError);
+    expect((thrown as IcsParseError).kind).toBe('recurrenceLimitExceeded');
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   it('expands a long-running weekly series that started years before the window', () => {
     // The iterator always starts at DTSTART. Occurrences BEFORE the window are
     // skipped, not charged against the per-event budget — otherwise an ordinary
@@ -1022,5 +1201,201 @@ describe('parseIcs — resource limits', () => {
         baseOptions({ maxScannedOccurrences: 5_000 }),
       ),
     ).toThrow(IcsParseError);
+  });
+});
+
+describe('parseIcs — malformed properties, inverted intervals, and RDATE-only series', () => {
+  it.each([
+    ['non-time DTEND', ['DTEND;VALUE=TEXT:not-a-date']],
+    ['non-duration DURATION', ['DURATION;VALUE=TEXT:not-a-duration']],
+    ['non-time EXDATE', ['RRULE:FREQ=DAILY;COUNT=2', 'EXDATE;VALUE=TEXT:bad']],
+    ['non-time RECURRENCE-ID', ['RECURRENCE-ID;VALUE=TEXT:bad']],
+  ])('classifies %s as IcsParseError(invalidCalendar)', (_label, extra) => {
+    let thrown: unknown;
+    try {
+      parseIcs(
+        ics([
+          ...VCAL_OPEN,
+          'BEGIN:VEVENT',
+          'UID:evt-malformed',
+          'DTSTAMP:20260301T120000Z',
+          'DTSTART:20260610T080000Z',
+          ...extra,
+          'SUMMARY:Fehlerhafter Termin',
+          'END:VEVENT',
+          ...VCAL_CLOSE,
+        ]),
+        baseOptions(),
+      );
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(IcsParseError);
+    expect((thrown as IcsParseError).kind).toBe('invalidCalendar');
+  });
+
+  it('skips an event whose DTEND precedes DTSTART while keeping zero-duration and valid events', () => {
+    const events = parseIcs(
+      ics([
+        ...VCAL_OPEN,
+        'BEGIN:VEVENT',
+        'UID:evt-inverted',
+        'DTSTAMP:20260301T120000Z',
+        'DTSTART:20260610T100000Z',
+        'DTEND:20260610T080000Z',
+        'SUMMARY:Rückwärts',
+        'END:VEVENT',
+        'BEGIN:VEVENT',
+        'UID:evt-instant',
+        'DTSTAMP:20260301T120000Z',
+        'DTSTART:20260610T120000Z',
+        'DTEND:20260610T120000Z',
+        'SUMMARY:Punkttermin',
+        'END:VEVENT',
+        ...VCAL_CLOSE,
+      ]),
+      baseOptions(),
+    );
+
+    expect(events.map((event) => event.uid)).toEqual(['evt-instant']);
+  });
+
+  it('includes DTSTART for an RDATE-only recurring event unless excluded by EXDATE', () => {
+    const events = parseIcs(
+      ics([
+        ...VCAL_OPEN,
+        'BEGIN:VEVENT',
+        'UID:evt-rdate-only',
+        'DTSTAMP:20260301T120000Z',
+        'DTSTART:20260601T080000Z',
+        'DTEND:20260601T090000Z',
+        'RDATE:20260608T080000Z,20260615T080000Z',
+        'SUMMARY:RDATE-Serie',
+        'END:VEVENT',
+        ...VCAL_CLOSE,
+      ]),
+      baseOptions({
+        windowStart: new Date('2026-06-01T00:00:00.000Z'),
+        windowEnd: new Date('2026-06-30T00:00:00.000Z'),
+      }),
+    );
+
+    expect(events.map((event) => event.start.toISOString())).toEqual([
+      '2026-06-01T08:00:00.000Z',
+      '2026-06-08T08:00:00.000Z',
+      '2026-06-15T08:00:00.000Z',
+    ]);
+
+    const excluded = parseIcs(
+      ics([
+        ...VCAL_OPEN,
+        'BEGIN:VEVENT',
+        'UID:evt-rdate-excluded',
+        'DTSTAMP:20260301T120000Z',
+        'DTSTART:20260601T080000Z',
+        'DTEND:20260601T090000Z',
+        'RDATE:20260608T080000Z',
+        'EXDATE:20260601T080000Z',
+        'SUMMARY:RDATE ohne DTSTART',
+        'END:VEVENT',
+        ...VCAL_CLOSE,
+      ]),
+      baseOptions({
+        windowStart: new Date('2026-06-01T00:00:00.000Z'),
+        windowEnd: new Date('2026-06-30T00:00:00.000Z'),
+      }),
+    );
+
+    expect(excluded.map((event) => event.start.toISOString())).toEqual([
+      '2026-06-08T08:00:00.000Z',
+    ]);
+  });
+
+  it('keeps valid mixed floating/UTC intervals and drops genuinely inverted ones', () => {
+    const valid = parseIcs(
+      ics([
+        ...VCAL_OPEN,
+        'BEGIN:VEVENT',
+        'UID:evt-mixed-valid',
+        'DTSTAMP:20260301T120000Z',
+        // 10:00 floating Europe/Berlin (CEST) = 08:00Z, ends 09:00Z (1h duration).
+        'DTSTART:20260720T100000',
+        'DTEND:20260720T090000Z',
+        'SUMMARY:Gemischt gültig',
+        'END:VEVENT',
+        ...VCAL_CLOSE,
+      ]),
+      baseOptions({
+        windowStart: new Date('2026-07-01T00:00:00.000Z'),
+        windowEnd: new Date('2026-07-31T00:00:00.000Z'),
+      }),
+    );
+    expect(valid).toHaveLength(1);
+    expect(valid[0]!.start.toISOString()).toBe('2026-07-20T08:00:00.000Z');
+    expect(valid[0]!.end.toISOString()).toBe('2026-07-20T09:00:00.000Z');
+
+    const inverted = parseIcs(
+      ics([
+        ...VCAL_OPEN,
+        'BEGIN:VEVENT',
+        'UID:evt-mixed-inverted',
+        'DTSTAMP:20260301T120000Z',
+        // Starts 10:00Z, ends 11:00 Berlin CEST = 09:00Z (inverted by 1 hour).
+        'DTSTART:20260720T100000Z',
+        'DTEND:20260720T110000',
+        'SUMMARY:Gemischt invertiert',
+        'END:VEVENT',
+        ...VCAL_CLOSE,
+      ]),
+      baseOptions({
+        windowStart: new Date('2026-07-01T00:00:00.000Z'),
+        windowEnd: new Date('2026-07-31T00:00:00.000Z'),
+      }),
+    );
+    expect(inverted).toHaveLength(0);
+  });
+
+  it('drops out-of-range or negative SEQUENCE values that exceed PostgreSQL INT4', () => {
+    const events = parseIcs(
+      ics([
+        ...VCAL_OPEN,
+        'BEGIN:VEVENT',
+        'UID:evt-seq-overflow',
+        'DTSTAMP:20260301T120000Z',
+        'DTSTART:20260720T080000Z',
+        'DTEND:20260720T090000Z',
+        'SEQUENCE:202612091200',
+        'SUMMARY:Timestamp-Sequenz',
+        'END:VEVENT',
+        'BEGIN:VEVENT',
+        'UID:evt-seq-negative',
+        'DTSTAMP:20260301T120000Z',
+        'DTSTART:20260720T100000Z',
+        'DTEND:20260720T110000Z',
+        'SEQUENCE:-5',
+        'SUMMARY:Negative Sequenz',
+        'END:VEVENT',
+        'BEGIN:VEVENT',
+        'UID:evt-seq-valid',
+        'DTSTAMP:20260301T120000Z',
+        'DTSTART:20260720T120000Z',
+        'DTEND:20260720T130000Z',
+        'SEQUENCE:4',
+        'SUMMARY:Gültige Sequenz',
+        'END:VEVENT',
+        ...VCAL_CLOSE,
+      ]),
+      baseOptions({
+        windowStart: new Date('2026-07-01T00:00:00.000Z'),
+        windowEnd: new Date('2026-07-31T00:00:00.000Z'),
+      }),
+    );
+
+    expect(events.map((e) => [e.uid, e.sequence])).toEqual([
+      ['evt-seq-overflow', null],
+      ['evt-seq-negative', null],
+      ['evt-seq-valid', 4],
+    ]);
   });
 });

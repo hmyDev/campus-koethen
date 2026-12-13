@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 /// Dart-side hot-path baseline for the mobile client.
@@ -450,9 +450,9 @@ void main() {
     // Both must place entries in the same lanes, or the probe is measuring a
     // different algorithm and its number means nothing.
     for (final List<CalendarEntry> day in week) {
-      final List<int> reference = WeekLayout.placeDay(
-        day,
-      ).map((PlacedEntry p) => p.lane).toList();
+      final List<int> reference = WeekLayout.placeDay(day)
+          .map((PlacedEntry p) => p.lane)
+          .toList();
       expect(_placeDayPrecomputed(day), reference);
     }
   });

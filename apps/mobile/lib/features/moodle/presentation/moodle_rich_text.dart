@@ -1,21 +1,25 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:html/dom.dart' as dom;
-import 'package:html/parser.dart' as html;
 
+import '../../../core/images/bounded_image.dart';
+import '../../../core/isolates/run_isolated.dart';
 import '../../../core/links/safe_link_launcher.dart';
 import '../../../core/locale/formatters.dart';
 import '../../../core/media/memory_audio_player.dart';
 import '../../../core/theme/app_dimensions.dart';
+import '../../../core/text/html_in_background.dart';
+import '../../../core/text/unbroken_runs.dart';
 import '../../../core/theme/app_icons.dart';
 import '../../../l10n/l10n.dart';
 import '../application/moodle_providers.dart';
@@ -27,7 +31,12 @@ import '../domain/moodle_profile.dart';
 
 /// Renders a restricted subset of untrusted Moodle HTML without executing it.
 /// Images from Moodle are fetched only when the user explicitly requests them.
-class MoodleRichText extends ConsumerWidget {
+///
+/// The HTML is parsed on the spot only when it is short and cheap to parse,
+/// otherwise in the background, its fallback shown meanwhile
+/// ([parseHtmlFragmentInline]). A long text is laid out a part at a time:
+/// the rest follows on request.
+class MoodleRichText extends ConsumerStatefulWidget {
   const MoodleRichText({
     required this.htmlSource,
     required this.fallback,
@@ -40,19 +49,154 @@ class MoodleRichText extends ConsumerWidget {
   final Uri? fileBaseUri;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MoodleRichText> createState() => _MoodleRichTextState();
+}
+
+/// A paragraph is closed at the next block once it holds this many spans,
+/// so that a long text becomes parts that can be laid out one by one.
+const int _spansPerParagraph = 200;
+
+/// How much is laid out at first, and with each request for more: spans of
+/// text, and one for each other block. An ordinary description stays far
+/// below it; a few thousand paragraphs take a moment each step.
+const int _spansPerStep = 2000;
+
+/// Maximum embedded Moodle images auto-fetched per rich-text document.
+/// Additional images stay unloaded until the user explicitly loads them.
+const int _maxAutoLoadedMoodleImages = 32;
+
+/// Maximum embedded Moodle images fetched in parallel across a session.
+const int _maxConcurrentMoodleImages = 3;
+
+final _moodleImageLoadQueueProvider = Provider<_MoodleImageLoadQueue>((
+  Ref ref,
+) {
+  ref.watch(moodleSessionGenerationProvider);
+  final queue = _MoodleImageLoadQueue(
+    maxConcurrent: _maxConcurrentMoodleImages,
+  );
+  ref.onDispose(queue.cancelPending);
+  return queue;
+});
+
+class _MoodleImageLoadQueue {
+  _MoodleImageLoadQueue({required this.maxConcurrent});
+
+  final int maxConcurrent;
+  int _active = 0;
+  final Queue<_ImageQueueWaiter> _waiters = Queue<_ImageQueueWaiter>();
+
+  Future<bool> acquire(MoodleDownloadCancel cancel) {
+    if (cancel.isCancelled) return Future<bool>.value(false);
+    if (_active < maxConcurrent) {
+      _active++;
+      return Future<bool>.value(true);
+    }
+    final waiter = _ImageQueueWaiter(cancel);
+    _waiters.addLast(waiter);
+    return waiter.completer.future;
+  }
+
+  void cancelWaiting(MoodleDownloadCancel cancel) {
+    _waiters.removeWhere((waiter) {
+      if (identical(waiter.cancel, cancel)) {
+        if (!waiter.completer.isCompleted) waiter.completer.complete(false);
+        return true;
+      }
+      return false;
+    });
+  }
+
+  void release() {
+    while (_waiters.isNotEmpty) {
+      final waiter = _waiters.removeFirst();
+      if (!waiter.cancel.isCancelled && !waiter.completer.isCompleted) {
+        waiter.completer.complete(true);
+        return;
+      }
+      if (!waiter.completer.isCompleted) waiter.completer.complete(false);
+    }
+    if (_active > 0) _active--;
+  }
+
+  void cancelPending() {
+    while (_waiters.isNotEmpty) {
+      final waiter = _waiters.removeFirst();
+      if (!waiter.completer.isCompleted) waiter.completer.complete(false);
+    }
+  }
+}
+
+class _ImageQueueWaiter {
+  _ImageQueueWaiter(this.cancel);
+  final MoodleDownloadCancel cancel;
+  final Completer<bool> completer = Completer<bool>();
+}
+
+class _MoodleRichTextState extends ConsumerState<MoodleRichText> {
+  /// How many steps of [_spansPerStep] the reader has asked for.
+  int _steps = 1;
+
+  /// The source found too costly to parse on the spot, which is not tried
+  /// there again while its background parse runs.
+  String? _deferred;
+
+  String? get htmlSource => widget.htmlSource;
+  String get fallback => widget.fallback;
+  Uri? get fileBaseUri => widget.fileBaseUri;
+
+  @override
+  void didUpdateWidget(covariant MoodleRichText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.htmlSource != oldWidget.htmlSource) _steps = 1;
+  }
+
+  /// [source] parsed, or `null` when it is to be shown as text — for now,
+  /// while it is parsed in the background, or for good.
+  dom.DocumentFragment? _fragmentOf(String source) {
+    final MoodleParsedHtml parsed = ref.watch(moodleParsedHtmlProvider);
+    if (parsed.contains(source)) return parsed.lookup(source);
+    if (_deferred != source) {
+      if (parseHtmlFragmentInline(source) case (
+        tree: final dom.DocumentFragment? fragment,
+      )) {
+        return parsed.remember(source, fragment);
+      }
+      _deferred = source;
+    }
+    return ref.watch(_parsedInBackground(source)).value;
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final String? source = htmlSource;
-    if (source == null || source.isEmpty) return Text(fallback);
-    final dom.DocumentFragment fragment = html.parseFragment(source);
+    if (source == null || source.isEmpty) {
+      return Text(breakUnbrokenRuns(fallback));
+    }
+    final dom.DocumentFragment? fragment = _fragmentOf(source);
+    if (fragment == null) return Text(breakUnbrokenRuns(fallback));
     final List<InlineSpan> spans = <InlineSpan>[];
     final List<Widget> blocks = <Widget>[];
+    // What laying out each of [blocks] costs, counted in spans.
+    final List<int> weights = <int>[];
     final Set<String> links = <String>{};
     bool blockedLinks = false;
     int imageIndex = 0;
     final generation = ref.watch(moodleSessionGenerationProvider);
+    // Cuts runs too long to lay out, counted across a paragraph's spans.
+    final UnbrokenRunBreaker runs = UnbrokenRunBreaker();
+    void addBlock(Widget block, [int weight = 1]) {
+      blocks.add(block);
+      weights.add(weight);
+    }
+
     void flushText() {
+      runs.reset();
       if (spans.isEmpty) return;
-      blocks.add(Text.rich(TextSpan(children: List<InlineSpan>.of(spans))));
+      addBlock(
+        Text.rich(TextSpan(children: List<InlineSpan>.of(spans))),
+        spans.length,
+      );
       spans.clear();
     }
 
@@ -65,9 +209,11 @@ class MoodleRichText extends ConsumerWidget {
       if (node is dom.Text) {
         spans.add(
           TextSpan(
-            text: preDepth > 0
-                ? node.text
-                : node.text.replaceAll(RegExp(r'[\t\r\n ]+'), ' '),
+            text: runs.apply(
+              preDepth > 0
+                  ? node.text
+                  : node.text.replaceAll(RegExp(r'[\t\r\n ]+'), ' '),
+            ),
             style: style,
           ),
         );
@@ -93,7 +239,7 @@ class MoodleRichText extends ConsumerWidget {
         final target = raw == null ? null : _safeLink(raw);
         if (target != null) links.add(target.toString());
         flushText();
-        blocks.add(Text(context.l10n.moodleEmbedUnsupported));
+        addBlock(Text(context.l10n.moodleEmbedUnsupported));
         return;
       }
       if (tag == 'audio') {
@@ -110,9 +256,9 @@ class MoodleRichText extends ConsumerWidget {
         }
         flushText();
         if (uri == null) {
-          blocks.add(Text(context.l10n.moodleAudioUnavailable));
+          addBlock(Text(context.l10n.moodleAudioUnavailable));
         } else {
-          blocks.add(
+          addBlock(
             _MoodleEmbeddedAudio(
               key: ValueKey((generation, imageIndex++, uri.toString())),
               uri: uri,
@@ -138,14 +284,15 @@ class MoodleRichText extends ConsumerWidget {
         final alt = (node.attributes['alt'] ?? '').trim();
         flushText();
         if (uri == null || imageIndex >= 5000) {
-          if (alt.isNotEmpty) blocks.add(Text(alt));
-          blocks.add(Text(context.l10n.moodleImageUnavailable));
+          if (alt.isNotEmpty) addBlock(Text(alt));
+          addBlock(Text(context.l10n.moodleImageUnavailable));
         } else {
-          blocks.add(
+          addBlock(
             _MoodleEmbeddedImage(
               key: ValueKey((generation, imageIndex, uri.toString())),
               uri: uri,
               alt: alt,
+              autoLoad: imageIndex < _maxAutoLoadedMoodleImages,
             ),
           );
           imageIndex++;
@@ -178,7 +325,12 @@ class MoodleRichText extends ConsumerWidget {
         'blockquote',
         'pre',
       }.contains(tag);
-      if (block && spans.isNotEmpty) spans.add(const TextSpan(text: '\n'));
+      if (block && spans.length >= _spansPerParagraph) {
+        // A new paragraph starts on a line of its own.
+        flushText();
+      } else if (block && spans.isNotEmpty) {
+        spans.add(const TextSpan(text: '\n'));
+      }
       if (tag == 'li') {
         final int? number = listCounters.isEmpty ? null : listCounters.last;
         if (number != null) listCounters[listCounters.length - 1] = number + 1;
@@ -229,10 +381,24 @@ class MoodleRichText extends ConsumerWidget {
       visit(node, const TextStyle());
     }
     flushText();
+    int shown = 0;
+    for (int budget = _steps * _spansPerStep; shown < blocks.length; shown++) {
+      budget -= weights[shown];
+      if (budget < 0 && shown > 0) break;
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        ...blocks,
+        ...blocks.take(shown),
+        if (shown < blocks.length)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              onPressed: () => setState(() => _steps++),
+              icon: const Icon(AppIcons.keyboard_arrow_down),
+              label: Text(context.l10n.moodleContentShowMore),
+            ),
+          ),
         if (links.isNotEmpty) ...<Widget>[
           const SizedBox(height: AppSpacing.xs),
           Text(
@@ -270,6 +436,66 @@ class MoodleRichText extends ConsumerWidget {
   }
 }
 
+/// [source] parsed in a background isolate, or `null` when it is to be shown
+/// as text — also when that takes longer than [htmlParseTimeLimit]. Kept
+/// with the fragments parsed last ([moodleParsedHtmlProvider]), which the
+/// next build reads; one that could not be parsed in time is not, and is
+/// tried again when it is next shown.
+final _parsedInBackground = FutureProvider.autoDispose
+    .family<dom.DocumentFragment?, String>((Ref ref, String source) async {
+      final MoodleParsedHtml parsed = ref.watch(moodleParsedHtmlProvider);
+      try {
+        return parsed.remember(
+          source,
+          await parseHtmlFragmentInBackground(source, wholeHtmlFragment),
+        );
+      } on IsolatedWorkFailed {
+        return null;
+      }
+    });
+
+/// The fragments of Moodle HTML parsed last, by source: a rebuild walks the
+/// tree again but does not parse it again. The walk only reads them.
+class MoodleParsedHtml {
+  static const int _capacity = 16;
+
+  final LinkedHashMap<String, dom.DocumentFragment?> _bySource =
+      LinkedHashMap<String, dom.DocumentFragment?>();
+
+  int get length => _bySource.length;
+
+  bool contains(String source) => _bySource.containsKey(source);
+
+  /// The fragment of [source], `null` for one shown as text.
+  dom.DocumentFragment? lookup(String source) {
+    // Most recently used last.
+    final dom.DocumentFragment? fragment = _bySource.remove(source);
+    return _bySource[source] = fragment;
+  }
+
+  dom.DocumentFragment? remember(
+    String source,
+    dom.DocumentFragment? fragment,
+  ) {
+    _bySource.remove(source);
+    if (_bySource.length >= _capacity) _bySource.remove(_bySource.keys.first);
+    return _bySource[source] = fragment;
+  }
+
+  void clear() => _bySource.clear();
+}
+
+/// The Moodle HTML parsed last ([MoodleParsedHtml]). Course content does not
+/// outlive its session in memory: the fragments go when Moodle signs out or
+/// another account signs in.
+final Provider<MoodleParsedHtml> moodleParsedHtmlProvider =
+    Provider<MoodleParsedHtml>((Ref ref) {
+      ref.watch(moodleSessionGenerationProvider);
+      final MoodleParsedHtml parsed = MoodleParsedHtml();
+      ref.onDispose(parsed.clear);
+      return parsed;
+    });
+
 class _MoodleEmbeddedAudio extends ConsumerStatefulWidget {
   const _MoodleEmbeddedAudio({required this.uri, super.key});
   final Uri uri;
@@ -280,6 +506,7 @@ class _MoodleEmbeddedAudio extends ConsumerStatefulWidget {
 
 class _MoodleEmbeddedAudioState extends ConsumerState<_MoodleEmbeddedAudio> {
   final _player = MemoryAudioPlayer(sessionId: UniqueKey().toString());
+  StreamSubscription<void>? _finishedSub;
   MoodleDownloadCancel? _cancel;
   Uint8List? _bytes;
   bool _busy = false;
@@ -288,24 +515,30 @@ class _MoodleEmbeddedAudioState extends ConsumerState<_MoodleEmbeddedAudio> {
   bool _failed = false;
 
   @override
+  void initState() {
+    super.initState();
+    _finishedSub = _player.finished.listen((_) {
+      if (mounted && _playing) {
+        setState(() => _playing = false);
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    unawaited(_finishedSub?.cancel());
     _cancel?.cancel();
     unawaited(_player.stop().catchError((Object _) {}));
     super.dispose();
   }
 
-  /// The native player holds one audio at a time and reports no end of
-  /// playback. When it no longer knows this widget's session — another audio
-  /// took over, or this one has finished — a pause or resume fails. The bytes
-  /// are still in memory, so the audio starts again from the beginning instead
-  /// of showing an error and downloading the file a second time.
-  Future<void> _controlOrReplay(
-    Future<void> Function() control, {
-    required bool playing,
-  }) async {
+  /// The native player holds one audio at a time. When resuming fails because
+  /// another audio took over or playback already ended, the bytes are still in
+  /// memory, so replay from the beginning without downloading a second time.
+  Future<void> _resumeOrReplay() async {
     try {
-      await control();
-      _playing = playing;
+      await _player.resume();
+      _playing = true;
     } on PlatformException {
       final bytes = _bytes;
       if (bytes == null) rethrow;
@@ -342,9 +575,14 @@ class _MoodleEmbeddedAudioState extends ConsumerState<_MoodleEmbeddedAudio> {
         _loaded = true;
         _playing = true;
       } else if (_playing) {
-        await _controlOrReplay(_player.pause, playing: false);
+        try {
+          await _player.pause();
+        } on PlatformException {
+          // Already finished or superseded by another player: stay paused.
+        }
+        _playing = false;
       } else {
-        await _controlOrReplay(_player.resume, playing: true);
+        await _resumeOrReplay();
       }
     } catch (_) {
       if (mounted) {
@@ -382,9 +620,15 @@ class _MoodleEmbeddedAudioState extends ConsumerState<_MoodleEmbeddedAudio> {
 }
 
 class _MoodleEmbeddedImage extends ConsumerStatefulWidget {
-  const _MoodleEmbeddedImage({required this.uri, required this.alt, super.key});
+  const _MoodleEmbeddedImage({
+    required this.uri,
+    required this.alt,
+    this.autoLoad = true,
+    super.key,
+  });
   final Uri uri;
   final String alt;
+  final bool autoLoad;
 
   @override
   ConsumerState<_MoodleEmbeddedImage> createState() =>
@@ -393,6 +637,7 @@ class _MoodleEmbeddedImage extends ConsumerStatefulWidget {
 
 class _MoodleEmbeddedImageState extends ConsumerState<_MoodleEmbeddedImage> {
   MoodleDownloadCancel? _cancel;
+  _MoodleImageLoadQueue? _queue;
   ImageProvider<Object>? _image;
   String? _svg;
   DateTime? _offlineAt;
@@ -402,12 +647,18 @@ class _MoodleEmbeddedImageState extends ConsumerState<_MoodleEmbeddedImage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    if (widget.autoLoad) {
+      unawaited(_load());
+    }
   }
 
   @override
   void dispose() {
-    _cancel?.cancel();
+    final cancel = _cancel;
+    if (cancel != null) {
+      cancel.cancel();
+      _queue?.cancelWaiting(cancel);
+    }
     _image?.evict();
     super.dispose();
   }
@@ -415,11 +666,24 @@ class _MoodleEmbeddedImageState extends ConsumerState<_MoodleEmbeddedImage> {
   Future<void> _load() async {
     if (_loading) return;
     final cancel = MoodleDownloadCancel();
+    final queue = ref.read(_moodleImageLoadQueueProvider);
+    _queue = queue;
     setState(() {
       _loading = true;
       _failed = false;
       _cancel = cancel;
     });
+    final bool acquired = await queue.acquire(cancel);
+    if (!acquired || !mounted || cancel.isCancelled) {
+      if (acquired) queue.release();
+      if (mounted && identical(_cancel, cancel)) {
+        setState(() {
+          _loading = false;
+          _cancel = null;
+        });
+      }
+      return;
+    }
     try {
       final document = await ref
           .read(moodleRepositoryProvider)
@@ -438,11 +702,15 @@ class _MoodleEmbeddedImageState extends ConsumerState<_MoodleEmbeddedImage> {
           _svg = utf8.decode(document.document.bytes);
         } else {
           _svg = null;
-          _image = ResizeImage(
-            MemoryImage(document.document.bytes),
-            width: 1200,
-            height: 1200,
-            policy: ResizeImagePolicy.fit,
+          // Scaled to 1200 only after decoding whole: refused first when
+          // the whole is more than a picture may decode into.
+          _image = BoundedImage(
+            ResizeImage(
+              MemoryImage(document.document.bytes),
+              width: 1200,
+              height: 1200,
+              policy: ResizeImagePolicy.fit,
+            ),
           );
         }
         _offlineAt = document.isOffline ? document.fetchedAt : null;
@@ -466,6 +734,7 @@ class _MoodleEmbeddedImageState extends ConsumerState<_MoodleEmbeddedImage> {
     } catch (_) {
       if (mounted && !cancel.isCancelled) setState(() => _failed = true);
     } finally {
+      queue.release();
       if (mounted && !cancel.isCancelled) {
         setState(() {
           _loading = false;
@@ -535,7 +804,7 @@ class _MoodleEmbeddedImageState extends ConsumerState<_MoodleEmbeddedImage> {
             label: l10n.commonLoadingSemanticLabel,
             child: const CircularProgressIndicator(),
           )
-        else if (_failed)
+        else if (_failed || !widget.autoLoad)
           TextButton.icon(
             onPressed: _load,
             icon: const Icon(AppIcons.refresh),
@@ -671,5 +940,6 @@ Uri? _safeLink(String raw) {
       return null;
     }
   }
+  if (!SafeLinkLauncher.isAllowed(uri.toString())) return null;
   return uri;
 }

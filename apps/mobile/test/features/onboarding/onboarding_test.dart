@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -33,7 +33,7 @@ import 'package:campus_koethen/features/university_account/domain/university_ide
 import 'package:campus_koethen/features/university_account/domain/university_identity_store.dart';
 import 'package:campus_koethen/l10n/l10n.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
@@ -157,9 +157,8 @@ Future<ProviderContainer> pumpApp(
       ),
       for (final MapEntry<DirectService, UniversityServiceAdapter> entry
           in serviceAdapters.entries)
-        universityServiceAdapterProvider(
-          entry.key,
-        ).overrideWithValue(entry.value),
+        universityServiceAdapterProvider(entry.key)
+            .overrideWithValue(entry.value),
       ...additionalOverrides,
     ],
   );
@@ -236,7 +235,7 @@ void main() {
     // A project rule, not a footnote: the app must never look official.
     expect(
       find.textContaining(
-        'Campus Köthen ist keine offizielle App der Hochschule Anhalt.',
+        'Campi Anhalt ist keine offizielle App der Hochschule Anhalt.',
       ),
       findsOneWidget,
     );
@@ -525,6 +524,8 @@ void main() {
         find.byKey(const ValueKey<String>('onboarding-university-password')),
         'secret-password',
       );
+      await tester.ensureVisible(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
       await tester.tap(find.byType(CheckboxListTile));
       await tester.pumpAndSettle();
       expect(identityStore.value, isNull, reason: 'not validated yet');
@@ -622,6 +623,8 @@ void main() {
       find.byKey(const ValueKey<String>('onboarding-university-password')),
       'secret-password',
     );
+    await tester.ensureVisible(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
     await tester.tap(find.byType(CheckboxListTile));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Weiter'));
@@ -682,6 +685,8 @@ void main() {
         find.byKey(const ValueKey<String>('onboarding-university-password')),
         'secret-password',
       );
+      await tester.ensureVisible(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
       await tester.tap(find.byType(CheckboxListTile));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Weiter'));
@@ -739,12 +744,10 @@ void main() {
   );
 
   test('reuse consent explicitly covers secure storage and later use', () {
-    final String de = lookupAppLocalizations(
-      AppLocales.german,
-    ).universityAccountReuseConsent;
-    final String en = lookupAppLocalizations(
-      AppLocales.english,
-    ).universityAccountReuseConsent;
+    final String de = lookupAppLocalizations(AppLocales.german)
+        .universityAccountReuseConsent;
+    final String en = lookupAppLocalizations(AppLocales.english)
+        .universityAccountReuseConsent;
 
     expect(de, contains('sicheren Gerätespeicher'));
     expect(de, contains('später'));
@@ -881,9 +884,8 @@ void main() {
           supportedLocales: AppLocales.supported,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           builder: (BuildContext context, Widget? child) => MediaQuery(
-            data: MediaQuery.of(
-              context,
-            ).copyWith(textScaler: const TextScaler.linear(2)),
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
             child: child ?? const SizedBox.shrink(),
           ),
           routerConfig: container.read(appRouterProvider),

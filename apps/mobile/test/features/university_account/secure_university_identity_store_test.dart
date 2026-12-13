@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/university_account/data/secure_university_identity_store.dart';
@@ -38,6 +38,24 @@ void main() {
     await store.write(byUsername);
 
     expect(await store.read(), byUsername);
+  });
+
+  test('a legacy record that lost a field counts as nothing saved', () async {
+    // Left behind by an interrupted write or delete of the old four-key
+    // layout. Without a password there is nothing to sign in with; reporting
+    // the storage as broken instead locked the account screen for good.
+    final _ControlledStorage storage = _ControlledStorage(
+      values: <String, String>{'university.identity.identifier': 'student'},
+    );
+    final SecureUniversityIdentityStore store = SecureUniversityIdentityStore(
+      storage,
+    );
+
+    expect(await store.read(), isNull);
+
+    await store.write(_identity);
+    expect(await store.read(), _identity);
+    expect(storage.values.keys, <String>['university.identity.v2']);
   });
 
   test(

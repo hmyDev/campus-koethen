@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 /// Protects the app-wide decision to use only Tabler icons.
@@ -8,11 +8,12 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-List<File> _productionDartFiles() => Directory('lib')
-    .listSync(recursive: true)
-    .whereType<File>()
-    .where((File file) => file.path.endsWith('.dart'))
-    .toList(growable: false);
+List<File> _productionDartFiles() =>
+    Directory('lib')
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where((File file) => file.path.endsWith('.dart'))
+        .toList(growable: false);
 
 /// Forward-slash form of [File.path] — on Windows, `Directory.listSync`
 /// yields backslash paths, which never equal a hardcoded `lib/...` literal.

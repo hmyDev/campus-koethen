@@ -18,6 +18,9 @@ class MainActivity : FlutterActivity() {
     private var pendingScan: MethodChannel.Result? = null
     private var timeout: Runnable? = null
 
+    // Ignore arbitrary third-party Intent route extras; navigation starts at "/".
+    override fun getInitialRoute(): String = "/"
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "campus_koethen/mensa_card")
@@ -57,6 +60,7 @@ class MainActivity : FlutterActivity() {
         MailNotificationWork.isForeground = false
         BackgroundRefreshWork.isForeground = false
         moodleAudio?.stop()
+        voiceRecorder?.cancel()
         pendingScan?.let { finish(it, null, "cancelled") }
         super.onPause()
     }

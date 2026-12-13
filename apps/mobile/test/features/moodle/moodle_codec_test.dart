@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/moodle/data/moodle_codec.dart';
@@ -113,8 +113,7 @@ void main() {
         attachments: <MoodleFile>[
           MoodleFile(
             fileName: 'Skript.pdf',
-            fileUrl:
-                'https://moodle.hs-anhalt.de/webservice/pluginfile.php/42/mod_assign/introattachment/0/Skript.pdf',
+            fileUrl: 'https://moodle.hs-anhalt.de/webservice/pluginfile.php/42/mod_assign/introattachment/0/Skript.pdf',
             mimeType: 'application/pdf',
             fileSize: 2048,
           ),

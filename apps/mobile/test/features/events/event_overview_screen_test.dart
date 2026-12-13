@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -22,7 +22,7 @@ import 'package:campus_koethen/features/events/domain/saved_event_snapshot.dart'
 import 'package:campus_koethen/features/events/domain/unified_event.dart';
 import 'package:campus_koethen/features/events/presentation/event_overview_screen.dart';
 import 'package:campus_koethen/features/news/data/news_models.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
@@ -680,10 +680,10 @@ void main() {
       // Marked in text, not by colour alone.
       expect(find.text('Vergangen'), findsNWidgets(2));
       expect(find.text('Ältere ausblenden'), findsOneWidget);
-      // Earlier starts come first.
+      // Newest first: what just ended comes before what ended long ago.
       expect(
         tester.getTopLeft(find.text('Frühstück')).dy,
-        greaterThan(tester.getTopLeft(find.text('Vergangenes Sommerfest')).dy),
+        lessThan(tester.getTopLeft(find.text('Vergangenes Sommerfest')).dy),
       );
 
       await tester.tap(find.text('Ältere ausblenden'));

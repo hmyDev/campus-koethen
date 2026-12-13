@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
 
@@ -156,7 +156,9 @@ class ChannelPickerList extends ConsumerWidget {
             horizontal: context.metrics.screenPadding,
           ),
           child: Text(
-            l10n.newsChannelCountLabel(subscriptions.selectedSlugs.length),
+            l10n.newsChannelCountLabel(
+              subscriptions.selectedAmong(channels).length,
+            ),
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),

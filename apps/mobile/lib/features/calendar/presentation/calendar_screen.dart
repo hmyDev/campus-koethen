@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
 
@@ -144,21 +144,15 @@ List<Widget> _calendarHeader(
   );
   return <Widget>[
     switch (data.timetableState) {
-      CalendarTimetableState.hidden => banner(
-        l10n.calendarTimetableHidden,
-        tone: StatusTone.info,
-        icon: AppIcons.visibility_off_outlined,
-        action: OutlinedButton(
-          onPressed: () => showCalendarSourcesSheet(context, ref),
-          child: Text(l10n.calendarSourcesLabel),
-        ),
-      ),
       CalendarTimetableState.disabled => banner(
         l10n.timetableDisabledTitle,
         message: l10n.timetableDisabledMessage,
         icon: AppIcons.cloud_off_outlined,
       ),
-      CalendarTimetableState.needsGroup => const _GroupHint(),
+      CalendarTimetableState.needsGroup => _GroupHint(
+        hostContext: context,
+        hostRef: ref,
+      ),
       CalendarTimetableState.pending => banner(
         l10n.timetablePendingTitle,
         message: l10n.timetablePendingMessage,
@@ -168,6 +162,10 @@ List<Widget> _calendarHeader(
       CalendarTimetableState.unavailable => banner(
         l10n.calendarTimetableUnavailable,
       ),
+      // Hiding the timetable is the reader's own choice, not a problem to
+      // report: the selected sources action in the masthead already shows
+      // that not everything is visible.
+      CalendarTimetableState.hidden ||
       CalendarTimetableState.loading ||
       CalendarTimetableState.ready => const SizedBox.shrink(),
     },
@@ -250,11 +248,16 @@ class _ViewControls extends ConsumerWidget {
   }
 }
 
-class _GroupHint extends ConsumerWidget {
-  const _GroupHint();
+/// The hint disappears the moment a course is chosen, so the picker — and
+/// the opt-in that follows the choice — runs from the view that hosts it.
+class _GroupHint extends StatelessWidget {
+  const _GroupHint({required this.hostContext, required this.hostRef});
+
+  final BuildContext hostContext;
+  final WidgetRef hostRef;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final AppLocalizations l10n = context.l10n;
     final AppMetrics metrics = context.metrics;
     return Padding(
@@ -268,7 +271,7 @@ class _GroupHint extends ConsumerWidget {
         icon: AppIcons.schedule_outlined,
         title: l10n.calendarSelectGroupHint,
         action: FilledButton(
-          onPressed: () => showTimetableGroupPickerSheet(context, ref),
+          onPressed: () => showTimetableGroupPickerSheet(hostContext, hostRef),
           // Names the action, not the source: "Stundenplan" is what the
           // control above already says.
           child: Text(l10n.timetableGroupPickerTitle),

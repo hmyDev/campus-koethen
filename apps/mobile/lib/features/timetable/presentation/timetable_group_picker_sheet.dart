@@ -1,9 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/locale/locale_providers.dart';
@@ -119,6 +119,10 @@ class _TimetableGroupPickerListState
         final TimetableGroup? group = current?.groups
             .where((TimetableGroup candidate) => candidate.id == value)
             .firstOrNull;
+        // Read before the first await: the sheet can be swiped away while
+        // the group is written, and `ref` is unusable once it is gone. The
+        // choice was made either way and must still be saved.
+        final SettingsController settings = ref.read(settingsProvider.notifier);
         if (group != null) {
           await ref
               .read(timetableRepositoryProvider)
@@ -128,7 +132,7 @@ class _TimetableGroupPickerListState
                 meta: current!.meta,
               );
         }
-        await ref.read(settingsProvider.notifier).setTimetableGroup(value);
+        await settings.setTimetableGroup(value);
         if (mounted && widget.dismissOnSelection) await navigator.maybePop();
       },
       child: CustomScrollView(
@@ -157,6 +161,7 @@ class _TimetableGroupPickerListState
               ),
               child: TextField(
                 controller: _search,
+                autocorrect: false,
                 textInputAction: TextInputAction.search,
                 onChanged: _scheduleSearch,
                 decoration: InputDecoration(

@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- Die App ist ohne Netz funktionslos: sie lädt die Campus API und spricht
          für Mail, Noten, Moodle und Anträge direkt mit den offiziellen Anbietern.
          Ohne diese Zeile fehlt Release-Builds jede Netzwerkverbindung — die
@@ -10,6 +11,13 @@
     <!-- Requested when the user opens the contact-card QR scanner. -->
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <!-- The camera plugin requires `camera.any` and asks for external storage,
+         from which the manifest merger adds read access without an SDK limit.
+         The scanner needs neither: no camera is required to install the app,
+         and nothing is read from or written to shared storage. -->
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" tools:replace="android:required"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove"/>
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove"/>
     <!-- Only while the user records a chat voice message. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-feature android:name="android.hardware.nfc" android:required="false"/>
@@ -32,12 +40,13 @@
          Entscheidung auf Android (AGENTS.md §2). Der Preis ist der dokumentierte:
          Auf einem neuen Gerät müssen die Konten erneut eingerichtet werden. -->
     <application
-        android:label="Campus Köthen"
+        android:label="Campi Anhalt"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"
@@ -56,6 +65,11 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- The activity is exported, so any app can start it with a URI of its
+                 choosing, and Flutter would hand that URI's path to the router. The
+                 home-screen widget's launch is read from the intent by home_widget,
+                 so the router needs no URI from outside at all. -->
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

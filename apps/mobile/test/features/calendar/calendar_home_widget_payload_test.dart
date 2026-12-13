@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
@@ -141,5 +141,39 @@ void main() {
     expect(payload.events.first.title, hasLength(120));
     expect(payload.events.first.title, isNot(contains('\u0000')));
     expect(payload.locale, 'de');
+  });
+
+  test('never hands the native widget half of a character', () {
+    // Cut after 120 code units, a title ended on the first half of an emoji,
+    // which JSON carries as a lone `\ud83d`. The decoder of the iOS widget
+    // refuses such a payload whole, and the widget showed nothing at all.
+    final CalendarHomeWidgetPayload payload = buildCalendarHomeWidgetPayload(
+      entries: <CalendarEntry>[
+        entry(
+          'cut',
+          now.add(const Duration(hours: 1)),
+          title: '${'A' * 119}\u{1F600} Sprechstunde',
+          location: '${'B' * 119}\u{1F600}',
+        ),
+        entry(
+          'lone',
+          now.add(const Duration(hours: 2)),
+          title: 'Sprech\uD83Dstunde \uDE00\u{1F600}',
+          location: null,
+        ),
+      ],
+      now: now,
+      locale: 'de',
+      showDetails: true,
+    );
+
+    expect(payload.events.first.title, 'A' * 119);
+    expect(payload.events.first.location, 'B' * 119);
+    expect(payload.events.last.title, 'Sprechstunde \u{1F600}');
+    // The encoder writes a whole character as it is and escapes only a half.
+    expect(
+      jsonEncode(payload.toJson()),
+      isNot(contains(RegExp(r'\\ud[89a-f][0-9a-f]{2}', caseSensitive: false))),
+    );
   });
 }

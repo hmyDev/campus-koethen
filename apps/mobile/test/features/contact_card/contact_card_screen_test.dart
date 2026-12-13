@@ -1,9 +1,10 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:typed_data';
 
 import 'package:campus_koethen/core/cache/encrypted_box.dart';
+import 'package:campus_koethen/core/theme/app_icons.dart';
 import 'package:campus_koethen/core/theme/app_theme.dart';
 import 'package:campus_koethen/features/contact_card/contact_card.dart';
 import 'package:campus_koethen/features/contact_card/contact_card_providers.dart';
@@ -12,7 +13,7 @@ import 'package:campus_koethen/features/contact_card/contact_card_store.dart';
 import 'package:campus_koethen/features/contact_card/contact_image_service.dart';
 import 'package:campus_koethen/features/nextcloud/domain/nextcloud_contact_image.dart';
 import 'package:campus_koethen/l10n/l10n.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -61,6 +62,16 @@ void main() {
     expect(find.text('https://example.invalid/demo'), findsNothing);
     expect(find.text('Phone number'), findsNothing);
     expect(find.text('E-mail'), findsNothing);
+    // Sharing makes a QR code to scan, not a share sheet: its icon says so.
+    final share = find.ancestor(
+      of: find.text('Share card'),
+      matching: find.byType(FilledButton),
+    );
+    expect(
+      find.descendant(of: share, matching: find.byIcon(AppIcons.qr_code)),
+      findsOneWidget,
+    );
+    expect(find.byIcon(AppIcons.ios_share), findsNothing);
     await tester.ensureVisible(find.text('Edit card'));
     await tester.tap(find.text('Edit card'));
     await tester.pumpAndSettle();
@@ -441,9 +452,8 @@ Future<void> _openOverview(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
           child: child!,
         ),
         home: const ContactCardScreen(),

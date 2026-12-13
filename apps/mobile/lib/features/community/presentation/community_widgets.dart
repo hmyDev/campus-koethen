@@ -1,11 +1,12 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/images/bounded_image.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_dimensions.dart';
 import '../../../core/theme/app_icons.dart';
@@ -53,9 +54,8 @@ class CommunityRecommendedBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final AppColors colors = context.colors;
-    final TextStyle? style = Theme.of(
-      context,
-    ).textTheme.labelMedium?.copyWith(color: colors.onPrimaryContainer);
+    final TextStyle? style = Theme.of(context).textTheme.labelMedium
+        ?.copyWith(color: colors.onPrimaryContainer);
     return Semantics(
       label: context.l10n.communityRecommendedSemantics,
       excludeSemantics: true,
@@ -106,9 +106,8 @@ class CommunityMemberLabel extends StatelessWidget {
         Flexible(
           child: Text(
             context.l10n.communityAlreadyMember,
-            style: Theme.of(
-              context,
-            ).textTheme.labelMedium?.copyWith(color: colors.textSecondary),
+            style: Theme.of(context).textTheme.labelMedium
+                ?.copyWith(color: colors.textSecondary),
           ),
         ),
       ],
@@ -219,6 +218,11 @@ class ChatInitialsAvatar extends StatelessWidget {
   }
 }
 
+/// The most pixels a person's or group's picture may decode from: four
+/// megapixels, 2048 × 2048 — many times what a picture shown at a few dozen
+/// pixels needs.
+const int maxAvatarPixels = 1 << 22;
+
 /// The chat's picture as a circle: a group's custom picture, or in a
 /// direct chat the other person's Nextcloud profile picture (Talk serves it
 /// as the room avatar). Without one — while it loads, when there is none,
@@ -284,8 +288,15 @@ class TalkRoomAvatar extends ConsumerWidget {
     if (bytes == null) return fallback;
     return ExcludeSemantics(
       child: ClipOval(
-        child: Image.memory(
-          bytes,
+        child: Image(
+          // Decoded at the size it is shown, from at most [maxAvatarPixels]:
+          // anyone can set a group's picture, and every avatar in view is
+          // held in memory as decoded.
+          image: boundedMemoryImage(
+            bytes,
+            cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).ceil(),
+            maxPixels: maxAvatarPixels,
+          ),
           width: size,
           height: size,
           fit: BoxFit.cover,

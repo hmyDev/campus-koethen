@@ -1,9 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:campus_koethen/core/widgets/remote_image.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// One image, kept as the very same widget instance across pumps, so a
@@ -63,6 +63,64 @@ void main() {
         isTrue,
         reason: 'a text scale change must not rebuild the image',
       );
+    });
+
+    testWidgets('an unusable aspect ratio is treated as none', (
+      WidgetTester tester,
+    ) async {
+      // An image published with a width of 0 gave a ratio of 0: the frame
+      // asserted, and the decode height became infinite.
+      for (final double ratio in <double>[0, -1, double.infinity, double.nan]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: SizedBox(
+                  width: 300,
+                  child: RemoteImage(
+                    url: '/v1/media/uploads/artikel.png',
+                    aspectRatio: ratio,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        expect(tester.takeException(), isNull, reason: '$ratio');
+        expect(find.byType(AspectRatio), findsNothing, reason: '$ratio');
+        expect(_imageOf(tester).memCacheHeight, isNull, reason: '$ratio');
+      }
+    });
+
+    testWidgets('clamps extreme aspect ratios and decode dimensions', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(devicePixelRatio: 3),
+            child: const Scaffold(
+              body: Center(
+                child: SizedBox(
+                  width: 400,
+                  child: RemoteImage(
+                    url: '/v1/media/uploads/artikel.png',
+                    aspectRatio: 0.0001,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final AspectRatio box = tester.widget<AspectRatio>(
+        find.byType(AspectRatio),
+      );
+      expect(box.aspectRatio, greaterThanOrEqualTo(0.25));
+      expect(_imageOf(tester).memCacheWidth, lessThanOrEqualTo(4096));
+      expect(_imageOf(tester).memCacheHeight, lessThanOrEqualTo(4096));
     });
   });
 }

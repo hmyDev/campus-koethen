@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/prefs/key_value_store.dart';
@@ -39,9 +39,8 @@ void main() {
           .read(newsShowEndedEventsProvider(NewsFeedScopeKey.mainFeed).notifier)
           .toggle();
       expect(
-        containerWith(
-          store,
-        ).read(newsShowEndedEventsProvider(NewsFeedScopeKey.mainFeed)),
+        containerWith(store)
+            .read(newsShowEndedEventsProvider(NewsFeedScopeKey.mainFeed)),
         isFalse,
       );
     });

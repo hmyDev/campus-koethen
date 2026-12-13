@@ -1,8 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:campus_koethen/features/community/data/talk_http_client.dart';
@@ -19,6 +20,8 @@ import 'package:campus_koethen/features/community/domain/talk_user_status.dart';
 import 'package:campus_koethen/features/nextcloud/domain/nextcloud_account.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../support/paced_body.dart';
 
 // Synthetic demo credential — never a real account.
 const NextcloudCredential _credential = NextcloudCredential(
@@ -139,8 +142,134 @@ void main() {
         'https://cloud.hs-anhalt.de/ocs/v2.php/apps/files/api/v1/whatever',
         'https://cloud.hs-anhalt.de/index.php/apps/spreed',
         'https://cloud.hs-anhalt.de/ocs/v2.php/apps/spreed/api/v4/../../../../settings',
+        // Only the own account: never another user's provisioning record.
+        'https://cloud.hs-anhalt.de/ocs/v2.php/cloud/users/someone',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/cloud/users',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/cloud/capabilitiesx',
+        // Prefix boundary: sibling path names without a `/` separator stay closed.
+        'https://cloud.hs-anhalt.de/ocs/v2.php/core/autocomplete/getx',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/core/autocomplete/get/extra',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/apps/notifications/api/v2/notificationsx',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/apps/files_sharing/api/v1/sharesx',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/apps/files_sharing/api/v1/shares/123',
+        // Percent-encoded slash or backslash inside a path segment stays closed.
+        'https://cloud.hs-anhalt.de/ocs/v2.php/apps/spreed/api/v4/room/a%2Fb',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/apps/spreed/api/v4/room/a%5Cb',
       ]) {
         expect(talkAllows(Uri.parse(bad)), isFalse, reason: bad);
+      }
+      for (final String ok in <String>[
+        'https://cloud.hs-anhalt.de/ocs/v2.php/cloud/user?format=json',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/cloud/capabilities',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/core/autocomplete/get?search=demo',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/apps/notifications/api/v2/notifications',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/apps/notifications/api/v2/notifications/42',
+        'https://cloud.hs-anhalt.de/ocs/v2.php/apps/files_sharing/api/v1/shares',
+      ]) {
+        expect(talkAllows(Uri.parse(ok)), isTrue, reason: ok);
+      }
+    });
+
+    // WebDAV only below the account's own files (AGENTS.md §2), and only for
+    // a check that names that account at all.
+    test('WebDAV is allowed only below the own files', () {
+      const String own = 'demo-student';
+      for (final String ok in <String>[
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-student/Talk',
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-student/Talk/Demo.pdf',
+      ]) {
+        expect(talkAllows(Uri.parse(ok), ownUserId: own), isTrue, reason: ok);
+      }
+      for (final String bad in <String>[
+        // Another account's files.
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-other/Talk',
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-other/Dokumente/Demo.pdf',
+        // Names that only start like the own one.
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-student2/Talk',
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-student.demo/Talk',
+        // The own root itself, and above it.
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-student',
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-student/',
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/',
+        'https://cloud.hs-anhalt.de/remote.php/dav/files',
+        // Back out of the own files, spelled out or encoded.
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-student/../demo-other/Talk',
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-student/%2E%2E/demo-other/Talk',
+        'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-student%2F..%2Fdemo-other/Talk',
+        // Other WebDAV trees of the same account.
+        'https://cloud.hs-anhalt.de/remote.php/dav/trashbin/demo-student/trash',
+        'https://cloud.hs-anhalt.de/remote.php/dav/versions/demo-student/versions',
+        'https://cloud.hs-anhalt.de/remote.php/webdav/Talk',
+      ]) {
+        expect(
+          talkAllows(Uri.parse(bad), ownUserId: own),
+          isFalse,
+          reason: bad,
+        );
+      }
+    });
+
+    test('a check that names no account allows no WebDAV at all', () {
+      const String ownTalk =
+          'https://cloud.hs-anhalt.de/remote.php/dav/files/demo-student/Talk';
+      expect(talkAllows(Uri.parse(ownTalk)), isFalse);
+      expect(talkAllows(Uri.parse(ownTalk), ownUserId: ''), isFalse);
+    });
+
+    test('a missing Talk folder is created in the own files', () async {
+      int puts = 0;
+      final (TalkHttpClient client, _Adapter adapter) = _client((
+        RequestOptions r,
+      ) {
+        // The first upload finds no folder; the one after MKCOL succeeds.
+        if (r.method == 'PUT') {
+          return _Reply('', status: ++puts == 1 ? 409 : 201);
+        }
+        if (r.method == 'MKCOL') return _Reply('', status: 201);
+        return _Reply(_ocs(<String, Object?>{}));
+      });
+
+      await client.shareFile(
+        _credential,
+        'abcd2345',
+        TalkUploadFile(
+          filename: 'Demo.txt',
+          mediaType: 'text/plain',
+          length: 4,
+          openRead: () =>
+              Stream<Uint8List>.value(Uint8List.fromList(utf8.encode('demo'))),
+        ),
+        folder: '/Talk',
+      );
+
+      final RequestOptions mkcol = adapter.requests.singleWhere(
+        (RequestOptions r) => r.method == 'MKCOL',
+      );
+      expect(mkcol.uri.path, '/remote.php/dav/files/demo-student/Talk');
+      expect(puts, 2);
+    });
+
+    test('uploads stay in the Talk folder whatever the server suggests', () {
+      String folderFor(Object? folder) => parseCapabilities(<String, Object?>{
+        'capabilities': <String, Object?>{
+          'spreed': <String, Object?>{
+            'features': <String>['chat-v2'],
+            'config': <String, Object?>{
+              'attachments': <String, Object?>{'folder': folder},
+            },
+          },
+        },
+      }).attachmentsFolder;
+
+      expect(folderFor('/Talk'), '/Talk');
+      expect(folderFor('/Talk/Demo-Uploads'), '/Talk/Demo-Uploads');
+      for (final String outside in <String>[
+        '/Documents',
+        '/',
+        '/Talkative',
+        '/Talk/../Documents',
+      ]) {
+        expect(folderFor(outside), '/Talk', reason: outside);
       }
     });
 
@@ -168,6 +297,12 @@ void main() {
         kTalkUserAgent,
       );
       expect(request.followRedirects, isFalse);
+    });
+
+    test('names the login "Campi Anhalt (Chats)"', () {
+      // Login Flow v2 shows this name in the browser and names the app
+      // password after it, so it stays short.
+      expect(kTalkUserAgent, 'Campi Anhalt (Chats)');
     });
 
     test('sends a user agent of printable ASCII only', () {
@@ -264,6 +399,71 @@ void main() {
       );
     });
 
+    // Talk answers used to be read in full and only then measured, so a
+    // broken or hostile answer filled the memory of a phone, and of the
+    // background isolate that fetches chat hints, before it was refused.
+    group('an answer larger than any Talk list', () {
+      TalkHttpClient pacedClient(PacedBody body, {int status = 200}) {
+        final Dio dio = talkDio()
+          ..httpClientAdapter = PacedAdapter(
+            (_) => body.response(status, 'application/json'),
+          );
+        return TalkHttpClient(dio: dio);
+      }
+
+      test('is refused while it is still arriving', () async {
+        final PacedBody body = PacedBody(chunks: 200);
+
+        await expectLater(
+          pacedClient(body).rooms(_credential),
+          throwsA(const TalkFailure(TalkFailureKind.invalidResponse)),
+        );
+        expect(await body.stoppedAfterRefusal(), isTrue);
+      });
+
+      test('is refused unread when it says so up front', () async {
+        final PacedBody body = PacedBody(chunks: 200);
+        final Dio dio = talkDio()
+          ..httpClientAdapter = PacedAdapter(
+            (_) =>
+                body.response(200, 'application/json', length: 200 * 64 * 1024),
+          );
+
+        await expectLater(
+          TalkHttpClient(dio: dio).rooms(_credential),
+          throwsA(const TalkFailure(TalkFailureKind.invalidResponse)),
+        );
+        expect(await body.stoppedAfterRefusal(), isTrue);
+        // Dio may have taken a chunk or two from the network already; a read
+        // up to the limit would have taken 128.
+        expect(body.sent, lessThan(16));
+      });
+
+      test('as a group picture is refused while it is arriving', () async {
+        final PacedBody body = PacedBody(chunks: 100);
+        final Dio dio = talkDio()
+          ..httpClientAdapter = PacedAdapter(
+            (_) => body.response(200, 'image/png'),
+          );
+
+        await expectLater(
+          TalkHttpClient(dio: dio).avatar(_credential, 'abcd2345'),
+          throwsA(const TalkFailure(TalkFailureKind.tooLarge)),
+        );
+        expect(await body.stoppedAfterRefusal(), isTrue);
+      });
+
+      test('stops arriving when its status already refuses it', () async {
+        final PacedBody body = PacedBody(chunks: 200);
+
+        await expectLater(
+          pacedClient(body, status: 503).rooms(_credential),
+          throwsA(const TalkFailure(TalkFailureKind.serviceUnavailable)),
+        );
+        expect(await body.stoppedAfterRefusal(), isTrue);
+      });
+    });
+
     test('leaving as the last moderator is classified', () async {
       final (TalkHttpClient client, _) = _client(
         (_) => _Reply(_ocs(null), status: 400),
@@ -289,9 +489,75 @@ void main() {
         expect('$failure', 'TalkFailure(networkUnavailable)');
       }
     });
+
+    test('TLS exceptions wrapped in connectionError or unknown map to tlsOrHostRejected', () async {
+      for (final DioException Function(RequestOptions r) buildError in [
+        (RequestOptions r) => DioException.connectionError(
+          requestOptions: r,
+          reason: 'tls',
+          error: const HandshakeException('cert mismatch'),
+        ),
+        (RequestOptions r) => DioException(
+          requestOptions: r,
+          type: DioExceptionType.unknown,
+          error: const TlsException('certificate expired'),
+        ),
+      ]) {
+        final (TalkHttpClient client, _) = _client(
+          (RequestOptions r) => throw buildError(r),
+        );
+        await expectLater(
+          client.rooms(_credential),
+          throwsA(const TalkFailure(TalkFailureKind.tlsOrHostRejected)),
+        );
+      }
+    });
   });
 
   group('endpoints', () {
+    test('the person search asks for the whole text and each word and merges '
+        'the hits', () async {
+      // Some address books match one word at a time: "Lisa Demofinn" alone
+      // found nobody stored as "Demofinn, Lisa".
+      final (TalkHttpClient client, _Adapter adapter) = _client((
+        RequestOptions r,
+      ) {
+        Map<String, Object?> hit(String id, String label) => <String, Object?>{
+          'id': id,
+          'label': label,
+          'source': 'users',
+        };
+        return _Reply(
+          _ocs(switch (r.uri.queryParameters['search']) {
+            'Demofinn' => <Object?>[
+              hit('demo-finn', 'Demofinn, Lisa'),
+              hit('demo-other', 'Demofinn, Ben'),
+            ],
+            'Lisa' => <Object?>[
+              hit('demo-lisa', 'Demo-Meier, Lisa'),
+              hit('demo-finn', 'Demofinn, Lisa'),
+            ],
+            _ => <Object?>[],
+          }),
+        );
+      });
+      final List<TalkUserSuggestion> found = await client.searchUsers(
+        _credential,
+        'Lisa Demofinn',
+      );
+      expect(
+        adapter.requests.map(
+          (RequestOptions r) => r.uri.queryParameters['search'],
+        ),
+        unorderedEquals(<String>['Lisa Demofinn', 'Demofinn', 'Lisa']),
+      );
+      expect(found.map((TalkUserSuggestion s) => s.id), <String>[
+        'demo-finn',
+        'demo-other',
+        'demo-lisa',
+      ]);
+    });
+
     test(
       'listed rooms send the search term; malformed rooms are dropped',
       () async {
@@ -605,115 +871,109 @@ void main() {
       );
     });
 
-    test(
-      'long poll: 304 is "nothing new"; messages are parsed with mentions and files',
-      () async {
-        var call = 0;
-        final (TalkHttpClient client, _Adapter adapter) = _client((
-          RequestOptions r,
-        ) {
-          call++;
-          if (call == 1) return _Reply('', status: 304);
-          return _Reply(
-            _ocs(<Object?>[
-              <String, Object?>{
-                'id': 12,
-                'actorType': 'users',
-                'actorId': 'demo-other',
-                'actorDisplayName': 'Demo Person',
-                'timestamp': 1764936000,
-                'message': 'Hallo {mention-user1}, siehe {file}',
-                'messageType': 'comment',
-                'systemMessage': '',
-                'isReplyable': true,
-                'messageParameters': <String, Object?>{
-                  'mention-user1': <String, Object?>{
-                    'type': 'user',
-                    'id': 'demo-student',
-                    'name': 'Demo Student',
-                  },
-                  'file': <String, Object?>{
-                    'type': 'file',
-                    'id': '9',
-                    'name': 'plan.pdf',
-                    'path': 'Talk/plan.pdf',
-                    'mimetype': 'application/pdf',
-                    'size': 1024,
-                  },
+    test('long poll: 304 is "nothing new"; messages are parsed with mentions and files', () async {
+      var call = 0;
+      final (TalkHttpClient client, _Adapter adapter) = _client((
+        RequestOptions r,
+      ) {
+        call++;
+        if (call == 1) return _Reply('', status: 304);
+        return _Reply(
+          _ocs(<Object?>[
+            <String, Object?>{
+              'id': 12,
+              'actorType': 'users',
+              'actorId': 'demo-other',
+              'actorDisplayName': 'Demo Person',
+              'timestamp': 1764936000,
+              'message': 'Hallo {mention-user1}, siehe {file}',
+              'messageType': 'comment',
+              'systemMessage': '',
+              'isReplyable': true,
+              'messageParameters': <String, Object?>{
+                'mention-user1': <String, Object?>{
+                  'type': 'user',
+                  'id': 'demo-student',
+                  'name': 'Demo Student',
                 },
-                'reactions': <String, Object?>{'👍': 2},
-                'reactionsSelf': <Object?>['👍'],
-                'lastEditTimestamp': 1764936300,
-                'lastEditActorDisplayName': 'Demo Moderation',
-                'expirationTimestamp': 1765022400,
-              },
-              <String, Object?>{
-                'id': 13,
-                'actorType': 'users',
-                'actorId': 'demo-other',
-                'actorDisplayName': 'Demo Person',
-                'timestamp': 1764936060,
-                'message': 'Message deleted',
-                'messageType': 'system',
-                'systemMessage': 'message_deleted',
-                'messageParameters': <String, Object?>{},
-                'parent': <String, Object?>{
-                  'id': 11,
-                  'actorType': 'users',
-                  'actorId': 'demo-other',
-                  'actorDisplayName': 'Demo Person',
-                  'timestamp': 1764935000,
-                  'message': 'Message deleted by author',
-                  'messageType': 'comment_deleted',
-                  'systemMessage': '',
+                'file': <String, Object?>{
+                  'type': 'file',
+                  'id': '9',
+                  'name': 'plan.pdf',
+                  'path': 'Talk/plan.pdf',
+                  'mimetype': 'application/pdf',
+                  'size': 1024,
                 },
               },
-            ]),
-            headers: <String, List<String>>{
-              'x-chat-last-given': <String>['13'],
+              'reactions': <String, Object?>{'👍': 2},
+              'reactionsSelf': <Object?>['👍'],
+              'lastEditTimestamp': 1764936300,
+              'lastEditActorDisplayName': 'Demo Moderation',
+              'expirationTimestamp': 1765022400,
             },
-          );
-        });
-        final TalkChatPage empty = await client.messages(
-          _credential,
-          'abcd2345',
-          lastKnownMessageId: 10,
-          lookIntoFuture: true,
+            <String, Object?>{
+              'id': 13,
+              'actorType': 'users',
+              'actorId': 'demo-other',
+              'actorDisplayName': 'Demo Person',
+              'timestamp': 1764936060,
+              'message': 'Message deleted',
+              'messageType': 'system',
+              'systemMessage': 'message_deleted',
+              'messageParameters': <String, Object?>{},
+              'parent': <String, Object?>{
+                'id': 11,
+                'actorType': 'users',
+                'actorId': 'demo-other',
+                'actorDisplayName': 'Demo Person',
+                'timestamp': 1764935000,
+                'message': 'Message deleted by author',
+                'messageType': 'comment_deleted',
+                'systemMessage': '',
+              },
+            },
+          ]),
+          headers: <String, List<String>>{
+            'x-chat-last-given': <String>['13'],
+          },
         );
-        expect(empty.messages, isEmpty);
-        final Map<String, String> query =
-            adapter.requests.first.uri.queryParameters;
-        expect(query['lookIntoFuture'], '1');
-        expect(query['timeout'], '30');
-        expect(query['lastKnownMessageId'], '10');
-        expect(query['setReadMarker'], '0');
+      });
+      final TalkChatPage empty = await client.messages(
+        _credential,
+        'abcd2345',
+        lastKnownMessageId: 10,
+        lookIntoFuture: true,
+      );
+      expect(empty.messages, isEmpty);
+      final Map<String, String> query =
+          adapter.requests.first.uri.queryParameters;
+      expect(query['lookIntoFuture'], '1');
+      expect(query['timeout'], '30');
+      expect(query['lastKnownMessageId'], '10');
+      expect(query['setReadMarker'], '0');
 
-        final TalkChatPage page = await client.messages(
-          _credential,
-          'abcd2345',
-        );
-        final TalkMessage message = page.messages.single;
-        expect(message.text, 'Hallo @Demo Student, siehe plan.pdf');
-        expect(message.mentionsSelf, isTrue);
-        expect(message.isOwn, isFalse);
-        expect(message.file?.path, '/Talk/plan.pdf');
-        expect(message.reactions, <String, int>{'👍': 2});
-        expect(message.ownReactions, <String>{'👍'});
-        expect(message.edited, isTrue);
-        expect(
-          message.editedAt,
-          DateTime.fromMillisecondsSinceEpoch(1764936300000, isUtc: true),
-        );
-        expect(message.editedBy, 'Demo Moderation');
-        expect(
-          message.expiresAt,
-          DateTime.fromMillisecondsSinceEpoch(1765022400000, isUtc: true),
-        );
-        expect(page.updates.single.id, 11);
-        expect(page.updates.single.kind, TalkMessageKind.deleted);
-        expect(page.lastGiven, 13);
-      },
-    );
+      final TalkChatPage page = await client.messages(_credential, 'abcd2345');
+      final TalkMessage message = page.messages.single;
+      expect(message.text, 'Hallo @Demo Student, siehe plan.pdf');
+      expect(message.mentionsSelf, isTrue);
+      expect(message.isOwn, isFalse);
+      expect(message.file?.path, '/Talk/plan.pdf');
+      expect(message.reactions, <String, int>{'👍': 2});
+      expect(message.ownReactions, <String>{'👍'});
+      expect(message.edited, isTrue);
+      expect(
+        message.editedAt,
+        DateTime.fromMillisecondsSinceEpoch(1764936300000, isUtc: true),
+      );
+      expect(message.editedBy, 'Demo Moderation');
+      expect(
+        message.expiresAt,
+        DateTime.fromMillisecondsSinceEpoch(1765022400000, isUtc: true),
+      );
+      expect(page.updates.single.id, 11);
+      expect(page.updates.single.kind, TalkMessageKind.deleted);
+      expect(page.lastGiven, 13);
+    });
 
     test('send posts message, reply target and reference id', () async {
       final (TalkHttpClient client, _Adapter adapter) = _client(
@@ -1084,15 +1344,13 @@ void main() {
 
     test('the capability is read from the feature list', () {
       expect(
-        const TalkCapabilities(
-          features: <String>{'conversation-tags'},
-        ).canTagConversations,
+        const TalkCapabilities(features: <String>{'conversation-tags'})
+            .canTagConversations,
         isTrue,
       );
       expect(
-        const TalkCapabilities(
-          features: <String>{'chat-v2'},
-        ).canTagConversations,
+        const TalkCapabilities(features: <String>{'chat-v2'})
+            .canTagConversations,
         isFalse,
       );
     });
@@ -1780,5 +2038,61 @@ void main() {
         expect(rooms.last.peerStatus, isNull);
       },
     );
+
+    test('shareFile refuses any upload folder outside /Talk without contacting the server', () async {
+      final (TalkHttpClient client, _Adapter adapter) = _client(
+        (_) => _Reply(_ocs(<String, Object?>{})),
+      );
+      final TalkUploadFile upload = TalkUploadFile(
+        filename: 'demo.txt',
+        mediaType: 'text/plain',
+        length: 4,
+        openRead: () =>
+            Stream<Uint8List>.value(Uint8List.fromList(<int>[1, 2, 3, 4])),
+      );
+      for (final String bad in <String>[
+        '/Documents',
+        '/Talk/../Secret',
+        'Talk',
+      ]) {
+        await expectLater(
+          client.shareFile(_credential, 'abcd2345', upload, folder: bad),
+          throwsA(const TalkFailure(TalkFailureKind.tlsOrHostRejected)),
+          reason: bad,
+        );
+      }
+      expect(adapter.requests, isEmpty);
+    });
+
+    test('searchUsers keeps partial results when one term fails transiently and excludes self case-insensitively', () async {
+      final (TalkHttpClient client, _Adapter _) = _client((RequestOptions r) {
+        final String? search = r.uri.queryParameters['search'];
+        if (search == 'Lisa Meier') {
+          return _Reply('', status: 503);
+        }
+        return _Reply(
+          _ocs(<Object?>[
+            <String, Object?>{
+              'id': 'DEMO-STUDENT',
+              'label': 'Demo Self',
+              'source': 'users',
+            },
+            <String, Object?>{
+              'id': 'demo-lisa',
+              'label': 'Meier, Lisa',
+              'source': 'users',
+            },
+          ]),
+        );
+      });
+
+      final List<TalkUserSuggestion> results = await client.searchUsers(
+        _credential,
+        'Lisa Meier',
+      );
+      expect(results.map((TalkUserSuggestion s) => s.id), <String>[
+        'demo-lisa',
+      ]);
+    });
   });
 }

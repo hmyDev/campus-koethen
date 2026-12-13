@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -9,6 +9,8 @@ import 'dart:typed_data';
 import 'package:enough_mail/enough_mail.dart';
 import 'package:meta/meta.dart';
 
+import '../../../core/isolates/run_isolated.dart';
+import '../../../core/text/truncate.dart';
 import '../domain/hsa_mail_profile.dart';
 import '../domain/mail_credentials.dart' as domain;
 import '../domain/mail_failure.dart';
@@ -18,8 +20,9 @@ import '../domain/mail_message.dart' as model;
 import '../domain/mail_notification_check.dart';
 import 'html_to_text.dart';
 import 'mime_content_id.dart';
-import 'package:html/parser.dart' as html_parser;
+
 import '../domain/mail_image_source.dart';
+import 'mail_html_vetting.dart';
 import 'mail_mime_builder.dart';
 
 /// The single boundary to enough_mail.
@@ -51,6 +54,8 @@ class EnoughMailGateway implements MailGateway {
     Duration verificationTimeout = const Duration(seconds: 25),
     int minTransferBytesPerSecond = kMailMinTransferBytesPerSecond,
     @visibleForTesting SmtpClient Function()? smtpClientFactory,
+    @visibleForTesting ImapClient Function()? imapClientFactory,
+    @visibleForTesting Duration htmlCheckTimeLimit = mailHtmlVettingTimeLimit,
   }) => EnoughMailGateway._(
     profile,
     connectionTimeout,
@@ -59,6 +64,8 @@ class EnoughMailGateway implements MailGateway {
     verificationTimeout,
     minTransferBytesPerSecond,
     smtpClientFactory,
+    imapClientFactory,
+    htmlCheckTimeLimit,
   );
 
   EnoughMailGateway._(
@@ -69,6 +76,8 @@ class EnoughMailGateway implements MailGateway {
     this._verificationTimeout,
     this._minTransferBytesPerSecond,
     this._smtpClientFactory,
+    this._imapClientFactory,
+    this._htmlCheckTimeLimit,
   );
 
   final HsaMailProfile _profile;
@@ -78,6 +87,21 @@ class EnoughMailGateway implements MailGateway {
   final Duration _verificationTimeout;
   final int _minTransferBytesPerSecond;
   final SmtpClient Function()? _smtpClientFactory;
+  final ImapClient Function()? _imapClientFactory;
+
+  /// How long the background check of one message's HTML may take
+  /// ([checkMailHtml]).
+  final Duration _htmlCheckTimeLimit;
+
+  /// No onBadCertificate, no isLogEnabled: defaults give full TLS validation
+  /// and silence.
+  ImapClient _newImapClient() =>
+      _imapClientFactory?.call() ??
+      ImapClient(
+        isLogEnabled: false,
+        defaultWriteTimeout: _commandTimeout,
+        defaultResponseTimeout: _commandTimeout,
+      );
 
   // --- IMAP -----------------------------------------------------------------
 
@@ -86,14 +110,21 @@ class EnoughMailGateway implements MailGateway {
     Future<T> Function(ImapClient client) body, {
     Duration? operationTimeout,
   }) async {
-    // No onBadCertificate, no isLogEnabled: defaults give full TLS validation
-    // and silence.
-    final ImapClient client = ImapClient(
-      isLogEnabled: false,
-      defaultWriteTimeout: _commandTimeout,
-      defaultResponseTimeout: _commandTimeout,
-    );
+    final ImapClient client = _newImapClient();
     bool timedOut = false;
+    // Set once this call has returned or thrown. Its cleanup cannot close a
+    // socket whose handshake is still running (enough_mail's `disconnect`
+    // does nothing before the connection exists), so the abandoned attempt
+    // checks this itself and must not log in afterwards.
+    bool settled = false;
+    Future<void> stopIfSettled() async {
+      if (!settled) return;
+      try {
+        await client.disconnect().timeout(_cleanupTimeout);
+      } catch (_) {}
+      throw TimeoutException('abandoned IMAP connection');
+    }
+
     try {
       final Future<T> operation = () async {
         // The library's connection timeout covers opening the socket, but not a
@@ -107,7 +138,9 @@ class EnoughMailGateway implements MailGateway {
               timeout: _connectionTimeout,
             )
             .timeout(_connectionTimeout);
+        await stopIfSettled();
         await client.login(credentials.emailAddress, credentials.password);
+        await stopIfSettled();
         return body(client);
       }();
       return await (operationTimeout == null
@@ -117,6 +150,7 @@ class EnoughMailGateway implements MailGateway {
       timedOut = true;
       rethrow;
     } finally {
+      settled = true;
       // A timed-out command must not be followed by another protocol command:
       // close the socket directly so the abandoned Future cannot keep the
       // login alive in the background. Normal logout stays best effort only.
@@ -147,6 +181,17 @@ class EnoughMailGateway implements MailGateway {
         _smtpClientFactory?.call() ??
         SmtpClient(_hostnameForEhlo, isLogEnabled: false);
     bool timedOut = false;
+    // As in _withImap: an attempt abandoned during its handshake must close
+    // the socket itself and must not authenticate afterwards.
+    bool settled = false;
+    Future<void> stopIfSettled() async {
+      if (!settled) return;
+      try {
+        await client.disconnect().timeout(_cleanupTimeout);
+      } catch (_) {}
+      throw TimeoutException('abandoned SMTP connection');
+    }
+
     try {
       final Future<T> operation = () async {
         await client
@@ -157,13 +202,26 @@ class EnoughMailGateway implements MailGateway {
               timeout: _connectionTimeout,
             )
             .timeout(_connectionTimeout);
+        await stopIfSettled();
         await client.ehlo().timeout(_commandTimeout);
         if (!client.serverInfo.supportsStartTls) {
           // The contract: abort rather than continue in the clear.
           throw const MailFailure(MailFailureKind.tls);
         }
         // enough_mail performs the mandatory second EHLO inside startTls().
-        await client.startTls().timeout(_commandTimeout);
+        // Only a 2xx reply upgrades the socket; enough_mail 3 refuses any
+        // other reply with an SmtpException, which here means TLS never
+        // started.
+        final SmtpResponse upgrade;
+        try {
+          upgrade = await client.startTls().timeout(_commandTimeout);
+        } on SmtpException {
+          throw const MailFailure(MailFailureKind.tls);
+        }
+        // Kept as a second line: the password must never follow an upgrade
+        // that did not happen, whatever a later library version returns.
+        if (!upgrade.isOkStatus) throw const MailFailure(MailFailureKind.tls);
+        await stopIfSettled();
         await client
             .authenticate(
               credentials.emailAddress,
@@ -171,6 +229,7 @@ class EnoughMailGateway implements MailGateway {
               AuthMechanism.login,
             )
             .timeout(_commandTimeout);
+        await stopIfSettled();
         return body(client);
       }();
       return await (operationTimeout == null
@@ -180,6 +239,7 @@ class EnoughMailGateway implements MailGateway {
       timedOut = true;
       rethrow;
     } finally {
+      settled = true;
       if (!timedOut) {
         try {
           await client.quit().timeout(_cleanupTimeout);
@@ -192,7 +252,7 @@ class EnoughMailGateway implements MailGateway {
   }
 
   /// A neutral EHLO identifier. Never a personal or campus hostname.
-  static const String _hostnameForEhlo = 'campus-koethen.localhost';
+  static const String _hostnameForEhlo = 'campi-anhalt.localhost';
 
   /// Selects [mailboxPath], taking the cheap INBOX shortcut when possible.
   ///
@@ -409,26 +469,22 @@ class EnoughMailGateway implements MailGateway {
     required String query,
     int limit = 50,
   }) async {
-    final String trimmed = query.trim();
-    if (trimmed.isEmpty) return const <model.MailMessageHeader>[];
+    final String safe = _sanitizeImapSearchTerm(query);
+    if (safe.isEmpty) return const <model.MailMessageHeader>[];
+    final int boundedLimit = limit.clamp(1, 500);
     return _guard(() async {
       return _withImap<List<model.MailMessageHeader>>(credentials, (
         ImapClient client,
       ) async {
         await _select(client, mailboxPath);
-        // IMAP quoted-string escaping; TEXT matches the whole message (headers,
-        // so the sender, AND the body, so the content).
-        final String safe = trimmed
-            .replaceAll('\\', r'\\')
-            .replaceAll('"', r'\"');
         final SearchImapResult result = await _searchText(client, safe);
         final MessageSequence? matches = result.matchingSequence;
         if (matches == null || matches.isEmpty) {
           return <model.MailMessageHeader>[];
         }
-        // Fetch only the newest [limit] matches to bound the work.
+        // Fetch only the newest [boundedLimit] matches to bound the work.
         final List<int> uids = matches.toList()..sort();
-        final List<int> newest = uids.reversed.take(limit).toList();
+        final List<int> newest = uids.reversed.take(boundedLimit).toList();
         final FetchImapResult fetched = await client.uidFetchMessages(
           MessageSequence.fromIds(newest, isUid: true),
           '(UID FLAGS ENVELOPE BODYSTRUCTURE)',
@@ -437,6 +493,26 @@ class EnoughMailGateway implements MailGateway {
         return fetched.messages.map(_toHeader).toList()..sort(_newestFirst);
       });
     });
+  }
+
+  static const int _maxSearchQueryRunes = 256;
+  static final RegExp _imapUnsafeControls = RegExp(
+    r'[\x00-\x1F\x7F-\x9F\u2028\u2029]+',
+  );
+
+  /// Strips CR/LF/NUL/control characters (preventing IMAP command-framing and
+  /// `enough_mail` continuation-literal injection), bounds length, and escapes
+  /// `\` and `"` for an IMAP quoted-string `TEXT` operand.
+  static String _sanitizeImapSearchTerm(String query) {
+    final String cleaned = query
+        .replaceAll(_imapUnsafeControls, ' ')
+        .replaceAll(RegExp(r' {2,}'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return '';
+    final String bounded = cleaned.runes.length > _maxSearchQueryRunes
+        ? String.fromCharCodes(cleaned.runes.take(_maxSearchQueryRunes))
+        : cleaned;
+    return bounded.replaceAll('\\', r'\\').replaceAll('"', r'\"');
   }
 
   @override
@@ -466,7 +542,7 @@ class EnoughMailGateway implements MailGateway {
         if (message == null) {
           throw const MailFailure(MailFailureKind.protocol);
         }
-        return _toDetail(message, includeAttachmentBytes);
+        return await _toDetail(message, includeAttachmentBytes);
       });
     });
   }
@@ -511,7 +587,7 @@ class EnoughMailGateway implements MailGateway {
               includeAttachmentBytes: includeAttachmentBytes,
             );
             if (message != null) {
-              details[uid] = _toDetail(message, includeAttachmentBytes);
+              details[uid] = await _toDetail(message, includeAttachmentBytes);
             }
           } catch (error) {
             // A refused or unparseable message only costs itself: it is
@@ -582,9 +658,13 @@ class EnoughMailGateway implements MailGateway {
       _headerAllowanceBytes,
       (int total, BodyPart part) => total + (part.size ?? 0),
     );
-    final String criteria =
-        '(UID FLAGS BODY.PEEK[HEADER] '
-        '${parts.map((BodyPart part) => 'BODY.PEEK[${part.fetchId}]').join(' ')})';
+    final List<String> items = <String>[
+      'UID',
+      'FLAGS',
+      'BODY.PEEK[HEADER]',
+      for (final BodyPart part in parts) 'BODY.PEEK[${part.fetchId}]',
+    ];
+    final String criteria = '(${items.join(' ')})';
     final FetchImapResult result = await client
         .uidFetchMessages(sequence, criteria)
         .timeout(_transferTimeout(bytes));
@@ -867,7 +947,7 @@ class EnoughMailGateway implements MailGateway {
   static String? _shortReason(String? message) {
     final String text = (message ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
     if (text.isEmpty) return null;
-    return text.length <= 80 ? text : '${text.substring(0, 80)}…';
+    return text.length <= 80 ? text : '${truncateText(text, 80)}…';
   }
 
   @override
@@ -962,13 +1042,25 @@ class EnoughMailGateway implements MailGateway {
       }
     }
 
+    /// For a stop that came while [connect] was still opening the socket:
+    /// [cleanup] could not close a connection that did not exist yet, so the
+    /// connect step closes it itself instead of continuing.
+    Future<bool> abandonIfClosing(ImapClient active) async {
+      if (!closing) return false;
+      if (active.isLoggedIn) {
+        try {
+          await active.logout().timeout(_cleanupTimeout);
+        } catch (_) {}
+      }
+      try {
+        await active.disconnect().timeout(_cleanupTimeout);
+      } catch (_) {}
+      return true;
+    }
+
     Future<void> connect() async {
       try {
-        final ImapClient active = ImapClient(
-          isLogEnabled: false,
-          defaultWriteTimeout: _commandTimeout,
-          defaultResponseTimeout: _commandTimeout,
-        );
+        final ImapClient active = _newImapClient();
         client = active;
         await active
             .connectToServer(
@@ -978,29 +1070,43 @@ class EnoughMailGateway implements MailGateway {
               timeout: _connectionTimeout,
             )
             .timeout(_connectionTimeout);
+        if (await abandonIfClosing(active)) return;
         await active.login(credentials.emailAddress, credentials.password);
+        if (await abandonIfClosing(active)) return;
         await active.selectInbox();
-        if (closing) return;
+        if (await abandonIfClosing(active)) return;
 
-        subscriptions.addAll(<StreamSubscription<dynamic>>[
-          active.eventBus.on<ImapMessagesExistEvent>().listen((event) {
-            if (event.newMessagesExists > event.oldMessagesExists) changed();
+        subscriptions.add(
+          active.eventStream.listen((ImapEvent event) {
+            switch (event) {
+              case ImapMessagesExistEvent():
+                if (event.newMessagesExists > event.oldMessagesExists) {
+                  changed();
+                }
+              case ImapMessagesRecentEvent():
+                if (event.newMessagesRecent > event.oldMessagesRecent) {
+                  changed();
+                }
+              case ImapExpungeEvent() ||
+                  ImapVanishedEvent() ||
+                  ImapFetchEvent():
+                changed();
+              case ImapConnectionLostEvent():
+                unawaited(
+                  fail(const MailFailure(MailFailureKind.serverUnreachable)),
+                );
+              default:
+                break;
+            }
           }),
-          active.eventBus.on<ImapMessagesRecentEvent>().listen((event) {
-            if (event.newMessagesRecent > event.oldMessagesRecent) changed();
-          }),
-          active.eventBus.on<ImapExpungeEvent>().listen((_) => changed()),
-          active.eventBus.on<ImapVanishedEvent>().listen((_) => changed()),
-          active.eventBus.on<ImapFetchEvent>().listen((_) => changed()),
-          active.eventBus.on<ImapConnectionLostEvent>().listen(
-            (_) => unawaited(
-              fail(const MailFailure(MailFailureKind.serverUnreachable)),
-            ),
-          ),
-        ]);
+        );
 
         if (active.serverInfo.supportsIdle) {
           await active.idleStart().timeout(_commandTimeout);
+          // The listener may have left while IDLE was starting. Its cleanup
+          // has already run and found no timer to cancel — one created now
+          // would outlive the screen, holding the credentials in its closure.
+          if (closing) return;
           idle = true;
           controller.add(MailLiveSignal.connected);
           // RFC 2177 recommends ending IDLE before the common 30-minute
@@ -1034,12 +1140,12 @@ class EnoughMailGateway implements MailGateway {
     domain.MailCredentials credentials,
     model.OutgoingMessage message,
   ) async {
-    final MimeMessage mime = buildOutgoingMime(credentials, message);
     // SMTP send only. Storing a Sent copy is a separate call so the UI is not
     // blocked on a second IMAP round trip.
     bool submitting = false;
     try {
       await _guard(() async {
+        final MimeMessage mime = buildOutgoingMime(credentials, message);
         await _withSmtp(credentials, (SmtpClient client) async {
           submitting = true;
           // Bounded by size: a stalled submission must not hold the compose
@@ -1068,10 +1174,17 @@ class EnoughMailGateway implements MailGateway {
         milliseconds: (bytes * 1000 / _minTransferBytesPerSecond).ceil(),
       );
 
-  /// An upper estimate of the message on the wire: base64 grows attachments by
-  /// a third, plus room for headers and MIME boundaries.
+  /// An upper estimate of the message on the wire: base64 grows attachments and
+  /// inline images by a third, plus room for headers, HTML and MIME boundaries.
   static int _estimatedWireBytes(model.OutgoingMessage message) {
     int bytes = 64 * 1024 + utf8.encode(message.text).length;
+    final String? html = message.html;
+    if (html != null) {
+      bytes += utf8.encode(html).length;
+    }
+    for (final model.OutgoingInlineImage image in message.inlineImages) {
+      bytes += (image.bytes.length * 4 / 3).ceil();
+    }
     for (final model.OutgoingAttachment attachment in message.attachments) {
       bytes += (attachment.bytes.length * 4 / 3).ceil();
     }
@@ -1160,9 +1273,8 @@ class EnoughMailGateway implements MailGateway {
       isSeen: m.isSeen,
       // A picture the HTML embeds (a signature logo, a banner) is part of the
       // text, not a file: alone it does not earn the paperclip.
-      hasAttachments: _attachmentParts(
-        m,
-      ).any((_MimeLeaf leaf) => !leaf.isEmbeddedResource),
+      hasAttachments: _attachmentParts(m)
+          .any((_MimeLeaf leaf) => !leaf.isEmbeddedResource),
     );
   }
 
@@ -1171,23 +1283,40 @@ class EnoughMailGateway implements MailGateway {
       model.MailAddress(email: address.email, name: address.personalName),
   ];
 
-  model.MailMessageDetail _toDetail(
+  Future<model.MailMessageDetail> _toDetail(
     MimeMessage m,
     bool includeAttachmentBytes,
-  ) {
+  ) async {
     final MailAddress? from = m.from?.firstOrNull ?? m.sender;
     final String? plain = m.decodeTextPlainPart();
     final String? decodedHtml = m.decodeTextHtmlPart();
-    final String? html =
+    final String? boundedHtml =
         decodedHtml != null &&
             decodedHtml.trim().isNotEmpty &&
             decodedHtml.length <= 1024 * 1024
         ? decodedHtml
         : null;
-    final String body = (plain != null && plain.trim().isNotEmpty)
-        ? normalizeMailBody(plain)
-        : htmlToPlainText(html);
-    final Map<String, Uint8List> inlineImages = _inlineImages(m, html);
+    // Only HTML whose parsed tree the background check found sane is kept —
+    // for its pictures here, for the renderer later. Anything else still
+    // yields the text body, through the linear stripper, and is shown as
+    // that text. Both read up to a mebibyte any sender chose, so both run
+    // in the background, side by side. A check that could not finish
+    // decides nothing: the message is shown as text and checked again the
+    // next time it is opened.
+    final bool hasPlain = plain != null && plain.trim().isNotEmpty;
+    final (MailHtmlVetting vetting, String? htmlText) = await (
+      boundedHtml == null
+          ? Future<MailHtmlVetting>.value(const MailHtmlVetting.refused())
+          : checkMailHtml(boundedHtml, timeLimit: _htmlCheckTimeLimit),
+      hasPlain ? Future<String?>.value() : _plainTextOf(boundedHtml),
+    ).wait;
+    final List<String>? imageSources = vetting.imageSources;
+    final String? html = imageSources == null ? null : boundedHtml;
+    final String body = hasPlain ? normalizeMailBody(plain) : htmlText ?? '';
+    final Map<String, Uint8List> inlineImages = _inlineImages(
+      m,
+      imageSources ?? const <String>[],
+    );
     return model.MailMessageDetail(
       id: (m.uid ?? m.sequenceId ?? 0).toString(),
       subject: m.decodeSubject() ?? '',
@@ -1201,6 +1330,7 @@ class EnoughMailGateway implements MailGateway {
       date: m.decodeDate(),
       body: body,
       html: html,
+      richBodyChecked: vetting.decided && (hasPlain || htmlText != null),
       inlineImages: inlineImages,
       attachments: _attachmentsOf(
         m,
@@ -1210,12 +1340,29 @@ class EnoughMailGateway implements MailGateway {
     );
   }
 
-  Map<String, Uint8List> _inlineImages(MimeMessage message, String? html) {
-    if (html == null) return const {};
+  /// The text of a message's [html] ([htmlToPlainText]), read in the
+  /// background — or `null` when that could not finish.
+  Future<String?> _plainTextOf(String? html) async {
+    if (html == null) return '';
+    try {
+      return await runIsolated(
+        htmlToPlainText,
+        html,
+        timeLimit: mailHtmlVettingTimeLimit,
+      );
+    } on IsolatedWorkFailed {
+      return null;
+    }
+  }
+
+  Map<String, Uint8List> _inlineImages(
+    MimeMessage message,
+    List<String> imageSources,
+  ) {
     final images = <String, Uint8List>{};
     int remainingBytes = 8 * 1024 * 1024;
-    for (final image in html_parser.parse(html).querySelectorAll('img')) {
-      final String? id = mailImageContentId(image.attributes['src']);
+    for (final String source in imageSources) {
+      final String? id = mailImageContentId(source);
       if (id == null || images.containsKey(id)) continue;
       final MimePart? part = findMimePartByContentId(message, id);
       if (!isSupportedMailImage(part?.mediaType.text)) continue;
@@ -1408,6 +1555,8 @@ class EnoughMailGateway implements MailGateway {
     try {
       return await body();
     } on MailFailure {
+      rethrow;
+    } on model.MailAttachmentLimitException {
       rethrow;
     } on TimeoutException {
       throw const MailFailure(MailFailureKind.timeout);

@@ -1,13 +1,14 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
 
 import '../../../app/app_routes.dart';
 import '../../../core/locale/formatters.dart';
+import '../../../core/text/unbroken_runs.dart';
 import '../../../core/theme/app_metrics.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_dimensions.dart';
@@ -142,9 +143,8 @@ class _MailMessageScreenState extends ConsumerState<MailMessageScreen> {
       if (navigator.canPop()) {
         navigator.pop();
       } else {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(l10n.mailDeleteSuccess)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(l10n.mailDeleteSuccess)));
       }
     } catch (error) {
       if (!mounted) return;
@@ -368,7 +368,8 @@ class _MessageBody extends StatelessWidget {
         Semantics(
           header: true,
           child: Text(
-            subject,
+            // Any sender writes the headers, of any length.
+            breakUnbrokenRuns(subject),
             style: text.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
           ),
         ),
@@ -509,7 +510,7 @@ class _MessageHeaderState extends State<_MessageHeader> {
                     children: <Widget>[
                       Expanded(
                         child: Text(
-                          sender,
+                          breakUnbrokenRuns(sender),
                           style: text.titleSmall?.copyWith(
                             fontWeight: FontWeight.w700,
                           ),
@@ -532,7 +533,10 @@ class _MessageHeaderState extends State<_MessageHeader> {
                     ],
                   ),
                   if (showEmail)
-                    Text(detail.from.email, style: context.type.dataSmall),
+                    Text(
+                      breakUnbrokenRuns(detail.from.email),
+                      style: context.type.dataSmall,
+                    ),
                   const SizedBox(height: AppSpacing.xxs),
                   InkWell(
                     onTap: () => setState(() => _expanded = !_expanded),
@@ -666,7 +670,7 @@ class _HeaderDetails extends StatelessWidget {
                     Padding(
                       padding: EdgeInsets.only(top: i == 0 ? 0 : AppSpacing.sm),
                       child: Text(
-                        value,
+                        breakUnbrokenRuns(value),
                         style: context.type.data.copyWith(
                           color: colors.onSurfaceVariant,
                         ),

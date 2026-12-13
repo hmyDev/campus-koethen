@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:html/dom.dart' as dom;
@@ -92,6 +92,10 @@ List<int> _pathFrom(dom.Element root, dom.Node node) {
 /// Walks [path] down from [root] and removes, at every level, the siblings
 /// after ([following]) or before the path — and at the last level the target
 /// itself when [inclusive].
+///
+/// One range per level: removing the siblings one by one searches and
+/// shifts the list each time, which a body of many siblings turns into
+/// minutes.
 void _removeFrom(
   dom.Element root,
   List<int> path, {
@@ -101,14 +105,13 @@ void _removeFrom(
   dom.Node parent = root;
   for (int depth = 0; depth < path.length; depth++) {
     final int index = path[depth];
-    final bool last = depth == path.length - 1;
+    final bool target = inclusive && depth == path.length - 1;
     final dom.Node child = parent.nodes[index];
-    final List<dom.Node> siblings = parent.nodes.toList();
-    for (int i = 0; i < siblings.length; i++) {
-      final bool remove = following
-          ? i > index || (last && inclusive && i == index)
-          : i < index || (last && inclusive && i == index);
-      if (remove) siblings[i].remove();
+    final dom.NodeList siblings = parent.nodes;
+    if (following) {
+      siblings.removeRange(target ? index : index + 1, siblings.length);
+    } else {
+      siblings.removeRange(0, target ? index + 1 : index);
     }
     parent = child;
   }

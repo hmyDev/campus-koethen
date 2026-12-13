@@ -1,9 +1,10 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
 
 import '../../../core/documents/app_document.dart';
+import '../../../core/network/uri_segments.dart';
 import '../../../core/security/session_guard.dart';
 import '../../../core/time/clock.dart';
 import '../domain/moodle_account.dart';
@@ -54,6 +55,21 @@ class MoodleRepositoryImpl implements MoodleRepository {
   final MoodleFileDownloader _downloader;
   final Clock _clock;
   final SessionGuard<int>? _sessions;
+  int _deletions = 0;
+  int _runningDeletions = 0;
+  Future<void> _mutationChain = Future<void>.value();
+
+  Future<T> _serializedMutation<T>(Future<T> Function() action) {
+    final Future<T> result = _mutationChain.then((_) => action());
+    _mutationChain = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  void _ensureNoDeletionSince(int deletions) {
+    if (deletions != _deletions || _runningDeletions > 0) {
+      throw const SessionInvalidated();
+    }
+  }
 
   @override
   Future<MoodleCachedDocument> loadForumAttachment(
@@ -62,19 +78,21 @@ class MoodleRepositoryImpl implements MoodleRepository {
     MoodleDownloadCancel? cancel,
   }) => _withActiveSession((token, lease) async {
     final uri = Uri.tryParse(file.fileUrl);
+    final segments = uri == null ? null : decodedPathSegments(uri);
     if (uri == null ||
+        segments == null ||
         !const MoodleProfile().allows(uri) ||
         uri.hasQuery ||
         uri.hasFragment ||
-        uri.pathSegments.length < 7 ||
-        uri.pathSegments[0] != 'webservice' ||
-        uri.pathSegments[1] != 'pluginfile.php' ||
-        !RegExp(r'^[1-9][0-9]*$').hasMatch(uri.pathSegments[2]) ||
-        uri.pathSegments[3] != 'mod_forum' ||
-        uri.pathSegments[4] != 'attachment' ||
-        !RegExp(r'^[1-9][0-9]*$').hasMatch(uri.pathSegments[5]) ||
-        uri.pathSegments.last != file.fileName ||
-        uri.pathSegments
+        segments.length < 7 ||
+        segments[0] != 'webservice' ||
+        segments[1] != 'pluginfile.php' ||
+        !RegExp(r'^[1-9][0-9]*$').hasMatch(segments[2]) ||
+        segments[3] != 'mod_forum' ||
+        segments[4] != 'attachment' ||
+        !RegExp(r'^[1-9][0-9]*$').hasMatch(segments[5]) ||
+        segments.last != file.fileName ||
+        segments
             .skip(6)
             .any(
               (part) =>
@@ -163,8 +181,9 @@ class MoodleRepositoryImpl implements MoodleRepository {
         uri.hasFragment) {
       throw const MoodleFailure(MoodleFailureKind.invalidResponse);
     }
-    final segments = uri.pathSegments;
-    if (segments.length != 7 ||
+    final segments = decodedPathSegments(uri);
+    if (segments == null ||
+        segments.length != 7 ||
         segments[0] != 'webservice' ||
         segments[1] != 'pluginfile.php' ||
         !RegExp(r'^[1-9][0-9]*$').hasMatch(segments[2]) ||
@@ -383,13 +402,16 @@ class MoodleRepositoryImpl implements MoodleRepository {
     required String password,
     int? expectedUserId,
   }) async {
+    final int deletions = _deletions;
     // 1. Exchange credentials for a token.
     final String tokenValue = await _api.requestToken(
       username: username,
       password: password,
     );
+    _ensureNoDeletionSince(deletions);
     // 2. Verify the token BEFORE storing anything.
     final MoodleSiteInfo info = await _api.getSiteInfo(tokenValue);
+    _ensureNoDeletionSince(deletions);
     if (expectedUserId != null && info.userId != expectedUserId) {
       throw const MoodleFailure(MoodleFailureKind.invalidCredentials);
     }
@@ -400,21 +422,51 @@ class MoodleRepositoryImpl implements MoodleRepository {
       username: info.username ?? username,
       siteName: info.siteName,
     );
-    final MoodleToken? previous = await _tokens.read();
-    await _sessions?.invalidateAndWait();
-    if (previous?.userId != token.userId) {
-      // The token has already been verified, but it is not made visible until
-      // every encrypted artifact belonging to the previous identity is gone.
-      // Null also clears orphaned cache from an interrupted old logout.
-      await _cache.clear();
-    }
-    await _tokens.write(token);
-    _sessions?.activate(token.userId);
-    return token.toAccount();
+    return _serializedMutation<MoodleAccount>(() async {
+      _ensureNoDeletionSince(deletions);
+      final MoodleToken? previous = await _tokens.read();
+      await _sessions?.invalidateAndWait();
+      _ensureNoDeletionSince(deletions);
+      bool tokenWritten = false;
+      try {
+        if (previous?.userId != token.userId) {
+          // The token has already been verified, but it is not made visible until
+          // every encrypted artifact belonging to the previous identity is gone.
+          // Null also clears orphaned cache from an interrupted old logout.
+          await _cache.clear();
+          _ensureNoDeletionSince(deletions);
+        }
+        await _tokens.write(token);
+        tokenWritten = true;
+        // A disconnect queued behind this critical section clears the token next;
+        // do not activate the session or report the account as connected.
+        _ensureNoDeletionSince(deletions);
+      } catch (_) {
+        if (!tokenWritten &&
+            previous != null &&
+            deletions == _deletions &&
+            _runningDeletions == 0) {
+          _sessions?.activate(previous.userId);
+        }
+        rethrow;
+      }
+      _sessions?.activate(token.userId);
+      return token.toAccount();
+    });
   }
 
   @override
   Future<void> disconnect() async {
+    _deletions++;
+    _runningDeletions++;
+    try {
+      await _serializedMutation<void>(_disconnect);
+    } finally {
+      _runningDeletions--;
+    }
+  }
+
+  Future<void> _disconnect() async {
     // Invalidate before deletion and wait until every tracked writer has
     // observed it. The verified wipe therefore runs after the final possible
     // cache write, never before it.

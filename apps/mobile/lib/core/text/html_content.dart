@@ -1,12 +1,21 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:html/dom.dart';
-import 'package:html/parser.dart' as html;
+
+import '../links/safe_link_launcher.dart';
+import 'bounded_html.dart';
 
 final RegExp _horizontalWhitespace = RegExp(r'[ \t]+');
 final RegExp _newlineWithSpaces = RegExp(r' *\n *');
 final RegExp _excessiveNewlines = RegExp(r'\n{3,}');
+
+// Linear: `[^<>]` stops at the next angle bracket.
+final RegExp _anyTag = RegExp(r'<[^<>]*>');
+final RegExp _blockEnd = RegExp(
+  r'<(?:br|/p|/div|/li|/tr|/h[1-4])(?![A-Za-z0-9])[^<>]*>',
+  caseSensitive: false,
+);
 
 /// Reduces untrusted HTML (e.g. Moodle course/module descriptions and forum
 /// posts) to safe plain text.
@@ -15,23 +24,21 @@ final RegExp _excessiveNewlines = RegExp(r'\n{3,}');
 /// keeps only the text — the safest possible rendered subset. No script ever
 /// runs, and no markup reaches the UI. HTML entities are decoded, whitespace is
 /// collapsed and paragraph breaks are preserved.
+///
+/// Any course editor writes this HTML, and it is read during every sync.
+/// HTML the parser could be made to build a tree too deep or too large from
+/// ([parseBoundedHtmlFragment]) is reduced without one: its tags are dropped
+/// in a single pass, its entities stay as written.
 String htmlToSafeText(String? source) {
   if (source == null || source.trim().isEmpty) return '';
   final String text;
   if (!source.contains('<') && !source.contains('&')) {
     text = source;
   } else {
-    final DocumentFragment fragment = html.parseFragment(source);
-    for (final Element node in fragment.querySelectorAll('script, style')) {
-      node.remove();
-    }
-    // Turn block boundaries into newlines before flattening to text.
-    for (final Element node in fragment.querySelectorAll(
-      'br, p, div, li, tr, h1, h2, h3, h4',
-    )) {
-      node.append(Text('\n'));
-    }
-    text = fragment.text ?? '';
+    final DocumentFragment? fragment = parseBoundedHtmlFragment(source);
+    text = fragment == null
+        ? source.replaceAll(_blockEnd, '\n').replaceAll(_anyTag, ' ')
+        : _textOf(fragment);
   }
   return text
       .replaceAll(' ', ' ')
@@ -39,6 +46,18 @@ String htmlToSafeText(String? source) {
       .replaceAll(_newlineWithSpaces, '\n')
       .replaceAll(_excessiveNewlines, '\n\n')
       .trim();
+}
+
+/// The text of [fragment] without scripts and styles, a line per block.
+String _textOf(DocumentFragment fragment) {
+  removeHtmlNodes(fragment.querySelectorAll('script, style'));
+  // Turn block boundaries into newlines before flattening to text.
+  for (final Element node in fragment.querySelectorAll(
+    'br, p, div, li, tr, h1, h2, h3, h4',
+  )) {
+    node.append(Text('\n'));
+  }
+  return fragment.text ?? '';
 }
 
 /// The `href` targets of every link in [source], in document order.
@@ -54,18 +73,18 @@ String htmlToSafeText(String? source) {
 /// removed, order is kept.
 List<String> htmlLinkTargets(String? source) {
   if (source == null || !source.contains('<')) return const <String>[];
-  final DocumentFragment fragment = html.parseFragment(source);
-  for (final Element node in fragment.querySelectorAll('script, style')) {
-    node.remove();
-  }
+  // HTML too deep or too large to parse safely names no links.
+  final DocumentFragment? fragment = parseBoundedHtmlFragment(source);
+  if (fragment == null) return const <String>[];
+  removeHtmlNodes(fragment.querySelectorAll('script, style'));
   final List<String> targets = <String>[];
   final Set<String> seen = <String>{};
   for (final Element anchor in fragment.querySelectorAll('a[href]')) {
     final String href = (anchor.attributes['href'] ?? '').trim();
     if (href.isEmpty) continue;
     final Uri? uri = Uri.tryParse(href);
-    if (uri == null || !uri.hasScheme) continue;
-    if (uri.scheme != 'http' && uri.scheme != 'https') continue;
+    if (uri == null || uri.scheme.toLowerCase() != 'https') continue;
+    if (!SafeLinkLauncher.isAllowed(href)) continue;
     if (seen.add(href)) targets.add(href);
   }
   return List<String>.unmodifiable(targets);

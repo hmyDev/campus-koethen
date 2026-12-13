@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/cache/content_cache.dart';
@@ -32,9 +32,8 @@ void main() {
       ),
     );
 
-    final Loaded<SportsCatalog> loaded = await repository(
-      adapter,
-    ).fetchCatalog(locale: 'de');
+    final Loaded<SportsCatalog> loaded = await repository(adapter)
+        .fetchCatalog(locale: 'de');
 
     expect(adapter.requests.single.uri.path, '/v1/sports');
     expect(adapter.requests.single.uri.queryParameters, <String, String>{

@@ -1,9 +1,8 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../data/attachment_picker.dart';
 import '../domain/attachment_store.dart';
 import '../domain/request_store.dart';
 import 'case_status_controller.dart';
@@ -27,38 +26,49 @@ class RequestsLocalDataWiper {
   /// Returns true only when both stores confirmed they are gone.
   ///
   /// A submission still running is cancelled first and its result marked
-  /// stale: an upload that ended after the wipe used to write its status link
+  /// stale: a request that ended after the wipe used to write its status link
   /// or its frozen draft straight back into the store just emptied.
   Future<bool> wipe() async {
     final RequestStore store = _ref.read(requestStoreProvider);
     final AttachmentStore attachments = _ref.read(attachmentStoreProvider);
-    _ref.read(requestsInFlightProvider.notifier).abandonAll();
+    final RequestsInFlight inFlight = _ref.read(
+      requestsInFlightProvider.notifier,
+    );
+    inFlight.beginWipe();
 
-    bool complete = true;
     try {
-      complete = await attachments.wipeEverything() && complete;
-    } catch (_) {
-      complete = false;
-    }
-    try {
-      complete = await store.wipeEverything() && complete;
-    } catch (_) {
-      complete = false;
-    }
+      bool complete = true;
+      try {
+        complete = await attachments.wipeEverything() && complete;
+      } catch (_) {
+        complete = false;
+      }
+      try {
+        complete = await store.wipeEverything() && complete;
+      } catch (_) {
+        complete = false;
+      }
+      if (!_ref.mounted) return complete;
+      inFlight.abandonAll();
+      // The wiped store stays sealed; from here on a fresh one is used.
+      _ref.read(requestsDataGenerationProvider.notifier).advance();
 
-    // Drops the in-memory copies too. Without this the screens keep showing
-    // drafts and cases whose bytes are already gone from disk — and the
-    // loaded statuses would keep links, download URLs and personal data in
-    // memory until the process ends (E-10). Fetches still running are
-    // discarded by the status controller when they return.
-    _ref.invalidate(requestsProvider);
-    _ref.invalidate(submissionsProvider);
-    _ref.invalidate(caseStatusProvider);
-    // Rebuilt now rather than on its next read: a fetch returning after this
-    // point must already see the new generation, or its own state read would
-    // rebuild first and then write the old answer into the fresh state.
-    _ref.read(caseStatusProvider);
-    return complete;
+      // Drops the in-memory copies too. Without this the screens keep showing
+      // drafts and cases whose bytes are already gone from disk — and the
+      // loaded statuses would keep links, download URLs and personal data in
+      // memory until the process ends (E-10). Fetches still running are
+      // discarded by the status controller when they return.
+      _ref.invalidate(requestsProvider);
+      _ref.invalidate(submissionsProvider);
+      _ref.invalidate(caseStatusProvider);
+      // Rebuilt now rather than on its next read: a fetch returning after this
+      // point must already see the new generation, or its own state read would
+      // rebuild first and then write the old answer into the fresh state.
+      _ref.read(caseStatusProvider);
+      return complete;
+    } finally {
+      inFlight.endWipe();
+    }
   }
 }
 

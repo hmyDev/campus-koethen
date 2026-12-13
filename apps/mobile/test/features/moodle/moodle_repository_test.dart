@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -141,46 +141,43 @@ void main() {
     expect(tokens.token, isNull);
   });
 
-  test(
-    'forum posts fall back only for recoverable failures and are wiped on disconnect',
-    () async {
-      tokens.token = const MoodleToken(value: 'tok', userId: 7);
-      api.forumPosts = [
-        const MoodleForumPost(
-          id: 13,
-          subject: 'Demo',
-          html: '<p>Demo</p>',
-          author: null,
-          created: null,
-        ),
-      ];
-      final fresh = await repo.loadForumPosts(
-        courseId: 1,
-        forumId: 2,
-        discussionId: 3,
-      );
-      expect(fresh.isOffline, isFalse);
-      api.forumPostsError = const MoodleFailure(
-        MoodleFailureKind.networkUnavailable,
-      );
-      final offline = await repo.loadForumPosts(
-        courseId: 1,
-        forumId: 2,
-        discussionId: 3,
-      );
-      expect(offline.isOffline, isTrue);
-      expect(offline.items.single.html, '<p>Demo</p>');
-      api.forumPostsError = const MoodleFailure(
-        MoodleFailureKind.permissionDenied,
-      );
-      await expectLater(
-        repo.loadForumPosts(courseId: 1, forumId: 2, discussionId: 3),
-        throwsA(const MoodleFailure(MoodleFailureKind.permissionDenied)),
-      );
-      await repo.disconnect();
-      expect(cache.forumPosts, isEmpty);
-    },
-  );
+  test('forum posts fall back only for recoverable failures and are wiped on disconnect', () async {
+    tokens.token = const MoodleToken(value: 'tok', userId: 7);
+    api.forumPosts = [
+      const MoodleForumPost(
+        id: 13,
+        subject: 'Demo',
+        html: '<p>Demo</p>',
+        author: null,
+        created: null,
+      ),
+    ];
+    final fresh = await repo.loadForumPosts(
+      courseId: 1,
+      forumId: 2,
+      discussionId: 3,
+    );
+    expect(fresh.isOffline, isFalse);
+    api.forumPostsError = const MoodleFailure(
+      MoodleFailureKind.networkUnavailable,
+    );
+    final offline = await repo.loadForumPosts(
+      courseId: 1,
+      forumId: 2,
+      discussionId: 3,
+    );
+    expect(offline.isOffline, isTrue);
+    expect(offline.items.single.html, '<p>Demo</p>');
+    api.forumPostsError = const MoodleFailure(
+      MoodleFailureKind.permissionDenied,
+    );
+    await expectLater(
+      repo.loadForumPosts(courseId: 1, forumId: 2, discussionId: 3),
+      throwsA(const MoodleFailure(MoodleFailureKind.permissionDenied)),
+    );
+    await repo.disconnect();
+    expect(cache.forumPosts, isEmpty);
+  });
 
   test(
     'an embedded image is available offline but not after access denial',
@@ -196,8 +193,7 @@ void main() {
       );
       const file = MoodleFile(
         fileName: 'demo.png',
-        fileUrl:
-            'https://moodle.hs-anhalt.de/webservice/pluginfile.php/42/mod_page/content/1/demo.png',
+        fileUrl: 'https://moodle.hs-anhalt.de/webservice/pluginfile.php/42/mod_page/content/1/demo.png',
       );
       final fresh = await repo.loadEmbeddedImage(file);
       expect(fresh.isOffline, isFalse);
@@ -219,6 +215,27 @@ void main() {
     },
   );
 
+  test('a forum attachment whose path does not decode is an invalid '
+      'response', () async {
+    tokens.token = const MoodleToken(value: 'tok', userId: 7);
+    repo = MoodleRepositoryImpl(
+      apiClient: api,
+      tokenStore: tokens,
+      cacheStore: cache,
+      fileDownloader: _ImageDownloader(),
+      clock: clock,
+    );
+    await expectLater(
+      repo.loadForumAttachment(
+        const MoodleFile(
+          fileName: 'k%F6then.pdf',
+          fileUrl: 'https://moodle.hs-anhalt.de/webservice/pluginfile.php/42/mod_forum/attachment/13/k%F6then.pdf',
+        ),
+      ),
+      throwsA(const MoodleFailure(MoodleFailureKind.invalidResponse)),
+    );
+  });
+
   test(
     'opened forum attachment is available offline but not after access denial',
     () async {
@@ -233,8 +250,7 @@ void main() {
       );
       const file = MoodleFile(
         fileName: 'demo.pdf',
-        fileUrl:
-            'https://moodle.hs-anhalt.de/webservice/pluginfile.php/42/mod_forum/attachment/13/demo.pdf',
+        fileUrl: 'https://moodle.hs-anhalt.de/webservice/pluginfile.php/42/mod_forum/attachment/13/demo.pdf',
       );
       final fresh = await repo.loadForumAttachment(file);
       expect(fresh.isOffline, isFalse);
@@ -268,8 +284,7 @@ void main() {
       );
       const chapter = MoodleFile(
         fileName: 'index.html',
-        fileUrl:
-            'https://moodle.hs-anhalt.de/webservice/pluginfile.php/99/mod_book/chapter/13/index.html',
+        fileUrl: 'https://moodle.hs-anhalt.de/webservice/pluginfile.php/99/mod_book/chapter/13/index.html',
         bookChapterId: 13,
         bookChapterTitle: 'Demo Kapitel',
       );
@@ -584,14 +599,11 @@ void main() {
       },
     );
 
-    test(
-      'refreshCourseDetail asks for contents, assignments and announcements at once',
-      () async {
-        await repo.refreshCourseDetail(1);
+    test('refreshCourseDetail asks for contents, assignments and announcements at once', () async {
+      await repo.refreshCourseDetail(1);
 
-        expect(api.maxConcurrentReads, greaterThanOrEqualTo(3));
-      },
-    );
+      expect(api.maxConcurrentReads, greaterThanOrEqualTo(3));
+    });
 
     test(
       'refreshCourseDetail still reports the original failure, not a wrapper',

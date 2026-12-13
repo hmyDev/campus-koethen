@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
 
@@ -207,7 +207,14 @@ class _WhenAndSource extends StatelessWidget {
     final DateTime? end = event.end;
     final DateTime? endDay = end == null
         ? null
-        : calendarDayOf(end, allDay: event.allDay);
+        : event.allDay
+        ? (end.isAfter(event.start)
+              ? calendarDayOf(
+                  end.subtract(const Duration(microseconds: 1)),
+                  allDay: true,
+                )
+              : startDay)
+        : calendarDayOf(end, allDay: false);
 
     final String when;
     if (event.allDay) {
@@ -287,9 +294,8 @@ class _Badge extends StatelessWidget {
         ],
         Text(
           label,
-          style: Theme.of(
-            context,
-          ).textTheme.labelSmall?.copyWith(color: effective),
+          style: Theme.of(context).textTheme.labelSmall
+              ?.copyWith(color: effective),
         ),
       ],
     );

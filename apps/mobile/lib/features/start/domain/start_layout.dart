@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter/foundation.dart';
@@ -110,9 +110,9 @@ class StartLayout {
 
   static List<AppModule> _shortcuts(Iterable<AppModule?> modules) =>
       List<AppModule>.unmodifiable(
-        _distinct(
-          modules,
-        ).where((AppModule m) => m != AppModule.start).take(maxShortcuts),
+        _distinct(modules)
+            .where((AppModule m) => m != AppModule.start)
+            .take(maxShortcuts),
       );
 
   /// The blocks not shown, in catalogue order.

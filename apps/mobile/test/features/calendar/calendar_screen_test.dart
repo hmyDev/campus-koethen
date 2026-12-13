@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/locale/locale_mode.dart';
@@ -16,6 +16,7 @@ import 'package:campus_koethen/features/calendar/presentation/calendar_screen.da
 import 'package:campus_koethen/features/calendar/presentation/calendar_source_sheets.dart';
 import 'package:campus_koethen/features/calendar/presentation/week_grid_view.dart';
 import 'package:campus_koethen/core/widgets/screen_scaffold.dart';
+import 'package:campus_koethen/core/widgets/status_banner.dart';
 import 'package:campus_koethen/core/widgets/time_rail.dart';
 import 'package:campus_koethen/features/calendar/presentation/week_strip.dart';
 import 'package:campus_koethen/features/notifications/application/notification_providers.dart';
@@ -26,7 +27,7 @@ import 'package:campus_koethen/features/events/application/event_source_filter.d
 import 'package:campus_koethen/features/timetable/application/timetable_week.dart';
 import 'package:campus_koethen/features/timetable/data/timetable_models.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
@@ -48,9 +49,8 @@ ApiClient _emptyApi() => fakeApiClient(
         envelope(<String, Object?>{'featureEnabled': true, 'groupCount': 1}),
       );
     }
-    final RegExpMatch? groupId = RegExp(
-      r'/timetable/groups/([^/]+)$',
-    ).firstMatch(options.path);
+    final RegExpMatch? groupId = RegExp(r'/timetable/groups/([^/]+)$')
+        .firstMatch(options.path);
     if (groupId != null) {
       return FakeHttpResponse(
         envelope(<String, Object?>{
@@ -142,11 +142,18 @@ void main() {
       expect(find.text('Stundenplan wird vorbereitet'), findsOneWidget);
     });
 
-    testWidgets('distinguishes a hidden source', (WidgetTester tester) async {
+    testWidgets('says nothing about a source the reader switched off', (
+      WidgetTester tester,
+    ) async {
+      // Hiding the timetable is a choice, not a problem: a banner restating
+      // it on every visit only takes room from the calendar. The selected
+      // sources action in the masthead already shows that not everything is
+      // visible.
       await pumpStatus(tester, CalendarTimetableState.hidden);
+      expect(find.byType(StatusBanner), findsNothing);
       expect(
         find.text('Stundenplan ist als Kalenderquelle ausgeblendet.'),
-        findsOneWidget,
+        findsNothing,
       );
     });
   });
@@ -535,6 +542,37 @@ void main() {
       expect(find.text('Events'), findsOneWidget);
       expect(find.text('Sichtbar'), findsNWidgets(2));
       expect(find.text('Nicht verbunden'), findsOneWidget);
+    });
+
+    testWidgets('shows that each source opens its own settings', (
+      WidgetTester tester,
+    ) async {
+      // The switch alone made the rows read as plain toggles; nobody found
+      // the course, Moodle and calendar settings behind a tap on the row.
+      await pumpCalendar(tester);
+      await openSources(tester);
+
+      expect(
+        find.text('Tippe auf eine Quelle, um sie einzurichten.'),
+        findsOneWidget,
+      );
+      for (final CalendarSource source in kMergeableCalendarSources) {
+        expect(
+          find.byKey(
+            ValueKey<String>('calendar-source-settings-${source.storageValue}'),
+          ),
+          findsOneWidget,
+          reason: '$source needs a visible way into its settings',
+        );
+      }
+
+      await tester.tap(
+        find.byKey(
+          const ValueKey<String>('calendar-source-settings-public-calendar'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Im Kalender anzeigen'), findsOneWidget);
     });
 
     testWidgets('respects the global public-calendar visibility setting', (

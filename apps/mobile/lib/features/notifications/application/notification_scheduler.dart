@@ -1,9 +1,10 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show immutable;
+
 import '../domain/notification_gateway.dart';
 import '../domain/notification_plan.dart';
 import '../domain/planned_notification.dart';

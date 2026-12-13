@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/network/api_meta.dart';
@@ -37,10 +37,8 @@ void main() {
   group('the site of a contact area', () {
     test('is read from the API answer', () {
       expect(
-        ContactArea.fromJson(<String, Object?>{
-          'slug': 'a',
-          'site': 'dessau',
-        })!.site,
+        ContactArea.fromJson(<String, Object?>{'slug': 'a', 'site': 'dessau'})!
+            .site,
         CampusSite.dessau,
       );
     });
@@ -51,10 +49,8 @@ void main() {
         CampusSite.koethen,
       );
       expect(
-        ContactArea.fromJson(<String, Object?>{
-          'slug': 'a',
-          'site': 'halle',
-        })!.site,
+        ContactArea.fromJson(<String, Object?>{'slug': 'a', 'site': 'halle'})!
+            .site,
         CampusSite.koethen,
       );
     });

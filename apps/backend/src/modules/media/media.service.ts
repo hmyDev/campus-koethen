@@ -1,9 +1,14 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { BodyTooLargeError, readBoundedBytes } from '../../common/http/bounded-body';
+import { BodyTooLargeError, readBoundedBytes, releaseBody } from '../../common/http/bounded-body';
 import { ENV } from '../../config/app-config.module';
 import { Env } from '../../config/env.schema';
-import { parseIfNoneMatch } from './media.conditional';
-import { isAllowedAttachmentType, isAllowedMediaType, normaliseMediaPath } from './media.path';
+import { matchesIfNoneMatch, parseIfNoneMatch } from './media.conditional';
+import {
+  canonicalAttachmentType,
+  canonicalMediaType,
+  hasAllowedMediaExtension,
+  normaliseMediaPath,
+} from './media.path';
 
 export interface MediaFile {
   kind: 'file';
@@ -24,7 +29,7 @@ export interface MediaNotModified {
 
 export type MediaResult = MediaFile | MediaNotModified;
 
-export type MediaFailure = 'not-found' | 'unsupported' | 'too-large' | 'unavailable';
+export type MediaFailure = 'not-found' | 'unsupported' | 'too-large' | 'unavailable' | 'timeout';
 
 export class MediaError extends Error {
   constructor(public readonly kind: MediaFailure) {
@@ -59,6 +64,18 @@ export class MediaService {
   /** An editorial image far above this is a mistake, not a photo. */
   static readonly maxBytes = 12 * 1024 * 1024;
 
+  /**
+   * Ceiling on distinct simultaneous upstream media downloads so concurrent
+   * cache-miss bursts cannot exhaust the Node heap (at most 16 × 12 MiB).
+   */
+  static readonly maxConcurrentFetches = 16;
+
+  private readonly inFlight = new Map<
+    string,
+    { validatorHeader: string | null; promise: Promise<MediaResult> }
+  >();
+  private activeFetches = 0;
+
   constructor(@Inject(ENV) private readonly env: Env) {
     this.baseUrl = env.STRAPI_BASE_URL.replace(/\/+$/, '');
   }
@@ -67,10 +84,10 @@ export class MediaService {
    * Fetches one image, revalidating instead of re-downloading when the client
    * already has a copy.
    *
-   * The endpoint has always handed out Strapi's ETag; without this it never
-   * accepted one back, so a revalidating client pulled the full image through
-   * this process every time — the most expensive path in the API measured in
-   * bytes.
+   * Concurrent requests for the same canonical path share a single in-flight
+   * upstream download — even when callers send distinct `If-None-Match` tags —
+   * so bursts cannot bypass coalescing to buffer duplicate 12 MiB copies or
+   * exhaust the concurrency ceiling.
    */
   async fetch(
     path: string,
@@ -88,6 +105,74 @@ export class MediaService {
     // ASCII — so a forwarded value cannot carry a CR, LF or NUL and cannot
     // smuggle a second header onto the outgoing request.
     const validator = parseIfNoneMatch(options.ifNoneMatch);
+    const attachment = options.attachment === true;
+
+    const assetKey = `${attachment ? 'file' : 'img'}:${safe}`;
+    const validatorHeader = validator?.header ?? null;
+    const existing = this.inFlight.get(assetKey);
+    if (existing) {
+      const result = await existing.promise;
+      if (existing.validatorHeader === validatorHeader) {
+        return result;
+      }
+      if (result.kind === 'file') {
+        if (validator !== null && matchesIfNoneMatch(validator, result.etag)) {
+          return { kind: 'not-modified', etag: result.etag ?? validator.sole };
+        }
+        return result;
+      }
+      if (validator !== null && matchesIfNoneMatch(validator, result.etag)) {
+        return { kind: 'not-modified', etag: result.etag ?? validator.sole };
+      }
+      return this.joinOrStartUnconditional(assetKey, safe, attachment, validator);
+    }
+    const pending = this.fetchBounded(safe, validator, attachment).finally(() => {
+      if (this.inFlight.get(assetKey)?.promise === pending) {
+        this.inFlight.delete(assetKey);
+      }
+    });
+    this.inFlight.set(assetKey, { validatorHeader, promise: pending });
+    return pending;
+  }
+
+  private async joinOrStartUnconditional(
+    assetKey: string,
+    safe: string,
+    attachment: boolean,
+    validator: ReturnType<typeof parseIfNoneMatch>,
+  ): Promise<MediaResult> {
+    const existing = this.inFlight.get(assetKey);
+    let pending: Promise<MediaResult>;
+    if (existing && existing.validatorHeader === null) {
+      pending = existing.promise;
+    } else {
+      pending = this.fetchBounded(safe, null, attachment).finally(() => {
+        if (this.inFlight.get(assetKey)?.promise === pending) {
+          this.inFlight.delete(assetKey);
+        }
+      });
+      this.inFlight.set(assetKey, { validatorHeader: null, promise: pending });
+    }
+    const result = await pending;
+    if (
+      result.kind === 'file' &&
+      validator !== null &&
+      matchesIfNoneMatch(validator, result.etag)
+    ) {
+      return { kind: 'not-modified', etag: result.etag ?? validator.sole };
+    }
+    return result;
+  }
+
+  private async fetchBounded(
+    safe: string,
+    validator: ReturnType<typeof parseIfNoneMatch>,
+    attachment: boolean,
+  ): Promise<MediaResult> {
+    if (this.activeFetches >= MediaService.maxConcurrentFetches) {
+      throw new MediaError('unavailable');
+    }
+    this.activeFetches += 1;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.env.STRAPI_TIMEOUT_MS);
@@ -100,41 +185,63 @@ export class MediaService {
         // to issue one.
         redirect: 'error',
         headers: {
-          Accept: 'image/*',
+          Accept: attachment ? '*/*' : 'image/*',
+          // Images, PDFs and ZIPs are already compressed; disabling transparent
+          // transport decompression prevents decompression bombs against the
+          // bounded byte reader.
+          'Accept-Encoding': 'identity',
           ...(validator === null ? {} : { 'If-None-Match': validator.header }),
         },
       });
 
-      // Checked before `response.ok`, which is false for a 304. Nothing else
-      // is inspected: a 304 carries no content type and no body, so the type
-      // and size guards below have nothing to guard. Only honoured when we
-      // actually asked conditionally — an unsolicited 304 is a broken upstream,
-      // not an answer.
+      // Checked before `response.ok`, which is false for a 304. Only honoured
+      // when we actually asked conditionally — an unsolicited 304 is a broken
+      // upstream, not an answer. If the upstream includes a Content-Type header
+      // on the 304, verify it against the allowlist before answering 304.
       if (validator !== null && response.status === 304) {
+        const headerType = response.headers.get('content-type');
+        if (headerType !== null) {
+          const allowed = attachment
+            ? canonicalAttachmentType(headerType)
+            : canonicalMediaType(headerType);
+          if (allowed === null) {
+            await releaseBody(response);
+            throw new MediaError('unsupported');
+          }
+        } else if (!hasAllowedMediaExtension(safe, attachment)) {
+          await releaseBody(response);
+          throw new MediaError('unsupported');
+        }
+        await releaseBody(response);
         // RFC 9110 §15.4.5 says a 304 SHOULD carry the validator. When it does
         // not, the client's own tag stands in — but only when it named exactly
         // one, since echoing a whole list as an ETag would be nonsense.
         return { kind: 'not-modified', etag: response.headers.get('etag') ?? validator.sole };
       }
 
+      // Every refusal below hands the unread body back first. Left alone, it
+      // keeps the connection to Strapi open until garbage collection, and a
+      // 404 is exactly the answer the edge cache does not absorb.
       if (response.status === 404) {
+        await releaseBody(response);
         throw new MediaError('not-found');
       }
       if (!response.ok) {
+        await releaseBody(response);
         throw new MediaError('unavailable');
       }
 
-      const contentType = response.headers.get('content-type');
-      if (
-        !(options.attachment
-          ? isAllowedAttachmentType(contentType)
-          : isAllowedMediaType(contentType))
-      ) {
+      const contentType = attachment
+        ? canonicalAttachmentType(response.headers.get('content-type'))
+        : canonicalMediaType(response.headers.get('content-type'));
+      if (contentType === null) {
+        await releaseBody(response);
         throw new MediaError('unsupported');
       }
 
       const declared = Number(response.headers.get('content-length') ?? '0');
       if (Number.isFinite(declared) && declared > MediaService.maxBytes) {
+        await releaseBody(response);
         throw new MediaError('too-large');
       }
 
@@ -146,7 +253,7 @@ export class MediaService {
       return {
         kind: 'file',
         body,
-        contentType: contentType as string,
+        contentType,
         etag: response.headers.get('etag'),
       };
     } catch (error) {
@@ -156,8 +263,11 @@ export class MediaService {
       if (error instanceof BodyTooLargeError) {
         throw new MediaError('too-large');
       }
-      throw new MediaError('unavailable');
+      // Only this service's own timer aborts the request: Strapi did not
+      // answer in time, which is a different answer from "cannot be reached".
+      throw new MediaError(controller.signal.aborted ? 'timeout' : 'unavailable');
     } finally {
+      this.activeFetches -= 1;
       clearTimeout(timer);
     }
   }

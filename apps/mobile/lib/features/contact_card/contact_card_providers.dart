@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:typed_data';
@@ -97,6 +97,9 @@ final contactImageServiceProvider = Provider<ContactImageService>((ref) {
       return current?.userId == credential?.userId ? credential : null;
     },
     sessionGeneration: () => ref.read(nextcloudSessionGenerationProvider),
+    isSessionCurrent: (int generation) => ref
+        .read(nextcloudSessionGenerationProvider.notifier)
+        .isCurrent(generation),
   );
 });
 

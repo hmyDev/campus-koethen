@@ -25,6 +25,17 @@ function jsonResponse(body: string, init: ResponseInit = {}): Response {
   });
 }
 
+/** A body that records whether the client handed its connection back. */
+function watchedBody(): { stream: ReadableStream<Uint8Array>; cancelled: () => boolean } {
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return { stream, cancelled: () => cancelled };
+}
+
 describe('WebUntisClient', () => {
   let fetchMock: jest.SpyInstance;
 
@@ -43,6 +54,31 @@ describe('WebUntisClient', () => {
       );
     return fetchMock;
   };
+
+  // Two calls that started together both measured the distance to the same
+  // last request, slept for the same time and then asked at the same moment.
+  it('keeps its distance between calls that start together', async () => {
+    const years =
+      '[{"id":49,"name":"2026/2026","dateRange":{"start":"2026-04-07","end":"2026-09-30"}}]';
+    const startedAt: number[] = [];
+    stubFetch(async () => {
+      startedAt.push(Date.now());
+      return jsonResponse(years);
+    });
+    const client = new WebUntisClient(makeEnv({ WEBUNTIS_REQUEST_SPACING_MS: '60' }));
+
+    await Promise.all([
+      client.fetchSchoolYears(),
+      client.fetchSchoolYears(),
+      client.fetchSchoolYears(),
+    ]);
+
+    expect(startedAt).toHaveLength(3);
+    const sorted = [...startedAt].sort((a, b) => a - b);
+    // A timer may fire a millisecond early.
+    expect(sorted[1]! - sorted[0]!).toBeGreaterThanOrEqual(59);
+    expect(sorted[2]! - sorted[1]!).toBeGreaterThanOrEqual(59);
+  });
 
   describe('request shaping', () => {
     it('reads the public school-year list without a year header', async () => {
@@ -305,5 +341,29 @@ describe('WebUntisClient', () => {
         expect(text).not.toContain('<html');
       }
     });
+  });
+
+  it.each([
+    ['rate limiting', 429, 'application/json', {}],
+    ['a 404', 404, 'application/json', {}],
+    ['a server error', 503, 'application/json', {}],
+    ['an HTML page', 200, 'text/html', {}],
+    ['a declared size above the limit', 200, 'application/json', { 'content-length': '999999999' }],
+  ])('releases the body it refuses on %s', async (_label, status, type, extra) => {
+    const bodies: Array<ReturnType<typeof watchedBody>> = [];
+    stubFetch(async () => {
+      const body = watchedBody();
+      bodies.push(body);
+      return new Response(body.stream, {
+        status,
+        headers: { 'content-type': type, ...extra },
+      });
+    });
+
+    await expect(
+      new WebUntisClient(makeEnv({ WEBUNTIS_RETRY_ATTEMPTS: '0' })).fetchAppData(),
+    ).rejects.toBeInstanceOf(WebUntisError);
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies.every((body) => body.cancelled())).toBe(true);
   });
 });

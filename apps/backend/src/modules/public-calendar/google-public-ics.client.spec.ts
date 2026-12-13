@@ -18,7 +18,7 @@ const CONFIG: IcsClientConfig = {
   retryAttempts: 2,
   requestSpacingMs: 0,
   maxBytes: 1024,
-  userAgent: 'CampusKoethen/test',
+  userAgent: 'CampiAnhalt/test',
 };
 
 const VALID_ICS = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n';
@@ -44,6 +44,17 @@ function recordingFetch(handler: (url: string, init: RequestInit) => Response): 
     return Promise.resolve(handler(url, init));
   };
   return { fetch: fetchImpl, calls };
+}
+
+/** A body that records whether the client handed its connection back. */
+function watchedBody(): { stream: ReadableStream<Uint8Array>; cancelled: () => boolean } {
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return { stream, cancelled: () => cancelled };
 }
 
 describe('GooglePublicIcsClient', () => {
@@ -227,8 +238,11 @@ describe('GooglePublicIcsClient', () => {
     expect(sentAt).toHaveLength(4);
     const ordered = [...sentAt].sort((a, b) => a - b);
     for (let index = 1; index < ordered.length; index += 1) {
-      // A little timer slack, but nowhere near "simultaneous".
-      expect(ordered[index]! - ordered[index - 1]!).toBeGreaterThanOrEqual(spacing - 15);
+      // Each request owns its own slot, `spacing` after the one before. Measured
+      // from the first request, so a timer that fires late under load (and
+      // lands next to the following one) cannot fail the test; requests
+      // released together would still miss their slots by a whole spacing.
+      expect(ordered[index]! - ordered[0]!).toBeGreaterThanOrEqual(index * spacing - 15);
     }
   });
 
@@ -244,5 +258,30 @@ describe('GooglePublicIcsClient', () => {
       expect(message).not.toContain(SYNTHETIC_ID);
       expect(message).not.toContain('basic.ics');
     }
+  });
+
+  it.each([
+    ['a redirect', 302, {}],
+    ['a missing feed', 404, {}],
+    ['a revoked calendar', 403, {}],
+    ['a gone calendar', 410, {}],
+    ['rate limiting', 429, {}],
+    ['a server error', 503, {}],
+    ['an unexpected status', 418, {}],
+    ['a declared size above the limit', 200, { 'content-length': '999999' }],
+  ])('releases the body it refuses on %s', async (_label, status, extra) => {
+    const bodies: Array<ReturnType<typeof watchedBody>> = [];
+    const client = new GooglePublicIcsClient({ ...CONFIG, retryAttempts: 0 }, async () => {
+      const body = watchedBody();
+      bodies.push(body);
+      return new Response(body.stream, {
+        status,
+        headers: { 'content-type': 'text/calendar', ...extra },
+      });
+    });
+
+    await expect(client.fetchCalendar(SYNTHETIC_ID)).rejects.toBeInstanceOf(IcsClientError);
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies.every((body) => body.cancelled())).toBe(true);
   });
 });

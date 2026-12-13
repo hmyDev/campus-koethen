@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -13,6 +13,7 @@ import 'package:campus_koethen/features/community/domain/talk_capabilities.dart'
 import 'package:campus_koethen/features/community/domain/talk_failure.dart';
 import 'package:campus_koethen/features/community/domain/talk_local_store.dart';
 import 'package:campus_koethen/features/community/domain/talk_message.dart';
+import 'package:campus_koethen/features/community/domain/talk_notification_cursor.dart';
 import 'package:campus_koethen/features/community/domain/talk_photo_store.dart';
 import 'package:campus_koethen/features/community/domain/talk_poll.dart';
 import 'package:campus_koethen/features/community/domain/talk_room.dart';
@@ -81,9 +82,12 @@ class InMemoryTalkLocalStore implements TalkLocalStore {
   LocalChatSections? localSections;
   final Map<String, List<TalkMessage>> messages = <String, List<TalkMessage>>{};
   final Map<String, int> commonRead = <String, int>{};
-  List<int>? notified;
   int wipes = 0;
   Map<String, ChatLookOverride>? looks;
+
+  /// The wipe cannot confirm, as with an unavailable keystore. Nothing is
+  /// deleted then.
+  bool failWipe = false;
 
   /// The looks cannot be read, as with a broken cache.
   bool failLooks = false;
@@ -111,28 +115,60 @@ class InMemoryTalkLocalStore implements TalkLocalStore {
   Future<List<TalkMessage>?> readMessages(String token) async =>
       messages[token];
   @override
-  Future<void> writeMessages(String token, List<TalkMessage> value) async =>
-      messages[token] = value;
+  Future<void> writeMessages(
+    String token,
+    List<TalkMessage> value, {
+    bool? historyComplete,
+  }) async {
+    messages[token] = value;
+    if (historyComplete != null) complete[token] = historyComplete;
+  }
+
+  @override
+  Future<void> deleteMessages(String token) async {
+    messages.remove(token);
+    complete.remove(token);
+    commonRead.remove(token);
+  }
+
+  /// Chats whose kept messages reach back to their first one.
+  final Map<String, bool> complete = <String, bool>{};
+  @override
+  Future<bool> readHistoryComplete(String token) async =>
+      complete[token] ?? false;
   @override
   Future<int?> readCommonRead(String token) async => commonRead[token];
   @override
   Future<void> writeCommonRead(String token, int messageId) async =>
       commonRead[token] = messageId;
   @override
-  Future<List<int>?> readNotifiedIds() async => notified;
-  @override
-  Future<void> writeNotifiedIds(List<int> ids) async => notified = ids;
-  @override
   Future<bool> wipe() async {
     wipes++;
+    if (failWipe) return false;
     rooms = null;
     tags = null;
     localSections = null;
     messages.clear();
+    complete.clear();
     commonRead.clear();
-    notified = null;
     looks = null;
     return true;
+  }
+}
+
+/// The ids of Talk hints already shown, in memory.
+class InMemoryTalkNotificationCursor implements TalkNotificationCursor {
+  List<int>? notified;
+  int clears = 0;
+
+  @override
+  Future<List<int>?> read() async => notified;
+  @override
+  Future<void> write(List<int> ids) async => notified = ids;
+  @override
+  Future<void> clear() async {
+    clears++;
+    notified = null;
   }
 }
 
@@ -278,12 +314,21 @@ class FakeTalkApi implements TalkApi {
   /// Calls whose name starts with this fail with [error] or a network error;
   /// with it set, [error] hits only those calls.
   String? failOn;
+
+  /// Calls whose name starts with [gatedCall] wait for [callGate] before
+  /// they answer, as a slow network would.
+  String? gatedCall;
+  Completer<void>? callGate;
   final List<String> calls = <String>[];
   final Map<String, String> descriptions = <String, String>{};
   int _nextId = 1000;
 
   Future<T> _do<T>(String call, FutureOr<T> Function() body) async {
     calls.add(call);
+    final Completer<void>? gate = callGate;
+    if (gate != null && gatedCall != null && call.startsWith(gatedCall!)) {
+      await gate.future;
+    }
     if (failOn != null && call.startsWith(failOn!)) {
       throw error ?? const TalkFailure(TalkFailureKind.networkUnavailable);
     }
@@ -569,6 +614,17 @@ class FakeTalkApi implements TalkApi {
     own = <TalkRoom>[for (final TalkRoom r in own) r.token == token ? room : r];
     return room;
   });
+
+  /// The `lastKnownMessageId` of every long poll, in order.
+  final List<int?> pollsSince = <int?>[];
+
+  /// Answers a long poll instead of letting it wait for its cancellation.
+  Future<TalkChatPage> Function(int? since)? onPoll;
+
+  /// Holds every request for older messages a person scrolled up for (a
+  /// page of 100) until completed; the background's pages of 200 pass.
+  Completer<void>? holdOlder;
+
   @override
   Future<TalkChatPage> messages(
     NextcloudCredential c,
@@ -580,14 +636,36 @@ class FakeTalkApi implements TalkApi {
   }) async {
     if (lookIntoFuture) {
       calls.add('poll:$token');
-      // Long poll: wait until canceled.
-      await (canceled ?? Completer<void>().future);
-      return TalkChatPage.empty;
+      pollsSince.add(lastKnownMessageId);
+      final Future<void> stop = canceled ?? Completer<void>().future;
+      final Future<TalkChatPage> Function(int? since)? answer = onPoll;
+      if (answer == null) {
+        // Long poll: wait until canceled.
+        await stop;
+        return TalkChatPage.empty;
+      }
+      return Future.any(<Future<TalkChatPage>>[
+        answer(lastKnownMessageId),
+        stop.then((_) => TalkChatPage.empty),
+      ]);
     }
-    return _do(
-      'messages:$token',
-      () => TalkChatPage(messages: chat, lastCommonRead: lastCommonRead),
-    );
+    if (lastKnownMessageId != null && limit == 100) await holdOlder?.future;
+    // As Talk answers: the newest [limit] messages older than
+    // [lastKnownMessageId], newest first.
+    return _do('messages:$token', () {
+      final List<TalkMessage> older =
+          chat
+              .where(
+                (TalkMessage m) =>
+                    lastKnownMessageId == null || m.id < lastKnownMessageId,
+              )
+              .toList()
+            ..sort((TalkMessage a, TalkMessage b) => b.id.compareTo(a.id));
+      return TalkChatPage(
+        messages: older.take(limit).toList(),
+        lastCommonRead: lastCommonRead,
+      );
+    });
   }
 
   @override

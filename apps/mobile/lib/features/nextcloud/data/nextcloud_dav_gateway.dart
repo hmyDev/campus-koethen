@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -10,6 +10,7 @@ import 'package:dio/dio.dart';
 import 'package:xml/xml.dart';
 
 import '../../../core/documents/app_document.dart';
+import '../../../core/text/bounded_xml.dart';
 import '../domain/nextcloud_account.dart';
 import '../domain/nextcloud_contact_image.dart';
 import '../domain/nextcloud_entry.dart';
@@ -23,7 +24,7 @@ import '../domain/nextcloud_profile.dart';
 ///
 /// ASCII only, hence "Koethen": dart:io sends a header's code units as raw
 /// bytes, and the university's Nextcloud answers a Latin-1 "ö" with 500.
-const String kNextcloudUserAgent = 'Campus Koethen (Dateien)';
+const String kNextcloudUserAgent = 'Campi Anhalt (Dateien)';
 
 class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
   NextcloudDavGateway({
@@ -55,15 +56,20 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
 
   @override
   Future<NextcloudLoginStart> startLogin() async {
+    final CancelToken cancelToken = CancelToken();
     try {
-      final Response<Object?> response = await _dio.postUri<Object?>(
+      final Response<ResponseBody> response = await _dio.postUri<ResponseBody>(
         _profile.loginFlowUri,
-        options: Options(responseType: ResponseType.json),
+        cancelToken: cancelToken,
+        options: Options(responseType: ResponseType.stream),
       );
       if (response.statusCode != HttpStatus.ok) {
+        cancelToken.cancel('refused');
         throw const NextcloudFailure(NextcloudFailureKind.serviceUnavailable);
       }
-      final Map<String, Object?> body = _objectMap(response.data);
+      final Map<String, Object?> body = _objectMap(
+        await _readCappedJson(response, cancelToken),
+      );
       final Map<String, Object?> poll = _objectMap(body['poll']);
       final String token = _boundedString(poll['token'], max: 4096);
       final Uri pollUri = _strictUri(
@@ -109,26 +115,47 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
         if (wasCanceled) {
           throw const NextcloudFailure(NextcloudFailureKind.canceled);
         }
-        // Deliberately not cancelable. Nextcloud hands out the app password
-        // in exactly one 200 answer and then forgets the flow; aborting a poll
-        // in flight could discard that answer and leave a password issued
-        // that nobody can revoke. The poll is bounded by the transport
-        // timeouts, and a 200 that lands after a cancel is revoked below.
-        final Response<Object?> response = await _dio.postUri<Object?>(
-          start.pollUri,
-          data: <String, String>{'token': start.pollToken},
-          options: Options(
-            contentType: Headers.formUrlEncodedContentType,
-            responseType: ResponseType.json,
-          ),
-        );
+        // Deliberately not cancelable by user cancel. Nextcloud hands out the
+        // app password in exactly one 200 answer and then forgets the flow;
+        // aborting a poll in flight could discard that answer and leave a
+        // password issued that nobody can revoke. The poll is bounded by the
+        // transport timeouts and byte cap, and a 200 that lands after a cancel
+        // is revoked below.
+        final CancelToken pollCancel = CancelToken();
+        final Response<ResponseBody> response;
+        try {
+          response = await _dio.postUri<ResponseBody>(
+            start.pollUri,
+            data: <String, String>{'token': start.pollToken},
+            cancelToken: pollCancel,
+            options: Options(
+              contentType: Headers.formUrlEncodedContentType,
+              responseType: ResponseType.stream,
+            ),
+          );
+        } on DioException catch (error) {
+          // While the student signs in in the browser, the app is in the
+          // background, and Android 15+ blocks its network: every poll fails
+          // before it reaches the server. That is the expected state of a
+          // pending login, not a failure of it; the next poll after the
+          // return collects the app password. Bounded by loginTimeout.
+          if (wasCanceled || !_pollNeverReachedServer(error)) rethrow;
+          final bool canceledDuringDelay = await _delayOrCancel(canceled);
+          if (canceledDuringDelay) {
+            throw const NextcloudFailure(NextcloudFailureKind.canceled);
+          }
+          continue;
+        }
         if (wasCanceled) {
           if (response.statusCode == HttpStatus.ok) {
-            await _revokeIssuedAfterCancel(response.data);
+            await _revokeIssuedAfterCancel(response, pollCancel);
+          } else {
+            pollCancel.cancel('refused');
           }
           throw const NextcloudFailure(NextcloudFailureKind.canceled);
         }
         if (response.statusCode == HttpStatus.notFound) {
+          await _discardBody(response, pollCancel);
           final bool canceledDuringDelay = await _delayOrCancel(canceled);
           if (canceledDuringDelay) {
             throw const NextcloudFailure(NextcloudFailureKind.canceled);
@@ -136,10 +163,15 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
           continue;
         }
         if (response.statusCode != HttpStatus.ok) {
+          pollCancel.cancel('refused');
           throw const NextcloudFailure(NextcloudFailureKind.loginRejected);
         }
-        final Map<String, Object?> body = _objectMap(response.data);
-        final String server = _boundedString(body['server'], max: 2048);
+        final Map<String, Object?> body = _objectMap(
+          await _readCappedJson(response, pollCancel),
+        );
+        // Login name and app password first, and nothing else before the
+        // `try` below: this answer is the only one that carries the app
+        // password, so every later refusal has to be able to revoke it.
         final String loginName = _boundedString(body['loginName'], max: 512);
         final String appPassword = _boundedString(
           body['appPassword'],
@@ -150,7 +182,9 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
           appPassword: appPassword,
         );
         try {
-          final Uri serverUri = _strictUri(server);
+          final Uri serverUri = _strictUri(
+            _boundedString(body['server'], max: 2048),
+          );
           if (!_profile.allows(serverUri) ||
               (serverUri.path.isNotEmpty && serverUri.path != '/') ||
               serverUri.query.isNotEmpty ||
@@ -194,23 +228,25 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
   }) async {
     final CancelToken cancelToken = CancelToken();
     unawaited(canceled.then((_) => cancelToken.cancel('canceled')));
-    final Response<Object?> response = await _dio.getUri<Object?>(
+    final Response<ResponseBody> response = await _dio.getUri<ResponseBody>(
       _profile.currentUserUri,
       options: Options(
-        responseType: ResponseType.json,
+        responseType: ResponseType.stream,
         headers: _authorizedHeaders(loginName, appPassword),
       ),
       cancelToken: cancelToken,
     );
     if (response.statusCode == HttpStatus.unauthorized ||
         response.statusCode == HttpStatus.forbidden) {
+      cancelToken.cancel('refused');
       throw const NextcloudFailure(NextcloudFailureKind.loginRejected);
     }
     if (response.statusCode != HttpStatus.ok) {
+      cancelToken.cancel('refused');
       throw const NextcloudFailure(NextcloudFailureKind.serviceUnavailable);
     }
     final Map<String, Object?> ocs = _objectMap(
-      _objectMap(response.data)['ocs'],
+      _objectMap(await _readCappedJson(response, cancelToken))['ocs'],
     );
     final Map<String, Object?> meta = _objectMap(ocs['meta']);
     if (meta['statuscode'] != 100 && meta['statuscode'] != 200) {
@@ -222,21 +258,26 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
   @override
   Future<void> revoke(NextcloudCredential credential) async {
     _validateCredential(credential);
+    final CancelToken cancelToken = CancelToken();
     try {
-      final Response<Object?> response = await _dio.deleteUri<Object?>(
-        _profile.revokeAppPasswordUri,
-        options: Options(
-          responseType: ResponseType.json,
-          headers: _authorizedHeaders(
-            credential.loginName,
-            credential.appPassword,
-          ),
-        ),
-      );
+      final Response<ResponseBody> response = await _dio
+          .deleteUri<ResponseBody>(
+            _profile.revokeAppPasswordUri,
+            cancelToken: cancelToken,
+            options: Options(
+              responseType: ResponseType.stream,
+              headers: _authorizedHeaders(
+                credential.loginName,
+                credential.appPassword,
+              ),
+            ),
+          );
       final int status = response.statusCode ?? 0;
       if (status < 200 || status >= 300) {
+        cancelToken.cancel('refused');
         throw const NextcloudFailure(NextcloudFailureKind.serviceUnavailable);
       }
+      await _discardBody(response, cancelToken);
     } on NextcloudFailure {
       rethrow;
     } on DioException catch (error) {
@@ -260,10 +301,15 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
   /// Revokes an app password that was issued after the login was canceled.
   /// It is never returned, stored or logged; a body without a usable
   /// credential issued nothing that could be revoked.
-  Future<void> _revokeIssuedAfterCancel(Object? data) async {
+  Future<void> _revokeIssuedAfterCancel(
+    Response<ResponseBody> response,
+    CancelToken cancelToken,
+  ) async {
     final NextcloudCredential issued;
     try {
-      final Map<String, Object?> body = _objectMap(data);
+      final Map<String, Object?> body = _objectMap(
+        await _readCappedJson(response, cancelToken),
+      );
       issued = _issuedCredential(
         loginName: _boundedString(body['loginName'], max: 512),
         appPassword: _boundedString(body['appPassword'], max: 4096),
@@ -296,20 +342,26 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
     } on ArgumentError {
       throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
     }
+    final CancelToken cancelToken = CancelToken();
     try {
-      final Response<String> response = await _dio.requestUri<String>(
-        uri,
-        data: _propfindBody,
-        options: Options(
-          method: 'PROPFIND',
-          responseType: ResponseType.plain,
-          contentType: 'application/xml; charset=utf-8',
-          headers: <String, Object?>{
-            ..._authorizedHeaders(credential.loginName, credential.appPassword),
-            'Depth': '1',
-          },
-        ),
-      );
+      final Response<ResponseBody> response = await _dio
+          .requestUri<ResponseBody>(
+            uri,
+            cancelToken: cancelToken,
+            data: _propfindBody,
+            options: Options(
+              method: 'PROPFIND',
+              responseType: ResponseType.stream,
+              contentType: 'application/xml; charset=utf-8',
+              headers: <String, Object?>{
+                ..._authorizedHeaders(
+                  credential.loginName,
+                  credential.appPassword,
+                ),
+                'Depth': '1',
+              },
+            ),
+          );
       if (response.statusCode == HttpStatus.unauthorized ||
           response.statusCode == HttpStatus.forbidden) {
         throw const NextcloudFailure(NextcloudFailureKind.permissionDenied);
@@ -328,10 +380,7 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
       if (mediaType != 'application/xml' && mediaType != 'text/xml') {
         throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
       }
-      final String body = response.data ?? '';
-      if (body.length > _maxListingCharacters) {
-        throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
-      }
+      final String body = await _readCappedText(response, cancelToken);
       if (_unsafeXmlDeclaration.hasMatch(body)) {
         throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
       }
@@ -341,10 +390,14 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
         requestedSegments: requestedSegments,
       );
     } on NextcloudFailure {
+      // An answer turned away unread would otherwise keep arriving.
+      cancelToken.cancel('refused');
       rethrow;
     } on DioException catch (error) {
+      cancelToken.cancel('refused');
       throw _mapDio(error);
     } catch (_) {
+      cancelToken.cancel('refused');
       throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
     }
   }
@@ -354,6 +407,9 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
     required NextcloudCredential credential,
     required List<String> requestedSegments,
   }) {
+    if (!isBoundedXml(body, maxDepth: 32, maxElements: 200000)) {
+      throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
+    }
     final XmlDocument document = XmlDocument.parse(body);
     final XmlElement root = document.rootElement;
     if (!_isDavElement(root, 'multistatus')) {
@@ -443,6 +499,7 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
           sizeBytes: isDirectory ? null : size,
           mediaType: isDirectory ? null : mediaTypeRaw,
           modifiedAt: _parseHttpDate(modifiedRaw),
+          etag: strongEtag(_propertyText(properties, 'getetag')?.trim()),
         ),
       );
     }
@@ -544,13 +601,17 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
         sizeBytes: received,
       );
     } on NextcloudFailure {
+      // A refused download would otherwise keep arriving in the background.
+      cancelToken.cancel('refused');
       rethrow;
     } on DioException catch (error) {
+      cancelToken.cancel('refused');
       if (wasCanceled || CancelToken.isCancel(error)) {
         throw const NextcloudFailure(NextcloudFailureKind.canceled);
       }
       throw _mapDio(error, download: true);
     } catch (_) {
+      cancelToken.cancel('refused');
       throw const NextcloudFailure(NextcloudFailureKind.downloadFailed);
     }
   }
@@ -610,36 +671,44 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
       );
     }
     try {
-      final Response<Object?> response = await _dio.requestUri<Object?>(
-        uri,
-        data: file.openRead(),
-        options: Options(
-          method: 'PUT',
-          responseType: ResponseType.plain,
-          contentType: file.mediaType,
-          sendTimeout: const Duration(minutes: 10),
-          followRedirects: false,
-          headers: <String, Object?>{
-            ..._authorizedHeaders(credential.loginName, credential.appPassword),
-            Headers.contentLengthHeader: file.length,
-            'If-None-Match': '*',
-          },
-        ),
-        cancelToken: cancelToken,
-        onSendProgress: (int sent, int total) {
-          if (!wasCanceled) onProgress?.call(sent, file.length);
-        },
-      );
+      final Response<ResponseBody> response = await _dio
+          .requestUri<ResponseBody>(
+            uri,
+            data: file.openRead(),
+            options: Options(
+              method: 'PUT',
+              responseType: ResponseType.stream,
+              contentType: file.mediaType,
+              sendTimeout: const Duration(minutes: 10),
+              followRedirects: false,
+              headers: <String, Object?>{
+                ..._authorizedHeaders(
+                  credential.loginName,
+                  credential.appPassword,
+                ),
+                Headers.contentLengthHeader: file.length,
+                'If-None-Match': '*',
+              },
+            ),
+            cancelToken: cancelToken,
+            onSendProgress: (int sent, int total) {
+              if (!wasCanceled) onProgress?.call(sent, file.length);
+            },
+          );
       if (response.statusCode == HttpStatus.unauthorized ||
           response.statusCode == HttpStatus.forbidden) {
+        cancelToken.cancel('refused');
         throw const NextcloudFailure(NextcloudFailureKind.permissionDenied);
       }
       if (response.statusCode == HttpStatus.preconditionFailed) {
+        cancelToken.cancel('refused');
         throw const NextcloudFailure(NextcloudFailureKind.alreadyExists);
       }
       if (!_successfulMutationStatus(response.statusCode)) {
+        cancelToken.cancel('refused');
         throw const NextcloudFailure(NextcloudFailureKind.uploadFailed);
       }
+      await _discardBody(response, cancelToken);
       return response.headers;
     } on NextcloudFailure {
       rethrow;
@@ -668,31 +737,181 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
     } catch (_) {
       throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
     }
+    final String? listed = entry.etag;
     try {
-      final Response<Object?> response = await _dio.deleteUri<Object?>(
-        uri,
-        options: Options(
-          responseType: ResponseType.plain,
-          followRedirects: false,
-          headers: _authorizedHeaders(
-            credential.loginName,
-            credential.appPassword,
-          ),
-        ),
-      );
+      // WebDAV compares If-Match only for files. A folder's ETag changes with
+      // everything in it, so it is compared right before the delete instead.
+      if (entry.isDirectory &&
+          listed != null &&
+          await _currentFolderEtag(credential, uri) != listed) {
+        throw const NextcloudFailure(NextcloudFailureKind.changedOnServer);
+      }
+      final CancelToken deleteCancel = CancelToken();
+      final Response<ResponseBody> response = await _dio
+          .deleteUri<ResponseBody>(
+            uri,
+            cancelToken: deleteCancel,
+            options: Options(
+              responseType: ResponseType.stream,
+              followRedirects: false,
+              headers: <String, Object?>{
+                ..._authorizedHeaders(
+                  credential.loginName,
+                  credential.appPassword,
+                ),
+                if (!entry.isDirectory) HttpHeaders.ifMatchHeader: ?listed,
+              },
+            ),
+          );
       if (response.statusCode == HttpStatus.unauthorized ||
           response.statusCode == HttpStatus.forbidden) {
+        deleteCancel.cancel('refused');
         throw const NextcloudFailure(NextcloudFailureKind.permissionDenied);
       }
+      if (response.statusCode == HttpStatus.preconditionFailed) {
+        deleteCancel.cancel('refused');
+        throw const NextcloudFailure(NextcloudFailureKind.changedOnServer);
+      }
       if (!_successfulMutationStatus(response.statusCode)) {
+        deleteCancel.cancel('refused');
         throw const NextcloudFailure(NextcloudFailureKind.deleteFailed);
       }
+      await _discardBody(response, deleteCancel);
     } on NextcloudFailure {
       rethrow;
     } on DioException catch (error) {
       throw _mapDio(error, mutation: NextcloudFailureKind.deleteFailed);
     } catch (_) {
       throw const NextcloudFailure(NextcloudFailureKind.deleteFailed);
+    }
+  }
+
+  /// The folder's ETag as the server reports it now; null once it is gone.
+  Future<String?> _currentFolderEtag(
+    NextcloudCredential credential,
+    Uri uri,
+  ) async {
+    final CancelToken cancelToken = CancelToken();
+    final Response<ResponseBody> response = await _dio.requestUri<ResponseBody>(
+      uri,
+      cancelToken: cancelToken,
+      data: _etagPropfindBody,
+      options: Options(
+        method: 'PROPFIND',
+        responseType: ResponseType.stream,
+        followRedirects: false,
+        contentType: 'application/xml; charset=utf-8',
+        headers: <String, Object?>{
+          ..._authorizedHeaders(credential.loginName, credential.appPassword),
+          'Depth': '0',
+        },
+      ),
+    );
+    final int? status = response.statusCode;
+    final String? mediaType = _responseMediaType(response.headers);
+    if (status != HttpStatus.multiStatus ||
+        (mediaType != 'application/xml' && mediaType != 'text/xml')) {
+      // An answer turned away unread would otherwise keep arriving.
+      cancelToken.cancel('refused');
+      if (status == HttpStatus.unauthorized || status == HttpStatus.forbidden) {
+        throw const NextcloudFailure(NextcloudFailureKind.permissionDenied);
+      }
+      if (status == HttpStatus.notFound) return null;
+      throw const NextcloudFailure(NextcloudFailureKind.deleteFailed);
+    }
+    final String body = await _readCappedText(response, cancelToken);
+    if (_unsafeXmlDeclaration.hasMatch(body) ||
+        !isBoundedXml(body, maxDepth: 32, maxElements: 10000)) {
+      throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
+    }
+    final XmlElement root = XmlDocument.parse(body).rootElement;
+    final List<XmlElement> responses = root.childElements
+        .where((XmlElement element) => _isDavElement(element, 'response'))
+        .toList(growable: false);
+    if (!_isDavElement(root, 'multistatus') || responses.length != 1) {
+      throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
+    }
+    return strongEtag(
+      _propertyText(_successfulProperties(responses.single), 'getetag')?.trim(),
+    );
+  }
+
+  /// Reads a text answer of at most [maxBytes]. A longer one is
+  /// refused while it is still arriving, not after it was held in full:
+  /// Dio keeps reading a body it handed out until its request is canceled,
+  /// so [cancelToken] is what stops the transfer.
+  Future<String> _readCappedText(
+    Response<ResponseBody> response,
+    CancelToken cancelToken, {
+    int maxBytes = _maxListingBytes,
+  }) async {
+    const NextcloudFailure tooLarge = NextcloudFailure(
+      NextcloudFailureKind.invalidResponse,
+    );
+    final String? declaredRaw = response.headers.value(
+      Headers.contentLengthHeader,
+    );
+    final int? declared = declaredRaw == null
+        ? null
+        : int.tryParse(declaredRaw.trim());
+    final ResponseBody? body = response.data;
+    if (body == null) return '';
+    final BytesBuilder bytes = BytesBuilder(copy: false);
+    try {
+      if (declared != null && declared > maxBytes) throw tooLarge;
+      await for (final Uint8List chunk in body.stream) {
+        if (bytes.length + chunk.length > maxBytes) throw tooLarge;
+        bytes.add(chunk);
+      }
+    } catch (_) {
+      cancelToken.cancel('refused');
+      rethrow;
+    }
+    return utf8.decode(bytes.takeBytes());
+  }
+
+  Future<Object?> _readCappedJson(
+    Response<ResponseBody> response,
+    CancelToken cancelToken,
+  ) async {
+    try {
+      final String text = await _readCappedText(
+        response,
+        cancelToken,
+        maxBytes: _maxJsonBytes,
+      );
+      return jsonDecode(text);
+    } on FormatException {
+      throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
+    }
+  }
+
+  /// Lets a short unread body finish so the connection stays reusable, and
+  /// cancels the transfer if a server sends an unexpectedly large body.
+  Future<void> _discardBody(
+    Response<ResponseBody> response,
+    CancelToken cancelToken,
+  ) async {
+    final ResponseBody? body = response.data;
+    if (body == null) return;
+    final int? declared = int.tryParse(
+      response.headers.value(Headers.contentLengthHeader)?.trim() ?? '',
+    );
+    if (declared != null && declared > _maxDiscardedBytes) {
+      if (!cancelToken.isCancelled) cancelToken.cancel('refused');
+      return;
+    }
+    var seen = 0;
+    try {
+      await for (final Uint8List chunk in body.stream) {
+        seen += chunk.length;
+        if (seen > _maxDiscardedBytes) {
+          if (!cancelToken.isCancelled) cancelToken.cancel('refused');
+          return;
+        }
+      }
+    } catch (_) {
+      if (!cancelToken.isCancelled) cancelToken.cancel('refused');
     }
   }
 
@@ -718,6 +937,7 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
           folder.statusCode != HttpStatus.methodNotAllowed) {
         throw const NextcloudFailure(NextcloudFailureKind.uploadFailed);
       }
+      await _ensureOwnContactFolder(account, directory);
     }
     final headers = await _putFile(
       account,
@@ -740,10 +960,13 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
   ) async {
     _validateCredential(account);
     final path = _contactImagePath(filename);
-    final Response<Object?> response;
+    final CancelToken cancelToken = CancelToken();
+    final Response<ResponseBody> response;
+    final Object? decoded;
     try {
-      response = await _dio.postUri<Object?>(
+      response = await _dio.postUri<ResponseBody>(
         _profile.sharesUri,
+        cancelToken: cancelToken,
         data: <String, String>{
           'path': path,
           'shareType': '3',
@@ -752,15 +975,20 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
         },
         options: Options(
           contentType: Headers.formUrlEncodedContentType,
-          responseType: ResponseType.json,
+          responseType: ResponseType.stream,
           followRedirects: false,
           headers: _authorizedHeaders(account.loginName, account.appPassword),
         ),
       );
+      if (!_successfulMutationStatus(response.statusCode)) {
+        cancelToken.cancel('refused');
+        throw const NextcloudFailure(NextcloudFailureKind.shareFailed);
+      }
+      decoded = await _readCappedJson(response, cancelToken);
     } on DioException catch (error) {
       throw _mapDio(error, mutation: NextcloudFailureKind.shareFailed);
     }
-    final ocs = _successfulShareResponse(response);
+    final ocs = _successfulShareBody(decoded);
     final data = _objectMap(ocs['data']);
     final url = data['url'];
     final link = url is String ? publicContactImageUri(url) : null;
@@ -779,6 +1007,15 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
         data['uid_file_owner'] != account.userId ||
         data['item_type'] != 'file' ||
         confirmedExpiry == null) {
+      // A link the server did create must not outlive the refusal: nothing
+      // records it, so nothing would revoke it before it expires.
+      if (shareId != null && shareId > 0) {
+        try {
+          await revokeContactImageShare(account, shareId);
+        } catch (_) {
+          // Reported as the refusal below; the link expires on its own.
+        }
+      }
       throw const NextcloudFailure(NextcloudFailureKind.shareFailed);
     }
     return NextcloudContactShare(
@@ -798,18 +1035,26 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
       throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
     }
     final shares = _profile.sharesUri;
+    final CancelToken cancelToken = CancelToken();
     try {
-      final response = await _dio.deleteUri<Object?>(
+      final response = await _dio.deleteUri<ResponseBody>(
         shares.replace(path: '${shares.path}/$shareId'),
+        cancelToken: cancelToken,
         options: Options(
-          responseType: ResponseType.json,
+          responseType: ResponseType.stream,
           followRedirects: false,
           headers: _authorizedHeaders(account.loginName, account.appPassword),
         ),
       );
-      if (response.statusCode != HttpStatus.notFound) {
-        _successfulShareResponse(response);
+      if (response.statusCode == HttpStatus.notFound) {
+        await _discardBody(response, cancelToken);
+        return;
       }
+      if (!_successfulMutationStatus(response.statusCode)) {
+        cancelToken.cancel('refused');
+        throw const NextcloudFailure(NextcloudFailureKind.shareFailed);
+      }
+      _successfulShareBody(await _readCappedJson(response, cancelToken));
     } on DioException catch (error) {
       throw _mapDio(error, mutation: NextcloudFailureKind.deleteFailed);
     }
@@ -820,9 +1065,8 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
     NextcloudCredential account,
     String filename, {
     String? expectedEtag,
-    ContactImageFolder folder = ContactImageFolder.shared,
   }) async {
-    final path = _contactImagePath(filename, folder: folder);
+    final path = _contactImagePath(filename);
     const failure = NextcloudFailureKind.deleteFailed;
     final head = await _contactDavRequest(
       account,
@@ -855,17 +1099,100 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
     }
   }
 
-  String _contactImagePath(
-    String filename, {
-    ContactImageFolder folder = ContactImageFolder.shared,
-  }) {
+  /// The contact-card folders must be the account's own (AGENTS.md: "eigener
+  /// Unterordner"). A folder another account shared under the same name is
+  /// mounted in the root as well, and MKCOL then answers 405 exactly as for
+  /// an own one: the picture would be written into that account's storage,
+  /// beyond the reach of the cleanup. Checked before anything goes into it.
+  Future<void> _ensureOwnContactFolder(
+    NextcloudCredential account,
+    String directory,
+  ) async {
+    const NextcloudFailure refused = NextcloudFailure(
+      NextcloudFailureKind.uploadFailed,
+    );
+    final CancelToken cancelToken = CancelToken();
+    final Response<ResponseBody> response;
+    try {
+      response = await _dio.requestUri<ResponseBody>(
+        _profile.davUri(userId: account.userId, path: directory),
+        cancelToken: cancelToken,
+        data: _ownershipPropfindBody,
+        options: Options(
+          method: 'PROPFIND',
+          responseType: ResponseType.stream,
+          followRedirects: false,
+          contentType: 'application/xml; charset=utf-8',
+          headers: <String, Object?>{
+            ..._authorizedHeaders(account.loginName, account.appPassword),
+            'Depth': '0',
+          },
+        ),
+      );
+    } on DioException catch (error) {
+      throw _mapDio(error, mutation: NextcloudFailureKind.uploadFailed);
+    }
+    final String? mediaType = _responseMediaType(response.headers);
+    if (response.statusCode != HttpStatus.multiStatus ||
+        (mediaType != 'application/xml' && mediaType != 'text/xml')) {
+      // An answer turned away unread would otherwise keep arriving.
+      cancelToken.cancel('refused');
+      throw refused;
+    }
+    final String body;
+    try {
+      body = await _readCappedText(response, cancelToken);
+    } on DioException catch (error) {
+      throw _mapDio(error, mutation: NextcloudFailureKind.uploadFailed);
+    } catch (_) {
+      throw refused;
+    }
+    if (_unsafeXmlDeclaration.hasMatch(body) ||
+        !isBoundedXml(body, maxDepth: 32, maxElements: 10000)) {
+      throw refused;
+    }
+    final XmlElement root;
+    try {
+      root = XmlDocument.parse(body).rootElement;
+    } on XmlException {
+      throw refused;
+    }
+    final List<XmlElement> responses = root.childElements
+        .where((XmlElement element) => _isDavElement(element, 'response'))
+        .toList(growable: false);
+    if (!_isDavElement(root, 'multistatus') || responses.length != 1) {
+      throw refused;
+    }
+    String? owner;
+    String? permissions;
+    for (final XmlElement propertySet in _successfulProperties(
+      responses.single,
+    )) {
+      for (final XmlElement property in propertySet.childElements) {
+        if (property.name.namespaceUri != _ownCloudNamespace) continue;
+        if (property.name.local == 'owner-id') owner = property.innerText;
+        if (property.name.local == 'permissions') {
+          permissions = property.innerText;
+        }
+      }
+    }
+    // `S`: shared with this account; `M`: a mount such as external storage.
+    if (owner?.trim() != account.userId ||
+        permissions == null ||
+        permissions.contains('S') ||
+        permissions.contains('M')) {
+      throw refused;
+    }
+  }
+
+  String _contactImagePath(String filename) {
     if (!isContactImageName(filename)) {
       throw const NextcloudFailure(NextcloudFailureKind.invalidFileName);
     }
-    return '${folder.path}/$filename';
+    return '$contactImageDirectory/$filename';
   }
 
-  Future<Response<Object?>> _contactDavRequest(
+  Future<Response<ResponseBody>> _contactDavRequest(
     NextcloudCredential account,
     String method,
     String path, {
@@ -873,19 +1200,24 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
     String? ifMatch,
   }) async {
     _validateCredential(account);
+    final CancelToken cancelToken = CancelToken();
     try {
-      return await _dio.requestUri<Object?>(
-        _profile.davUri(userId: account.userId, path: path),
-        options: Options(
-          method: method,
-          responseType: ResponseType.plain,
-          followRedirects: false,
-          headers: {
-            ..._authorizedHeaders(account.loginName, account.appPassword),
-            HttpHeaders.ifMatchHeader: ?ifMatch,
-          },
-        ),
-      );
+      final Response<ResponseBody> response = await _dio
+          .requestUri<ResponseBody>(
+            _profile.davUri(userId: account.userId, path: path),
+            cancelToken: cancelToken,
+            options: Options(
+              method: method,
+              responseType: ResponseType.stream,
+              followRedirects: false,
+              headers: {
+                ..._authorizedHeaders(account.loginName, account.appPassword),
+                HttpHeaders.ifMatchHeader: ?ifMatch,
+              },
+            ),
+          );
+      await _discardBody(response, cancelToken);
+      return response;
     } on DioException catch (error) {
       throw _mapDio(error, mutation: failure);
     }
@@ -898,11 +1230,8 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
       .trim()
       .toLowerCase();
 
-  Map<String, Object?> _successfulShareResponse(Response<Object?> response) {
-    if (!_successfulMutationStatus(response.statusCode)) {
-      throw const NextcloudFailure(NextcloudFailureKind.shareFailed);
-    }
-    final ocs = _objectMap(_objectMap(response.data)['ocs']);
+  Map<String, Object?> _successfulShareBody(Object? body) {
+    final ocs = _objectMap(_objectMap(body)['ocs']);
     final code = _objectMap(ocs['meta'])['statuscode'];
     if (code != 100 && code != 200 && code != 201) {
       throw const NextcloudFailure(NextcloudFailureKind.shareFailed);
@@ -1012,6 +1341,13 @@ class NextcloudDavGateway implements NextcloudGateway, NextcloudContactImages {
       throw const NextcloudFailure(NextcloudFailureKind.invalidResponse);
     }
   }
+
+  /// A connection that could not be opened, so the server never saw the poll
+  /// and cannot have spent its one app-password answer on it. A rejected TLS
+  /// handshake is a host problem, not a blocked network, and stays fatal.
+  bool _pollNeverReachedServer(DioException error) =>
+      error.type == DioExceptionType.connectionTimeout ||
+      _mapDio(error).kind == NextcloudFailureKind.networkUnavailable;
 
   Future<bool> _delayOrCancel(Future<void> canceled) =>
       Future.any(<Future<bool>>[
@@ -1173,9 +1509,20 @@ bool _listEquals(List<String> a, List<String> b) {
   return true;
 }
 
-const int _maxListingCharacters = 4 * 1024 * 1024;
+const int _maxListingBytes = 4 * 1024 * 1024;
+const int _maxJsonBytes = 1024 * 1024;
+const int _maxDiscardedBytes = 64 * 1024;
 const int _maxListingEntries = 10000;
 const String _davNamespace = 'DAV:';
+const String _ownCloudNamespace = 'http://owncloud.org/ns';
+
+const String _ownershipPropfindBody = '''<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:prop>
+    <oc:owner-id/>
+    <oc:permissions/>
+  </d:prop>
+</d:propfind>''';
 final RegExp _controlCharacters = RegExp(r'[\x00-\x1f\x7f]');
 final RegExp _unsafeXmlDeclaration = RegExp(
   r'<!\s*(?:DOCTYPE|ENTITY)\b',
@@ -1194,5 +1541,13 @@ const String _propfindBody = '''<?xml version="1.0" encoding="utf-8"?>
     <d:getcontentlength/>
     <d:getcontenttype/>
     <d:getlastmodified/>
+    <d:getetag/>
+  </d:prop>
+</d:propfind>''';
+
+const String _etagPropfindBody = '''<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:">
+  <d:prop>
+    <d:getetag/>
   </d:prop>
 </d:propfind>''';

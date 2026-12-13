@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import { parsePostPoll } from './post-poll';
@@ -12,7 +12,8 @@ import {
   TagDto,
   TagRefDto,
 } from './posts.types';
-import { asString } from '../../common/util/coerce';
+import { asImageSize, asString } from '../../common/util/coerce';
+import { safeHttpsUrl } from '../../common/validation/safe-url';
 import { publicMediaUrl } from '../media/media.path';
 import { mapLocationRef } from '../locations/location';
 
@@ -38,17 +39,8 @@ function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-/** Only https URLs are forwarded; anything else becomes null. */
-function httpsUrl(value: unknown): string | null {
-  if (typeof value !== 'string' || value.length === 0) {
-    return null;
-  }
-  try {
-    return new URL(value).protocol === 'https:' ? value : null;
-  } catch {
-    return null;
-  }
-}
+/** Only clean https URLs without userinfo or control chars are forwarded. */
+const httpsUrl = safeHttpsUrl;
 
 function mapImage(value: unknown): ImageDto | null {
   if (!isRecord(value)) {
@@ -64,8 +56,7 @@ function mapImage(value: unknown): ImageDto | null {
   return {
     url,
     alternativeText: str(value['alternativeText']),
-    width: num(value['width']),
-    height: num(value['height']),
+    ...asImageSize(value['width'], value['height']),
   };
 }
 

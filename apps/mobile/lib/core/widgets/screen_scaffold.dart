@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
 
 import '../theme/app_colors.dart';
@@ -40,6 +40,7 @@ class ScreenHeader extends StatelessWidget {
     this.singleLineTitle = false,
     this.compactTitle = false,
     this.rule = true,
+    this.topSpacing = AppSpacing.lg,
     this.titleLeading,
     this.onTitleTap,
     this.titleTapHint,
@@ -76,6 +77,10 @@ class ScreenHeader extends StatelessWidget {
   /// Whether the header closes with the bar line. Off where the screen puts
   /// its own controls directly underneath and draws the rule itself.
   final bool rule;
+
+  /// Room above the title row. A chat keeps it small, like a messenger's bar,
+  /// so its name sits right under the status bar.
+  final double topSpacing;
 
   @override
   Widget build(BuildContext context) {
@@ -167,7 +172,7 @@ class ScreenHeader extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         metrics.screenPadding,
-        AppSpacing.lg,
+        topSpacing,
         metrics.screenPadding,
         0,
       ),

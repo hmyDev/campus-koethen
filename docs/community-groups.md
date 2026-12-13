@@ -1,11 +1,11 @@
-<!-- Campus Köthen App · AGPL-3.0-only · Copyright © 2026 Leviora Studio and Jona Loreen Sommer -->
+<!-- Campi Anhalt App · AGPL-3.0-only · Copyright © 2026 Leviora Studio and Jona Loreen Sommer -->
 
 # Chats und Community-Gruppen über Nextcloud Talk
 
 **Status:** umgesetzt (05.12.2026). Entscheidungen und Abweichungen der Umsetzung stehen in
 [§ 13](#13-umsetzung-entscheidungen-und-abweichungen).
 
-Campus Köthen bekommt ein Verzeichnis von Gruppen-Chats, das auf Nextcloud Talk der Hochschule
+Campi Anhalt bekommt ein Verzeichnis von Gruppen-Chats, das auf Nextcloud Talk der Hochschule
 (`https://cloud.hs-anhalt.de`) aufsetzt. Studierende finden Gruppen nach Standort und Kategorie,
 treten mit einem Tipp bei und chatten direkt in der App. Das Campus-Backend erfährt dabei nie, wer
 eine Gruppe erstellt oder welcher Gruppe jemand beitritt. Im selben Bereich „Chats“ lassen sich
@@ -130,7 +130,8 @@ Kennzeichnungen sind ein eigener Collection Type in Strapi (`community-group-fla
   Benachrichtigungen. Direkt vom Gerät, kein Proxy, keine serverseitige Speicherung.
 - **App → Gremiensystem:** Meldungen über den bestehenden Feedback-Weg
   ([`requests.md`](requests.md)).
-- **Nur auf dem Gerät:** Chat-Cache, bereits gemeldete Benachrichtigungen. Die eigenen Abschnitte
+- **Nur auf dem Gerät:** Chat-Cache (der ganze Verlauf jedes Chats, § 13), der Suchindex der
+  Chatliste (nur im Arbeitsspeicher), bereits gemeldete Benachrichtigungen. Die eigenen Abschnitte
   der Chatliste sind Schlagworte in Talk (§ 7.2) und liegen damit beim Konto auf der Instanz.
 
 ## 4. Strapi-Modell
@@ -184,9 +185,16 @@ Alle neuen Typen folgen dem Muster der bestehenden Typen `tag` und `location` (S
 Wie bei Moodle ([`moodle.md`](moodle.md) § 3), zentral und nicht umgehbar:
 
 - **Nur HTTPS, nur Host `cloud.hs-anhalt.de`**, vor jedem Request geprüft.
+- **WebDAV nur unterhalb der eigenen Dateien:** Die Pfadprüfung `talkAllows` lässt
+  `/remote.php/dav/files/…` nur zu, wenn der Aufruf die Nutzer-ID des verbundenen Kontos nennt,
+  und dann nur unterhalb von `/remote.php/dav/files/{eigene Nutzer-ID}/`. Verglichen wird Segment
+  für Segment nach dem Dekodieren: Fremde Konten, längere Namen mit gleichem Anfang, kodierte
+  Schrägstriche, die Wurzel selbst und andere WebDAV-Bäume (`trashbin`, `versions`) bleiben
+  gesperrt. OCS-Aufrufe nennen kein Konto und erreichen WebDAV deshalb gar nicht. Uploads und
+  Downloads bilden ihre Adresse ohnehin ausschließlich aus der eigenen, geprüften Nutzer-ID.
 - **Redirects werden nie mit Zugangsdaten verfolgt**; ein `3xx` wird abgelehnt.
 - Header `OCS-APIRequest: true`, `Accept: application/json`, Basic-Auth mit Login-Name und
-  App-Passwort. Ein aussagekräftiger User-Agent (`Campus Koethen (Community-Gruppen)`), damit
+  App-Passwort. Ein aussagekräftiger User-Agent (`Campi Anhalt (Chats)`), damit
   das Gerät in Nextcloud unter „Geräte & Sitzungen“ erkennbar ist. Der User-Agent besteht nur
   aus druckbarem ASCII: `dart:io` sendet ein „ö“ als einzelnes Latin-1-Byte, und die
   Hochschul-Nextcloud beantwortet den Start von Login Flow v2 darauf mit `500`.
@@ -206,7 +214,14 @@ Wie bei Moodle ([`moodle.md`](moodle.md) § 3), zentral und nicht umgehbar:
    sein.
 4. **Vor** dem Speichern prüft `GET /ocs/v2.php/cloud/user` die Zugangsdaten.
 5. **Abmelden:** `DELETE /ocs/v2.php/core/apppassword` widerruft das App-Passwort auf dem Server,
-   danach werden alle lokalen Talk-Daten gelöscht.
+   danach werden alle lokalen Talk-Daten gelöscht. Bereits zugestellte Talk-Hinweise entfernt die
+   App aus der Mitteilungszentrale (nur die der Kategorie Talk, Mail- oder Notenhinweise bleiben). „Hochschulzugang vollständig löschen“ meldet
+   Talk über denselben Weg mit ab, obwohl Talk die zentrale Identität nicht verwendet; scheitert
+   das, wird Talk benannt und die Identität bleibt für den Retry erhalten.
+6. **Reste vor dem Login:** Ohne verbundenes Konto gehören lokale Talk-Daten niemandem (etwa nach
+   einem Abmelden, dessen Löschen fehlschlug). Ein Login löscht sie daher zuerst; lässt sich das
+   nicht bestätigen, startet er nicht. So sieht ein späteres Konto nie fremde Chats, auch offline
+   nicht.
 
 ### 6.3 Verwendete Talk-Endpunkte
 
@@ -333,10 +348,18 @@ WEITERE CHATS  5 ─────────────────────
   gilt daher auf allen Geräten. Frühere Versionen hatten dafür einen Filter „Archivierte Chats“;
   dessen gespeicherter Wert wird nur noch beim Zurücksetzen der Einstellungen entfernt.
 - **„+“:** „Chat mit Person starten“ (Personensuche im Adressbuch der Hochschul-Nextcloud ab zwei
-  Zeichen, die eigene Person wird nicht angeboten; Talk liefert einen vorhandenen Direktchat
+  Zeichen, die eigene Person wird nicht angeboten. Die App fragt nach dem ganzen Text und nach
+  jedem Wort einzeln, höchstens drei Anfragen, und führt die Treffer zusammen. So findet
+  „Lisa Meier“ auch „Meier, Lisa“. Oben stehen Namen, bei denen jedes Wort einen Namensteil
+  beginnt, also auch Vornamen. Wen Nextcloud nicht liefert, kann die App nicht zeigen. Suchfelder
+  korrigieren nicht automatisch; Talk liefert einen vorhandenen Direktchat
   zurück statt eines zweiten), „Gruppe finden und beitreten“ (§ 7.1), „Neue Gruppe erstellen“
   (§ 7.4, nur mit passender Capability). Einen Abschnitt bietet „+“ nicht an (siehe unten).
-- **Suche** über den Namen der Chats, **Reiter** „Alle“, „Personen“ (Einzelchats, auch frühere)
+- **Suche** über den Namen der Chats und, darunter unter „Nachrichten“, über den Text der auf dem
+  Gerät gespeicherten Nachrichten (alle Suchwörter, ab zwei Zeichen, neueste zuerst, höchstens 50).
+  Ein Treffer öffnet den Chat an dieser Nachricht. Gesucht wird nur lokal; kein Suchbegriff geht an
+  Talk. Der Index entsteht beim ersten Suchen aus dem verschlüsselten Cache und liegt nur im
+  Arbeitsspeicher. **Reiter** „Alle“, „Personen“ (Einzelchats, auch frühere)
   und „Gruppen“ (Gruppen und öffentliche Gruppen). Suche und Reiter werden nicht gespeichert.
 - **Abschnitte** sind die Schlagworte („conversation tags“) von Nextcloud Talk, nur mit der
   Capability `conversation-tags` (Talk 24 und neuer): umbenennen, verschieben, löschen, ein- und
@@ -385,7 +408,8 @@ WEITERE CHATS  5 ─────────────────────
 ### 7.3 Chat
 
 Antworten, Erwähnungen, Reaktionen, Bearbeiten und Löschen eigener Nachrichten, Dateien senden und
-öffnen, Lesemarker, Long Polling solange der Chat offen ist. Anrufe, Video und
+öffnen, Lesemarker, Long Polling solange der Chat offen ist. Wie bei Messengern schließt
+Ziehen an den Nachrichten oder ein Tipp zwischen sie die Tastatur. Anrufe, Video und
 Bildschirmfreigabe gibt es in der App nicht, auch keinen Knopf, der sie in der Talk-App oder im
 Browser öffnet.
 
@@ -472,6 +496,13 @@ Chat wie bei einer Kamera `IMG_JJJJMMTT_hhmmss` bzw. `VID_…` (bei mehreren mit
 der Fotopicker nur technische Namen liefert. Ein Kamerafoto wird wie jeder Anhang vorgemerkt und
 erst mit dem Sendepfeil gesendet.
 
+Kamera: Die App hat eine eigene Kameraansicht (Paket `camera`, das über den QR-Scanner ohnehin
+enthalten ist), weil sich die Systemkamera nicht erweitern lässt. Wie bei Messengern führt links
+unten ein Knopf direkt in den System-Fotopicker; rechts wechselt er zwischen vorderer und hinterer
+Kamera, oben schaltet er den Blitz (aus, automatisch, an). Nur Fotos, kein Ton. Ohne
+Kamerazugriff sagt die Ansicht das, verweist auf die Einstellungen und bietet trotzdem die
+Galerie an. Im Hintergrund gibt die App die Kamera frei.
+
 Aufnahmeort: Enthält ein Foto GPS-Daten, trägt sein Anhang einen Schalter „Ohne Standort senden“
 (Voreinstellung) ↔ „Mit Standort senden“. Ohne Standort entfernt die App die GPS-Daten auf dem Gerät
 vor dem Upload: iOS schreibt die Metadaten verlustfrei mit ImageIO neu und kodiert nur Formate neu,
@@ -526,7 +557,8 @@ Person oder Moderierende „Umfrage beenden“ mit Bestätigung. Entwürfe (Stat
 ### 7.4 Eigene Gruppe erstellen
 
 1. Formular: Name, Beschreibung, Standort(e) oder „Alle Standorte“, optional Kategorie(n). Die
-   Auswahl kommt aus Strapi.
+   Auswahl kommt aus Strapi. Zum Anlegen braucht die App nur die Standorte; liefert die Campus API
+   keine Kategorien, öffnet das Formular trotzdem, nur ohne Kategorieauswahl.
 2. Sichtbarkeit:
    - **Im Verzeichnis anzeigen:** offene Talk-Unterhaltung (`listable` für alle Konten) mit
      Tag-Block in der Beschreibung.
@@ -584,15 +616,18 @@ An jeder Community-Gruppe gibt es „Gruppe melden“:
 
 Unter Mehr → „Kontaktkarten“ kann die Person „Chat-Kontakt mitgeben“ wählen. Der QR-Code
 enthält dafür ausschließlich die eigene Nutzer-ID aus dem aktuell verbundenen Talk-Konto
-(`cloud/user`). Die Freigabe ist unabhängig vom Profilbild und an die Talk-Sitzung gebunden.
-Nach Trennung oder Kontowechsel muss die ID für eine neu geteilte Karte erneut ausgewählt
+(`cloud/user`). Die Option ist anfangs nicht gewählt: Mit der ID kann jede Person, die den
+QR-Code hat, einen Chat beginnen. Die Freigabe ist unabhängig vom Profilbild und an die
+Talk-Sitzung gebunden. Nach Trennung oder Kontowechsel muss die ID für eine neu geteilte Karte erneut ausgewählt
 werden.
 
 Empfangene IDs gelten als unbestätigte Kontaktangaben und können verschlüsselt mit der Karte
 auf dem Gerät gespeichert werden. Die App prüft die ID auf zulässige Länge und Zeichen sowie
-gegen die eigene Talk-Nutzer-ID. Erst der Tipp auf „In Campus Köthen chatten“ startet
+gegen die eigene Talk-Nutzer-ID. Erst der Tipp auf „In Campi Anhalt chatten“ startet
 `startDirectChat(userId)` gegen die feste Hochschul-Nextcloud und öffnet die bestehende
-Chat-Route. Talk gibt für einen vorhandenen Direktchat dessen Raum zurück. Ohne verbundenes
+Chat-Route. Talk gibt für einen vorhandenen Direktchat dessen Raum zurück. Ist die Chatliste
+noch nicht geladen, lädt die App sie neu, statt den Chat-Cache mit diesem einen Raum zu
+überschreiben. Ohne verbundenes
 Konto verweist die Aktion auf den bestehenden Login. Scannen und Speichern erstellen keine
 Unterhaltung und senden keine Nachricht. Campus API, Strapi, Telemetrie und Protokolle
 erhalten die ID nicht. Das Trennen von Talk entfernt den Talk-Cache. Bewusst gespeicherte
@@ -614,8 +649,9 @@ Chats“ hebt sie wieder auf).
   (AGENTS.md § 5).
 - **Eigenes Bild:** wird aus der Fotoauswahl übernommen und nur im App-Speicher des Geräts
   abgelegt. Es wird nicht hochgeladen, nicht mit Talk geteilt und nicht gesichert.
-- Der Hintergrund liegt unter Kopf und Eingabe; beide sind leicht durchscheinend. Bei hohem
-  Kontrast sind sie deckend.
+- Der Hintergrund liegt unter der Eingabe; sie ist leicht durchscheinend, bei hohem Kontrast
+  deckend. Der Kopf ist immer deckend, damit Nachrichten beim Scrollen nicht durch Name und
+  Knöpfe scheinen.
 
 Alle Darstellungswahlen sind kleine lokale Einstellungen; Chat-Inhalte berühren sie nicht.
 
@@ -650,9 +686,19 @@ Push-Server, kein APNs und kein FCM.
   Neuladen erscheinen. Im Hintergrund läuft kein Timer.
 - **Im Hintergrund:** Abruf von `GET /ocs/v2.php/apps/notifications/api/v2/notifications`,
   gefiltert auf Talk. Die Einstellungen der Person pro Unterhaltung sind dort schon berücksichtigt.
-  Bereits gemeldete IDs merkt sich die App lokal.
+  Bereits gemeldete IDs merkt sich die App im Keychain/Keystore (nicht im Hive-Cache: der
+  Hintergrundabruf läuft in einem eigenen Isolate, und eine Hive-Box darf nicht in zwei Isolates
+  zugleich offen sein). Er öffnet keinen Hive-Cache; nur wenn es etwas zu melden gibt, fragt er
+  Talks Raumliste ab und hält sie im Arbeitsspeicher.
 - Unterhaltungen, die in Talk als „sensibel“ markiert sind, erzeugen nur einen allgemeinen Text
   ohne Inhalt.
+- **Abmelden während eines Laufs:** Android und iOS binden den Hintergrundabruf an die aktuelle
+  Talk-Sitzung, bevor er das App-Passwort liest. Die App prüft die Sitzung beim Merken der IDs und
+  vor jeder Benachrichtigung. Zu Beginn der Abmeldung sperrt die App die native Übergabe an das
+  Betriebssystem. Auf Android storniert die App kürzlich übergebene Hinweise direkt über ihre IDs.
+  Auf iOS wartet die App auf die Rückmeldung zu bereits übergebenen Hinweisen und unterdrückt deren
+  Anzeige im Vordergrund während der Sperre. Auf beiden Plattformen entfernt sie Talk-Hinweise aus
+  der Mitteilungszentrale.
 
 | Plattform | Mechanismus            | Realistische Verzögerung                                                                            |
 | --------- | ---------------------- | --------------------------------------------------------------------------------------------------- |
@@ -730,8 +776,9 @@ Stand 05.12.2026. Code: `apps/cms/src/api/community-*`, `apps/backend/src/module
 - **Erster Hintergrundlauf ist nur eine Grundlinie:** Er merkt sich die vorhandenen
   Benachrichtigungs-IDs, ohne Hinweise zu zeigen, damit nach dem Einschalten keine Flut alter
   Meldungen erscheint. Höchstens fünf Hinweise pro Lauf; gemerkte IDs höchstens 500.
-- **Unbekannte Unterhaltungen gelten als sensibel:** Ist eine Unterhaltung nicht im lokalen Cache
-  oder als sensibel markiert, zeigt der Hinweis nur den allgemeinen Text.
+- **Unbekannte Unterhaltungen gelten als sensibel:** Ist eine Unterhaltung nicht in Talks
+  Raumliste, schlägt deren Abruf fehl oder ist sie als sensibel markiert, zeigt der Hinweis nur den
+  allgemeinen Text.
 
 **Entscheidungen innerhalb des Konzepts**
 
@@ -760,6 +807,14 @@ Stand 05.12.2026. Code: `apps/cms/src/api/community-*`, `apps/backend/src/module
   setzen eine eigene Entscheidung voraus.
 - Kamera und Mikrofon fragt die App erst beim ersten Gebrauch an, nie beim Start. Das Mikrofon läuft
   nur, solange die Aufnahmeleiste sichtbar ist.
+- **Ganzer Verlauf auf dem Gerät.** Wie bei Messengern holt die App jeden Chat vollständig auf
+  das Gerät (höchstens 5000 Nachrichten pro Chat) und hält ihn im verschlüsselten Cache, in
+  Blöcken zu 250 Nachrichten. Beim Aktualisieren der Chatliste gleicht sie jeden Chat mit Talk ab:
+  erst die neueste Seite (100), dann ältere Seiten zu 200, bis sie den gespeicherten Stand trifft.
+  Fehlt noch ältere Geschichte, lädt sie pro Runde höchstens zehn weitere Seiten nach, die Chats
+  mit der jüngsten Aktivität zuerst. Eine leere oder fehlgeschlagene Antwort lässt den
+  gespeicherten Verlauf stehen. Leert jemand den Verlauf in Talk (`history_cleared`), verwirft die
+  App alles davor. Im Arbeitsspeicher bleiben nur die zwölf zuletzt aktiven Chats bereit.
 - **Abschnitte sind Talk-Schlagworte** statt einer eigenen lokalen Liste: So sind sie dieselben wie
   in Talk im Browser und gehen beim Gerätewechsel nicht verloren. Dafür liegen ihre Namen und
   Zuordnungen beim Konto auf der Instanz; die Datenschutzhinweise sagen das. Abmelden löscht nur

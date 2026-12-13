@@ -1,6 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:campus_koethen/core/cache/cache_providers.dart';
@@ -9,6 +10,8 @@ import 'package:campus_koethen/core/network/network_providers.dart';
 import 'package:campus_koethen/features/community/application/community_controllers.dart';
 import 'package:campus_koethen/features/community/application/community_providers.dart';
 import 'package:campus_koethen/features/community/application/talk_chat_controller.dart';
+import 'package:campus_koethen/features/community/application/talk_chat_memory.dart';
+import 'package:campus_koethen/features/community/application/talk_message_search.dart';
 import 'package:campus_koethen/features/community/domain/community_directory.dart';
 import 'package:campus_koethen/features/community/domain/community_folders.dart';
 import 'package:campus_koethen/features/community/domain/community_tags.dart';
@@ -18,6 +21,7 @@ import 'package:campus_koethen/features/community/domain/talk_message.dart';
 import 'package:campus_koethen/features/community/domain/talk_poll.dart';
 import 'package:campus_koethen/features/community/domain/talk_room.dart';
 import 'package:campus_koethen/features/community/domain/talk_tags.dart';
+import 'package:campus_koethen/features/nextcloud/domain/nextcloud_account.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -230,6 +234,61 @@ void main() {
       expect(local.rooms!.map((TalkRoom r) => r.token), contains(first.token));
     });
 
+    test(
+      'a direct chat started before the list arrived keeps the cached chats',
+      () async {
+        // E.g. from a scanned contact card, with the chat list never opened.
+        final _SlowRoomsApi slow = _SlowRoomsApi();
+        api = slow;
+        api.own = <TalkRoom>[
+          demoRoom('demo0001', 'Demo A'),
+          demoRoom('demo0002', 'Demo B'),
+        ];
+        local.rooms = api.own;
+        final ProviderContainer c = container();
+        final TalkRoom room = await c
+            .read(talkRoomsControllerProvider.notifier)
+            .startDirectChat('demo-person');
+
+        expect(local.rooms?.map((TalkRoom r) => r.token), <String>[
+          'demo0001',
+          'demo0002',
+        ]);
+
+        slow.release.complete();
+        final TalkRoomsState state = await c.read(
+          talkRoomsControllerProvider.future,
+        );
+        expect(
+          state.rooms.map((TalkRoom r) => r.token),
+          containsAll(<String>['demo0001', 'demo0002', room.token]),
+        );
+      },
+    );
+
+    test('leaving before the list arrived keeps the cached chats', () async {
+      final _SlowRoomsApi slow = _SlowRoomsApi();
+      api = slow;
+      api.own = <TalkRoom>[
+        demoRoom('demo0001', 'Demo A'),
+        demoRoom('demo0002', 'Demo B'),
+      ];
+      local.rooms = api.own;
+      final ProviderContainer c = container();
+      await c.read(talkRoomsControllerProvider.notifier).leave('demo0001');
+
+      expect(local.rooms?.map((TalkRoom r) => r.token), <String>[
+        'demo0001',
+        'demo0002',
+      ]);
+
+      slow.release.complete();
+      final TalkRoomsState state = await c.read(
+        talkRoomsControllerProvider.future,
+      );
+      expect(state.rooms.map((TalkRoom r) => r.token), <String>['demo0002']);
+    });
+
     test('a new group picture updates the room and its image', () async {
       api.own = <TalkRoom>[demoRoom('demo0001', 'Demo A', participantType: 1)];
       final ProviderContainer c = container();
@@ -247,10 +306,8 @@ void main() {
       expect(room.isCustomAvatar, isTrue);
       expect(
         await c.read(
-          talkAvatarProvider((
-            token: room.token,
-            version: room.avatarVersion!,
-          )).future,
+          talkAvatarProvider((token: room.token, version: room.avatarVersion!))
+              .future,
         ),
         picture,
       );
@@ -878,6 +935,272 @@ void main() {
       sub.close();
     });
 
+    test('a sent message does not move where the poll continues, so a message '
+        'written meanwhile by someone else still arrives', () async {
+      api.chat = <TalkMessage>[m(2), m(1)];
+      final List<Completer<TalkChatPage>> polls = <Completer<TalkChatPage>>[];
+      api.onPoll = (int? since) {
+        final Completer<TalkChatPage> answer = Completer<TalkChatPage>();
+        polls.add(answer);
+        return answer.future;
+      };
+      final ProviderContainer c = container();
+      final ProviderSubscription<AsyncValue<TalkChatState>> sub = c.listen(
+        talkChatControllerProvider('demo0001'),
+        (_, _) {},
+      );
+      await c.read(talkChatControllerProvider('demo0001').future);
+      await pumpEventQueue();
+      expect(api.pollsSince, <int?>[2]);
+
+      // While no poll waits at Talk (its answer is on the way, or the poll
+      // backs off after a network error), someone else writes, then the
+      // own message is sent.
+      api.chat = <TalkMessage>[...api.chat, m(3)];
+      await c.read(talkChatControllerProvider('demo0001').notifier).send('Hi');
+      polls.single.complete(TalkChatPage.empty);
+      await pumpEventQueue();
+
+      expect(api.pollsSince.last, 2);
+      polls.last.complete(
+        TalkChatPage(
+          messages: <TalkMessage>[
+            for (final TalkMessage x in api.chat)
+              if (x.id > api.pollsSince.last!) x,
+          ],
+        ),
+      );
+      await pumpEventQueue();
+      expect(
+        c
+            .read(talkChatControllerProvider('demo0001'))
+            .value!
+            .messages
+            .map((TalkMessage x) => x.id),
+        containsAllInOrder(<int>[1, 2, 3, 1000]),
+      );
+      sub.close();
+    });
+
+    test(
+      'each poll gets its own cancellation; leaving ends the one running',
+      () async {
+        // One shared cancellation would collect a callback per round for as
+        // long as the chat stays open.
+        final _PollCancellationsApi recording = _PollCancellationsApi();
+        api = recording;
+        api.chat = <TalkMessage>[m(1)];
+        final List<Completer<TalkChatPage>> polls = <Completer<TalkChatPage>>[];
+        api.onPoll = (int? since) {
+          final Completer<TalkChatPage> answer = Completer<TalkChatPage>();
+          polls.add(answer);
+          return answer.future;
+        };
+        final ProviderContainer c = container();
+        final ProviderSubscription<AsyncValue<TalkChatState>> sub = c.listen(
+          talkChatControllerProvider('demo0001'),
+          (_, _) {},
+        );
+        await c.read(talkChatControllerProvider('demo0001').future);
+        await pumpEventQueue();
+        polls.last.complete(TalkChatPage.empty);
+        await pumpEventQueue();
+        polls.last.complete(TalkChatPage.empty);
+        await pumpEventQueue();
+
+        expect(recording.cancellations, hasLength(3));
+        expect(recording.cancellations.toSet(), hasLength(3));
+        var ended = false;
+        unawaited(recording.cancellations.last.then((_) => ended = true));
+        sub.close();
+        await pumpEventQueue();
+        expect(ended, isTrue);
+      },
+    );
+
+    test(
+      'loading older messages keeps what the poll brought meanwhile',
+      () async {
+        api.chat = <TalkMessage>[for (int id = 200; id > 100; id--) m(id)];
+        final List<Completer<TalkChatPage>> polls = <Completer<TalkChatPage>>[];
+        api.onPoll = (int? since) {
+          final Completer<TalkChatPage> answer = Completer<TalkChatPage>();
+          polls.add(answer);
+          return answer.future;
+        };
+        final ProviderContainer c = container();
+        final ProviderSubscription<AsyncValue<TalkChatState>> sub = c.listen(
+          talkChatControllerProvider('demo0001'),
+          (_, _) {},
+        );
+        await c.read(talkChatControllerProvider('demo0001').future);
+        await pumpEventQueue();
+
+        api.holdOlder = Completer<void>();
+        final Future<void> older = c
+            .read(talkChatControllerProvider('demo0001').notifier)
+            .loadOlder();
+        await pumpEventQueue();
+        polls.single.complete(TalkChatPage(messages: <TalkMessage>[m(201)]));
+        await pumpEventQueue();
+        api
+          ..chat = <TalkMessage>[for (int id = 100; id > 0; id--) m(id)]
+          ..holdOlder!.complete();
+        await older;
+
+        final List<int> ids = c
+            .read(talkChatControllerProvider('demo0001'))
+            .value!
+            .messages
+            .map((TalkMessage x) => x.id)
+            .toList();
+        expect(ids.first, 1);
+        expect(ids.last, 201);
+        expect(local.messages['demo0001']!.last.id, 201);
+        sub.close();
+      },
+    );
+
+    test('older messages that arrive after the chat was reloaded are not '
+        'joined to it with a gap', () async {
+      local.messages['demo0001'] = <TalkMessage>[
+        for (int id = 201; id <= 300; id++) m(id),
+      ];
+      api
+        ..chat = <TalkMessage>[for (int id = 500; id > 400; id--) m(id)]
+        ..holdOlder = Completer<void>();
+      final ProviderContainer c = container();
+      final ProviderSubscription<AsyncValue<TalkChatState>> sub = c.listen(
+        talkChatControllerProvider('demo0001'),
+        (_, _) {},
+      );
+      await c.read(talkChatControllerProvider('demo0001').future);
+      // Scrolled up before the refresh behind the cached messages is back.
+      final Future<void> older = c
+          .read(talkChatControllerProvider('demo0001').notifier)
+          .loadOlder();
+      await pumpEventQueue();
+      expect(
+        c.read(talkChatControllerProvider('demo0001')).value!.messages.first.id,
+        401,
+      );
+      api
+        ..chat = <TalkMessage>[for (int id = 200; id > 100; id--) m(id)]
+        ..holdOlder!.complete();
+      await older;
+
+      final List<int> ids = c
+          .read(talkChatControllerProvider('demo0001'))
+          .value!
+          .messages
+          .map((TalkMessage x) => x.id)
+          .toList();
+      expect(ids, <int>[for (int id = 401; id <= 500; id++) id]);
+      sub.close();
+    });
+
+    test('older messages joined while the reload is being stored leave the '
+        'cache as the chat shows it', () async {
+      // Hive applies writes in the order they were made; the reload's own
+      // write is still under way when the older page arrives.
+      final _OrderedWritesStore ordered = _OrderedWritesStore();
+      local = ordered;
+      local.messages['demo0001'] = <TalkMessage>[
+        for (int id = 51; id <= 150; id++) m(id),
+      ];
+      api.chat = <TalkMessage>[for (int id = 160; id > 60; id--) m(id)];
+      final Completer<void> reloadWrite = Completer<void>();
+      ordered.holdNextWrite = reloadWrite;
+      final ProviderContainer c = container();
+      final ProviderSubscription<AsyncValue<TalkChatState>> sub = c.listen(
+        talkChatControllerProvider('demo0001'),
+        (_, _) {},
+      );
+      await c.read(talkChatControllerProvider('demo0001').future);
+      await pumpEventQueue();
+
+      api.chat = <TalkMessage>[for (int id = 50; id > 0; id--) m(id)];
+      final Future<void> older = c
+          .read(talkChatControllerProvider('demo0001').notifier)
+          .loadOlder();
+      await pumpEventQueue();
+      expect(ordered.holdNextWrite, isNull, reason: 'the reload is storing');
+      reloadWrite.complete();
+      await older;
+      await pumpEventQueue();
+
+      final List<int> shown = c
+          .read(talkChatControllerProvider('demo0001'))
+          .value!
+          .messages
+          .map((TalkMessage x) => x.id)
+          .toList();
+      expect(shown.last, 160);
+      expect(local.messages['demo0001']!.map((TalkMessage x) => x.id), shown);
+      sub.close();
+    });
+
+    group('expired messages', () {
+      TalkMessage expiring(int id, DateTime at) => TalkMessage(
+        id: id,
+        actorId: 'demo',
+        authorName: 'Demo',
+        timestamp: DateTime.utc(2026, 12, 1),
+        text: 'Demo $id',
+        expiresAt: at,
+      );
+      final DateTime past = DateTime.utc(2020);
+      final DateTime future = DateTime.utc(2100);
+
+      test('are neither shown from the cache nor kept in it', () async {
+        local.messages['demo0001'] = <TalkMessage>[
+          expiring(1, past),
+          expiring(2, future),
+          m(3),
+        ];
+        api.error = const TalkFailure(TalkFailureKind.networkUnavailable);
+        final ProviderContainer c = container();
+        final ProviderSubscription<AsyncValue<TalkChatState>> sub = c.listen(
+          talkChatControllerProvider('demo0001'),
+          (_, _) {},
+        );
+        final TalkChatState opened = await c.read(
+          talkChatControllerProvider('demo0001').future,
+        );
+        expect(opened.messages.map((TalkMessage x) => x.id), <int>[2, 3]);
+        await pumpEventQueue();
+
+        api.error = null;
+        await c
+            .read(talkChatControllerProvider('demo0001').notifier)
+            .send('Hi');
+        expect(local.messages['demo0001']!.map((TalkMessage x) => x.id), <int>[
+          2,
+          3,
+          1000,
+        ]);
+        sub.close();
+      });
+
+      test('are not shown when Talk still lists them', () async {
+        api.chat = <TalkMessage>[m(3), expiring(2, past), m(1)];
+        final ProviderContainer c = container();
+        final ProviderSubscription<AsyncValue<TalkChatState>> sub = c.listen(
+          talkChatControllerProvider('demo0001'),
+          (_, _) {},
+        );
+        final TalkChatState state = await c.read(
+          talkChatControllerProvider('demo0001').future,
+        );
+        expect(state.messages.map((TalkMessage x) => x.id), <int>[1, 3]);
+        expect(local.messages['demo0001']!.map((TalkMessage x) => x.id), <int>[
+          1,
+          3,
+        ]);
+        sub.close();
+      });
+    });
+
     test('shows cached messages when Talk is unreachable', () async {
       local.messages['demo0001'] = <TalkMessage>[m(1)];
       api.error = const TalkFailure(TalkFailureKind.networkUnavailable);
@@ -1125,6 +1448,7 @@ void main() {
 
       test('a chat the device already has is not loaded again', () async {
         local.messages['demo0001'] = <TalkMessage>[m(1)];
+        local.complete['demo0001'] = true;
         api.own = <TalkRoom>[active(DateTime.utc(2026, 12, 1))];
         final ProviderContainer c = container();
         await c.read(talkRoomsControllerProvider.future);
@@ -1140,6 +1464,81 @@ void main() {
           isFalse,
         );
         sub.close();
+      });
+
+      test(
+        'older history comes to the device until the chat is complete',
+        () async {
+          // Kept like a messenger keeps chats: not only the last page.
+          local.messages['demo0001'] = <TalkMessage>[
+            for (int id = 301; id <= 400; id++) m(id),
+          ];
+          api
+            ..own = <TalkRoom>[active(DateTime.utc(2026, 12, 1))]
+            ..chat = <TalkMessage>[for (int id = 1; id <= 400; id++) m(id)];
+          final ProviderContainer c = container();
+          await c.read(talkRoomsControllerProvider.future);
+          await pumpEventQueue();
+
+          expect(
+            local.messages['demo0001']!.map((TalkMessage x) => x.id),
+            <int>[for (int id = 1; id <= 400; id++) id],
+          );
+          expect(local.complete['demo0001'], isTrue);
+        },
+      );
+
+      test('runs once at a time; the newest list waits its turn', () async {
+        final _HeldMessagesApi held = _HeldMessagesApi();
+        api = held;
+        api
+          ..own = <TalkRoom>[active(DateTime.utc(2026, 12, 2))]
+          ..chat = <TalkMessage>[m(1)];
+        final ProviderContainer c = container();
+        await c.read(talkRoomsControllerProvider.future);
+        await pumpEventQueue();
+        expect(held.running, 1);
+
+        // The chat list asks again every few seconds on a slow network.
+        final TalkRoomsController rooms = c.read(
+          talkRoomsControllerProvider.notifier,
+        );
+        await rooms.sync();
+        await rooms.sync();
+        await pumpEventQueue();
+        expect(held.mostAtOnce, 1);
+
+        held.hold.complete();
+        await pumpEventQueue();
+        expect(held.mostAtOnce, 1);
+        expect(
+          api.calls.where((String x) => x == 'messages:demo0001'),
+          hasLength(2),
+          reason: 'the first round, then one for the newest list',
+        );
+      });
+
+      test('keeps no expired message, cached or new', () async {
+        TalkMessage expired(int id) => TalkMessage(
+          id: id,
+          actorId: 'demo',
+          authorName: 'Demo',
+          timestamp: DateTime.utc(2026, 11, 30),
+          text: 'Demo $id',
+          expiresAt: DateTime.utc(2020),
+        );
+        local.messages['demo0001'] = <TalkMessage>[expired(1)];
+        api
+          ..own = <TalkRoom>[active(DateTime.utc(2026, 12, 2))]
+          ..chat = <TalkMessage>[m(3), expired(2)];
+        final ProviderContainer c = container();
+        await c.read(talkRoomsControllerProvider.future);
+        await pumpEventQueue();
+
+        expect(api.calls, contains('messages:demo0001'));
+        expect(local.messages['demo0001']!.map((TalkMessage x) => x.id), <int>[
+          3,
+        ]);
       });
     });
 
@@ -1237,5 +1636,322 @@ void main() {
       expect(after.reactions, <String, int>{'🎉': 1});
       sub.close();
     });
+
+    test(
+      'leaving a chat deletes its cached messages and in-memory copy',
+      () async {
+        api.own = <TalkRoom>[demoRoom('demo0001', 'Demo A')];
+        local
+          ..messages['demo0001'] = <TalkMessage>[m(1), m(2)]
+          ..complete['demo0001'] = true
+          ..commonRead['demo0001'] = 2;
+        final ProviderContainer c = container();
+        c.read(talkChatMemoryProvider)['demo0001'] = TalkChatMemo(
+          messages: <TalkMessage>[m(1), m(2)],
+          lastCommonRead: 2,
+          complete: true,
+        );
+        await c.read(talkRoomsControllerProvider.future);
+        await c.read(talkRoomsControllerProvider.notifier).leave('demo0001');
+
+        expect(local.messages['demo0001'], isNull);
+        expect(local.commonRead['demo0001'], isNull);
+        expect(c.read(talkChatMemoryProvider)['demo0001'], isNull);
+      },
+    );
+
+    test(
+      'detects same-second new messages via lastMessageId in background sync',
+      () async {
+        local.messages['demo0001'] = <TalkMessage>[m(1)];
+        local.complete['demo0001'] = true;
+        api
+          ..own = <TalkRoom>[
+            TalkRoom(
+              token: 'demo0001',
+              type: TalkRoomType.group,
+              displayName: 'Demo Gruppe',
+              // Exact same timestamp as m(1), but newer lastMessageId.
+              lastActivity: m(1).timestamp,
+              lastMessageId: 2,
+            ),
+          ]
+          ..chat = <TalkMessage>[m(2), m(1)];
+        final ProviderContainer c = container();
+        await c.read(talkRoomsControllerProvider.future);
+        await pumpEventQueue();
+
+        expect(api.calls, contains('messages:demo0001'));
+        expect(local.messages['demo0001']!.map((TalkMessage x) => x.id), <int>[
+          1,
+          2,
+        ]);
+      },
+    );
+
+    test(
+      'background sync skips a chat currently open in TalkChatController',
+      () async {
+        local.messages['demo0001'] = <TalkMessage>[m(1)];
+        local.complete['demo0001'] = true;
+        api
+          ..own = <TalkRoom>[
+            TalkRoom(
+              token: 'demo0001',
+              type: TalkRoomType.group,
+              displayName: 'Demo Gruppe',
+              lastActivity: DateTime.utc(2026, 12, 2),
+              lastMessageId: 2,
+            ),
+          ]
+          ..chat = <TalkMessage>[m(1)];
+        final ProviderContainer c = container();
+        final ProviderSubscription<AsyncValue<TalkChatState>> sub = c.listen(
+          talkChatControllerProvider('demo0001'),
+          (_, _) {},
+        );
+        await c.read(talkChatControllerProvider('demo0001').future);
+        await pumpEventQueue();
+        api.calls.clear();
+
+        await c.read(talkRoomsControllerProvider.future);
+        await pumpEventQueue();
+
+        expect(api.calls, isNot(contains('messages:demo0001')));
+        sub.close();
+      },
+    );
+
+    test(
+      'TalkSearchIndex ignores stale in-flight reads after invalidation',
+      () async {
+        final Completer<void> gate = Completer<void>();
+        final _SlowReadStore slowStore = _SlowReadStore(gate);
+        slowStore.messages['demo0001'] = <TalkMessage>[
+          TalkMessage(
+            id: 1,
+            actorId: 'demo',
+            authorName: 'Demo',
+            timestamp: DateTime.utc(2026, 12, 1),
+            text: 'Veralteter Treffer',
+          ),
+        ];
+        final TalkSearchIndex index = TalkSearchIndex();
+        final Future<Map<String, List<dynamic>>> pending = index.entries(
+          <String>['demo0001'],
+          memory: const <String, TalkChatMemo>{},
+          store: slowStore,
+        );
+        // Invalidate while the initial cache read is still in flight.
+        index.invalidate('demo0001');
+        slowStore.messages['demo0001'] = <TalkMessage>[
+          TalkMessage(
+            id: 2,
+            actorId: 'demo',
+            authorName: 'Demo',
+            timestamp: DateTime.utc(2026, 12, 2),
+            text: 'Aktueller Treffer',
+          ),
+        ];
+        gate.complete();
+        await pending;
+
+        final Map<String, List<dynamic>> fresh = await index.entries(
+          <String>['demo0001'],
+          memory: const <String, TalkChatMemo>{},
+          store: slowStore,
+        );
+        expect(fresh['demo0001']!.single.id, 2);
+      },
+    );
+
+    test(
+      '_refresh does not resurrect messages removed by history_cleared',
+      () async {
+        api = _ClearedHistoryApi();
+        local.messages['demo0001'] = <TalkMessage>[m(50), m(60), m(75), m(100)];
+        local.complete['demo0001'] = true;
+        final ProviderContainer c = container();
+        final ProviderSubscription<AsyncValue<TalkChatState>> sub = c.listen(
+          talkChatControllerProvider('demo0001'),
+          (_, _) {},
+        );
+        await c.read(talkChatControllerProvider('demo0001').future);
+        await pumpEventQueue();
+
+        final List<int> ids = c
+            .read(talkChatControllerProvider('demo0001'))
+            .requireValue
+            .messages
+            .map((TalkMessage msg) => msg.id)
+            .toList();
+        expect(ids, <int>[76, 100, 101]);
+        expect(
+          local.messages['demo0001']!.map((TalkMessage msg) => msg.id).toList(),
+          <int>[76, 100, 101],
+        );
+        sub.close();
+      },
+    );
   });
+}
+
+/// Holds the chat list back until [release], as a slow network would.
+class _SlowRoomsApi extends FakeTalkApi {
+  final Completer<void> release = Completer<void>();
+
+  @override
+  Future<List<TalkRoom>> rooms(NextcloudCredential c) async {
+    await release.future;
+    return super.rooms(c);
+  }
+}
+
+/// Holds every request for a chat's newest messages until [hold] completes
+/// and counts how many were waiting at once.
+class _HeldMessagesApi extends FakeTalkApi {
+  final Completer<void> hold = Completer<void>();
+  int running = 0;
+  int mostAtOnce = 0;
+
+  @override
+  Future<TalkChatPage> messages(
+    NextcloudCredential c,
+    String token, {
+    int? lastKnownMessageId,
+    bool lookIntoFuture = false,
+    int limit = 100,
+    Future<void>? canceled,
+  }) async {
+    if (lookIntoFuture || lastKnownMessageId != null) {
+      return super.messages(
+        c,
+        token,
+        lastKnownMessageId: lastKnownMessageId,
+        lookIntoFuture: lookIntoFuture,
+        limit: limit,
+        canceled: canceled,
+      );
+    }
+    running++;
+    if (running > mostAtOnce) mostAtOnce = running;
+    try {
+      await hold.future;
+      return await super.messages(c, token, limit: limit);
+    } finally {
+      running--;
+    }
+  }
+}
+
+/// Notes the cancellation each long poll was given.
+class _PollCancellationsApi extends FakeTalkApi {
+  final List<Future<void>> cancellations = <Future<void>>[];
+
+  @override
+  Future<TalkChatPage> messages(
+    NextcloudCredential c,
+    String token, {
+    int? lastKnownMessageId,
+    bool lookIntoFuture = false,
+    int limit = 100,
+    Future<void>? canceled,
+  }) {
+    if (lookIntoFuture && canceled != null) cancellations.add(canceled);
+    return super.messages(
+      c,
+      token,
+      lastKnownMessageId: lastKnownMessageId,
+      lookIntoFuture: lookIntoFuture,
+      limit: limit,
+      canceled: canceled,
+    );
+  }
+}
+
+/// Applies message writes one after the other, in the order they were made,
+/// as Hive does; [holdNextWrite] keeps the next one (and all behind it)
+/// waiting.
+class _OrderedWritesStore extends InMemoryTalkLocalStore {
+  Completer<void>? holdNextWrite;
+  Future<void> _tail = Future<void>.value();
+
+  @override
+  Future<void> writeMessages(
+    String token,
+    List<TalkMessage> value, {
+    bool? historyComplete,
+  }) {
+    final Completer<void>? hold = holdNextWrite;
+    holdNextWrite = null;
+    final Future<void> done = _tail.then((_) async {
+      if (hold != null) await hold.future;
+      messages[token] = value;
+      if (historyComplete != null) complete[token] = historyComplete;
+    });
+    _tail = done;
+    return done;
+  }
+}
+
+class _SlowReadStore extends InMemoryTalkLocalStore {
+  _SlowReadStore(this.gate);
+
+  final Completer<void> gate;
+  bool _gated = true;
+
+  @override
+  Future<List<TalkMessage>?> readMessages(String token) async {
+    if (_gated) {
+      _gated = false;
+      final List<TalkMessage>? snapshot = messages[token];
+      await gate.future;
+      return snapshot;
+    }
+    return super.readMessages(token);
+  }
+}
+
+class _ClearedHistoryApi extends FakeTalkApi {
+  @override
+  Future<TalkChatPage> messages(
+    NextcloudCredential c,
+    String token, {
+    int? lastKnownMessageId,
+    bool lookIntoFuture = false,
+    int limit = 100,
+    Future<void>? canceled,
+  }) async {
+    if (lookIntoFuture) {
+      return super.messages(
+        c,
+        token,
+        lastKnownMessageId: lastKnownMessageId,
+        lookIntoFuture: true,
+        limit: limit,
+        canceled: canceled,
+      );
+    }
+    return TalkChatPage(
+      messages: <TalkMessage>[
+        TalkMessage(
+          id: 76,
+          actorId: 'demo',
+          authorName: 'Demo',
+          timestamp: DateTime.utc(2026, 12, 2, 1),
+          text: 'Nach Clear',
+        ),
+        TalkMessage(
+          id: 101,
+          actorId: 'demo',
+          authorName: 'Demo',
+          timestamp: DateTime.utc(2026, 12, 2, 2),
+          text: 'Neueste',
+        ),
+      ],
+      entryCount: 2,
+      clearedBefore: 76,
+      lastGiven: 76,
+    );
+  }
 }

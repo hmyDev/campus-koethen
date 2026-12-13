@@ -15,6 +15,19 @@ Hochschule Anhalt verbindet. Es gibt bewusst **keinen** serverseitigen Mail-Prox
     `Exchange2010_SP2`. Der Kalenderabruf erfordert ein ausdrückliches Opt-in. Angefordert
     werden nur ID, Betreff, Beginn, Ende, Ganztags-/Absagestatus und Ort aus dem eigenen
     Standardkalender.
+  - Die gemeinsame EWS-Sitzung prüft die Adresse selbst, bevor sie den Basic-Header mit dem
+    Hochschulpasswort bildet: Jede Abweichung von genau diesem Endpunkt (Schema, Host, Port,
+    Pfad, Query, Fragment, Nutzerinfo) wird ohne Netzwerkzugriff abgelehnt. Die Prüfung hängt
+    nicht vom überschreibbaren Mailprofil ab, gilt also auch für einen Aufrufer, der selbst
+    nichts prüft.
+  - Alle EWS-Anfragen der App laufen nacheinander. Das Hochschulkonto wird nach einigen
+    Fehlversuchen gesperrt, und jede EWS-Anfrage mit einem veralteten Passwort zählt als einer.
+    Lehnt Exchange ein Passwort ab (`401`), sendet die App genau dieses Passwort 15 Minuten
+    lang nicht erneut. Ein geändertes Passwort wird sofort versucht. Dafür behält sie nur einen
+    SHA-256-Fingerabdruck von Adresse und Passwort im Arbeitsspeicher.
+  - Antworten werden schon während der Übertragung begrenzt: Kalender auf 4 MiB, Empfängersuche
+    auf 1 MiB. Jede Anfrage hat zusätzlich eine Gesamtzeitgrenze (Kalender 60 s, Empfängersuche
+    20 s), auch wenn die Antwort nur tröpfchenweise ankommt. Fehlerantworten liest die App nicht.
 - Zertifikats- **und** Hostname-Prüfung sind aktiv. `allowBadCertificates` wird
   **nirgends** verwendet. Kein Certificate-Pinning.
 - Verbindungsaufbau, Protokollkommandos und das Aufräumen der Sitzung sind zeitlich begrenzt.
@@ -26,7 +39,7 @@ Hochschule Anhalt verbindet. Es gibt bewusst **keinen** serverseitigen Mail-Prox
   Nachricht nicht rechtzeitig, meldet die App „Ausgang unklar“ mit dem Hinweis, vor einem erneuten
   Senden den Ordner „Gesendet“ zu prüfen, schließt die Verbindung ohne weiteres Protokollkommando
   und sendet **nicht** automatisch erneut; der Entwurf bleibt erhalten.
-- Die Campus-Köthen-API, Strapi und der Worker sind **nie** an Mail beteiligt. Sie
+- Die Campi-Anhalt-API, Strapi und der Worker sind **nie** an Mail beteiligt. Sie
   erhalten **weder Zugangsdaten noch E-Mails**.
 - Genau **zwei** Eingaben: E-Mail-Adresse + Passwort. Die Adresse ist zugleich
   IMAP-Benutzername, SMTP-Benutzername und Absender. Es gibt **kein** separates Feld
@@ -67,6 +80,14 @@ Hochschule Anhalt verbindet. Es gibt bewusst **keinen** serverseitigen Mail-Prox
   extern gehostete HTTPS-Bilder lassen sich bewusst im Browser öffnen. Die App führt keinen
   Nachrichtencode aus und lädt keine externen Bildquellen; wie viele externe Bilder nicht geladen
   wurden, nennt ein Hinweis über dem Text. Tracking-Pixel (≤ 2 px) werden ganz ausgelassen.
+- Den sichtbaren Text eines Links wählt der Absender; „moodle.hs-anhalt.de“ oder „Hier anmelden“
+  kann überallhin führen. Bevor ein Link aus einer empfangenen Mail die App verlässt, nennt
+  deshalb ein Dialog das tatsächliche Ziel: den Host hervorgehoben, darunter die vollständige
+  Adresse. Beides wird aus der geparsten Adresse gelesen, so dass
+  `https://moodle.hs-anhalt.de@angreifer.example/` als `angreifer.example` erscheint und ein
+  ähnlich aussehender Buchstabe aus einer anderen Schrift prozentkodiert sichtbar wird. Das gilt
+  für Textlinks, verlinkte Bilder und Links in reinen Textmails gleichermaßen; geöffnet wird erst
+  nach „Öffnen“.
 - Verbindungen werden je Aufruf geöffnet und geschlossen. „E-Mail-Verbindung und lokale Daten
   löschen“ sperrt zuerst die laufende Mailsitzung und entfernt dann logisch die dienstbezogene
   Adresse und Passwortkopie, alten und neuen Cache,
@@ -204,12 +225,22 @@ Optional prüft ein gerätelokaler Job im Hintergrund auf neue IMAP-Nachrichten.
 JobScheduler (Android) und BGAppRefreshTask (iOS) bestimmen den Ausführungszeitpunkt.
 Der Hinweis führt direkt zum Posteingang und zeigt weder Namen noch Betreff, Inhalt
 oder Nachrichtenkennung. IMAP IDLE bleibt die Live-Verbindung im Vordergrund.
+Der Job läuft ohne die App und kennt deren Sperre nicht. Lehnt der Server ein Passwort ab,
+merkt er sich deshalb im Keychain/Keystore einen SHA-256-Fingerabdruck von Adresse und Passwort
+(nie das Passwort selbst) und meldet sich mit genau diesen Zugangsdaten nicht erneut an. Eine
+erneute Anmeldung, eine Passwortänderung oder ein gelungener Sync in der App heben das auf; die App
+fordert den Job nur nach einem Sync an, der sich anmelden konnte.
 Details stehen in [notifications.md](notifications.md).
 
 ## Optionaler Exchange-Kalender
 
 - Der Schalter ist standardmäßig aus und wird im Onboarding, in den Kalenderquellen sowie unter
   Einstellungen → Studentische E-Mail angeboten. Eine Mailanmeldung allein aktiviert ihn nicht.
+- Das Opt-in gilt für das Postfach, für das es gegeben wurde. Abmelden, „Überall abmelden“ und
+  der Wechsel auf eine andere Adresse schalten es aus, bevor Daten gelöscht werden; ein
+  Passwortwechsel desselben Postfachs lässt es bestehen. Das nächste Konto wird erneut gefragt.
+  Ein Opt-in, das vor der ersten Mailanmeldung gegeben wurde (etwa im Onboarding), gilt für das
+  Postfach, das danach verbunden wird.
 - Der Client liest den Standardkalender in begrenzten Zeitfenstern. Eine als unvollständig
   markierte EWS-Antwort wird als Fehler verworfen statt als vollständiger Kalender angezeigt.
 - Die App lädt den aktuellen Monat beim Start, sobald der Mailzugang bereitsteht. Im
@@ -307,6 +338,12 @@ flutter test test/features/mail/
   `OutgoingMessage.attachments` (Default leer, mehrere Anhänge).
 - `exchange_calendar_*_test.dart` — EWS-Requestvertrag und Host-/Redirect-Grenze, strikter
   XML-Parser, Zeitfenster und Schutz gegen verspätete Antworten nach dem Abmelden.
+- `ews_session_test.dart` — serialisierte EWS-Anfragen, 15-Minuten-Sperre für ein abgelehntes
+  Passwort, Größen- und Zeitgrenzen sowie die feste Endpunktbindung: Keine andere Adresse und
+  kein abweichendes Mailprofil erhält den Basic-Header.
+- `mail_link_confirmation_test.dart` — Links aus empfangenen Mails öffnen erst nach dem Dialog,
+  der den echten Host nennt; `nutzer@host`-Täuschung, Homograph, verlinktes Bild und
+  Textmail.
 - `mail_mime_builder_test.dart` — MIME-Aufbau mit und ohne Anhänge: Dateiname, Media-Type und
   Bytes überleben byteidentisch den Roundtrip, mehrere Anhänge gleichzeitig, Text bleibt neben
   Anhängen erhalten, zweimaliger Aufbau aus derselben Nachricht liefert identischen Anhangsinhalt
@@ -384,6 +421,8 @@ Posteingang / Detail
 - [ ] Während die App sichtbar ist, erscheint „Live-Synchronisierung aktiv“; eine neue Testmail
       taucht ohne manuelles Aktualisieren auf. Nach Pause/Resume wird die Verbindung neu aufgebaut.
 - [ ] HTML-Mail zeigt eingebettete Bilder und Links. Externe Bildadressen öffnen auf Wunsch im Browser.
+- [ ] Ein Link, dessen Text eine andere Adresse nennt, fragt vor dem Öffnen und zeigt den echten
+      Host; „Abbrechen“ bleibt in der App.
 - [ ] Mail mit Anhang zeigt die Anhänge; empfangene Bild-Anhänge (mit lokalen Bytes)
       erscheinen unabhängig vom Absender automatisch inline; fehlerhafte Bilddaten
       zeigen einen Platzhalter.

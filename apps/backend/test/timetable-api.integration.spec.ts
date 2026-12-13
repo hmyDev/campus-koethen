@@ -20,6 +20,9 @@ describe('/v1/timetable (integration)', () => {
   let prisma: PrismaClient;
   let groupId: string;
   let periodId: string;
+  // Test files share one process (`--runInBand`): the flag is put back, or
+  // every file after this one would run with WebUntis switched on.
+  const webuntisEnabledBefore = process.env['WEBUNTIS_ENABLED'];
 
   beforeAll(async () => {
     process.env['WEBUNTIS_ENABLED'] = 'true';
@@ -37,6 +40,11 @@ describe('/v1/timetable (integration)', () => {
   afterAll(async () => {
     await app?.close();
     await prisma?.$disconnect();
+    if (webuntisEnabledBefore === undefined) {
+      delete process.env['WEBUNTIS_ENABLED'];
+    } else {
+      process.env['WEBUNTIS_ENABLED'] = webuntisEnabledBefore;
+    }
   });
 
   beforeEach(async () => {
@@ -151,6 +159,17 @@ describe('/v1/timetable (integration)', () => {
       expect(byDept.body.data).toHaveLength(1);
     });
 
+    it('treats % and _ in a search as the characters they are', async () => {
+      // Unescaped they are LIKE wildcards: "%" listed the whole catalogue
+      // and "A_N2" found "AIN2".
+      for (const query of ['%25', '_', 'A_N2', 'AIN2%25']) {
+        const res = await request(app.getHttpServer()).get(`/v1/timetable/groups?query=${query}`);
+        expect([query, res.status, res.body.data.length]).toEqual([query, 200, 0]);
+      }
+      const literal = await request(app.getHttpServer()).get('/v1/timetable/groups?query=AIN2 - B');
+      expect(literal.body.data).toHaveLength(1);
+    });
+
     it('filters by department exactly', async () => {
       const res = await request(app.getHttpServer()).get('/v1/timetable/groups?department=FB1');
       expect(res.body.data).toHaveLength(1);
@@ -175,6 +194,28 @@ describe('/v1/timetable (integration)', () => {
       expect(JSON.stringify(res.body)).not.toContain('14622');
       expect(res.body.meta.from).toBeTruthy();
       expect(res.body.meta.to).toBeTruthy();
+    });
+  });
+
+  describe('GET /v1/timetable/groups/:groupId', () => {
+    it('answers an id that names no group with 404, whether it is unknown or no UUID at all', async () => {
+      // A path names a resource: one that cannot exist is not found, as for
+      // every slug route. Only a malformed QUERY parameter is a 400.
+      for (const id of ['00000000-0000-4000-8000-000000000000', '14622', 'not-a-uuid']) {
+        const res = await request(app.getHttpServer()).get(`/v1/timetable/groups/${id}`);
+        expect([id, res.status, res.body.error?.code]).toEqual([
+          id,
+          404,
+          'TIMETABLE_GROUP_NOT_FOUND',
+        ]);
+      }
+    });
+
+    it('answers in the language of the request', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/v1/timetable/groups/00000000-0000-4000-8000-000000000000')
+        .set('Accept-Language', 'en');
+      expect(res.body.error.message).toBe('The requested group was not found.');
     });
   });
 

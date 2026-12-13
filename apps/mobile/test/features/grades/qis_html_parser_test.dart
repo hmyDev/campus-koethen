@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/grades/data/qis_html_parser.dart';
@@ -130,6 +130,33 @@ void main() {
     test('empty "Punkte" (incl. &nbsp;) becomes null', () {
       final GradeEntry e = byNumberAndDate('12345', DateTime(2026, 2, 12));
       expect(e.points, isNull);
+    });
+
+    test('parses a table without the optional Prüfungsdatum column', () async {
+      const String htmlWithoutDate = '''
+        <html><body>
+          <table>
+            <tr>
+              <th>Prüfungsnummer</th>
+              <th>Prüfungstext</th>
+              <th>Note</th>
+              <th>Status</th>
+            </tr>
+            <tr>
+              <td>99999</td>
+              <td>Algorithmen</td>
+              <td>1,3</td>
+              <td>bestanden</td>
+            </tr>
+          </table>
+        </body></html>
+      ''';
+      final GradeReport parsed = await QisHtmlParser.parseGradeReport(
+        htmlWithoutDate,
+      );
+      expect(parsed.entries, hasLength(1));
+      expect(parsed.entries.single.examNumber, '99999');
+      expect(parsed.entries.single.examDate, isNull);
     });
   });
 

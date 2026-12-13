@@ -19,20 +19,89 @@ describe('validateEnv', () => {
     expect(env.PUBLIC_CALENDAR_MAX_OCCURRENCES_PER_EVENT).toBe(2000);
     expect(env.PUBLIC_CALENDAR_MAX_OCCURRENCES).toBe(25000);
     expect(env.PUBLIC_CALENDAR_SYNC_ON_BOOT).toBe(true);
+    expect(env.PUBLIC_CALENDAR_MAX_PARSE_MS).toBe(15000);
     expect(env.WEBUNTIS_GROUP_SYNC_CRON).toBe('0 2 * * *');
     expect(env.WEBUNTIS_ENTRY_SYNC_CRON).toBe('15 2 * * *');
     expect(env.WEBUNTIS_STALE_AFTER_MINUTES).toBe(1800);
     expect(env.WEBUNTIS_SYNC_ON_BOOT).toBe(true);
   });
 
+  it('caps the occurrences of one calendar below what one statement can name', () => {
+    expect(
+      validateEnv({ ...BASE, PUBLIC_CALENDAR_MAX_OCCURRENCES: '30000' })
+        .PUBLIC_CALENDAR_MAX_OCCURRENCES,
+    ).toBe(30000);
+    expect(() => validateEnv({ ...BASE, PUBLIC_CALENDAR_MAX_OCCURRENCES: '30001' })).toThrow(
+      EnvValidationError,
+    );
+  });
+
   it('sends a neutral public-calendar User-Agent without a made-up contact URL', () => {
     const agent = validateEnv({ ...BASE }).PUBLIC_CALENDAR_USER_AGENT;
-    expect(agent).toBe('CampusKoethen');
+    expect(agent).toBe('CampiAnhalt');
     expect(agent).not.toMatch(/https?:|\d+\.\d+/);
     expect(
-      validateEnv({ ...BASE, PUBLIC_CALENDAR_USER_AGENT: 'CampusKoethen (+https://example.org)' })
+      validateEnv({ ...BASE, PUBLIC_CALENDAR_USER_AGENT: 'CampiAnhalt (+https://example.org)' })
         .PUBLIC_CALENDAR_USER_AGENT,
-    ).toBe('CampusKoethen (+https://example.org)');
+    ).toBe('CampiAnhalt (+https://example.org)');
+  });
+
+  it('sizes the calendars per request for three locations', () => {
+    // The app splits its calendar queries into chunks of this size, at most
+    // 100. Three locations bring well over a hundred calendars into one
+    // selection; at 50 the same selection took twice the requests.
+    expect(validateEnv({ ...BASE }).PUBLIC_CALENDAR_API_MAX_CALENDARS).toBe(100);
+    expect(() => validateEnv({ ...BASE, PUBLIC_CALENDAR_API_MAX_CALENDARS: '101' })).toThrow();
+  });
+
+  it('tidies the engagement of deleted posts once a night, unless switched off', () => {
+    const env = validateEnv({ ...BASE });
+    expect(env.POST_ENGAGEMENT_CLEANUP_ENABLED).toBe(true);
+    expect(env.POST_ENGAGEMENT_CLEANUP_CRON).toBe('40 3 * * *');
+    expect(
+      validateEnv({ ...BASE, POST_ENGAGEMENT_CLEANUP_ENABLED: 'false' })
+        .POST_ENGAGEMENT_CLEANUP_ENABLED,
+    ).toBe(false);
+  });
+
+  // A cron the worker cannot read threw only when its job was built, at the
+  // first boot after a deploy, and took down every other job with it.
+  it('rejects a cron expression the worker could not schedule, naming only the key', () => {
+    let error: unknown;
+    try {
+      validateEnv({ ...BASE, CANTEEN_SYNC_CRON: 'every two hours' });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(EnvValidationError);
+    expect((error as Error).message).toContain('CANTEEN_SYNC_CRON');
+    expect((error as Error).message).not.toContain('every two hours');
+  });
+
+  it.each([
+    'CANTEEN_SYNC_CRON',
+    'WEBUNTIS_GROUP_SYNC_CRON',
+    'WEBUNTIS_ENTRY_SYNC_CRON',
+    'PUBLIC_CALENDAR_CATALOG_SYNC_CRON',
+    'PUBLIC_CALENDAR_EVENT_SYNC_CRON',
+    'SPORTS_SYNC_CRON',
+    'POST_ENGAGEMENT_CLEANUP_CRON',
+    'SYNC_RUN_RETENTION_CRON',
+  ])('validates %s', (key) => {
+    expect(() => validateEnv({ ...BASE, [key]: '61 * * * *' })).toThrow(EnvValidationError);
+  });
+
+  it('keeps sync runs for 30 days and prunes them once a night', () => {
+    const env = validateEnv({ ...BASE });
+    expect(env.SYNC_RUN_RETENTION_DAYS).toBe(30);
+    expect(env.SYNC_RUN_RETENTION_CRON).toBe('50 3 * * *');
+    expect(validateEnv({ ...BASE, SYNC_RUN_RETENTION_DAYS: '90' }).SYNC_RUN_RETENTION_DAYS).toBe(
+      90,
+    );
+    // Less than a week would leave too little to look back on after a holiday.
+    expect(() => validateEnv({ ...BASE, SYNC_RUN_RETENTION_DAYS: '3' })).toThrow(
+      EnvValidationError,
+    );
   });
 
   it('accepts a 210-day WebUntis horizon for a full semester', () => {
@@ -251,6 +320,32 @@ describe('validateEnv', () => {
       expect(
         validateEnv({ ...BASE, NODE_ENV: 'development', DOCS_ENABLED: 'false' }).DOCS_ENABLED,
       ).toBe(false);
+    });
+  });
+
+  describe('CORS_ALLOWED_ORIGINS production validation', () => {
+    it.each([
+      'null',
+      'http://public.example',
+      'https://a.example/',
+      'https://a.example/path',
+      'https://user:pass@a.example',
+      'not-a-url',
+    ])('rejects unsafe origin %s in production', (origin) => {
+      expect(() =>
+        validateEnv({ ...BASE, NODE_ENV: 'production', CORS_ALLOWED_ORIGINS: origin }),
+      ).toThrow(EnvValidationError);
+    });
+
+    it('permits explicit https origins and local loopback http origins in production', () => {
+      expect(
+        validateEnv({
+          ...BASE,
+          NODE_ENV: 'production',
+          CORS_ALLOWED_ORIGINS:
+            'https://campus.example,http://localhost:3000,http://127.0.0.1:43000',
+        }).CORS_ALLOWED_ORIGINS,
+      ).toEqual(['https://campus.example', 'http://localhost:3000', 'http://127.0.0.1:43000']);
     });
   });
 });

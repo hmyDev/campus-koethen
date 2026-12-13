@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import assert from 'node:assert/strict';
@@ -150,6 +150,12 @@ test('the size limit is set at all, and to something a disk can survive', () => 
   assert.ok(UPLOAD_SIZE_LIMIT_BYTES <= 100 * 1024 * 1024);
 });
 
+test('the default upload limit is what the Campus API media proxy can serve', () => {
+  // MediaService.maxBytes in apps/backend: a larger file uploads fine and then
+  // never reaches the app, which reads every editorial file through that proxy.
+  assert.equal(UPLOAD_SIZE_LIMIT_BYTES, 12 * 1024 * 1024);
+});
+
 test('an environment override cannot disable or unbound the upload limit', () => {
   assert.equal(validatedUploadSizeLimit(UPLOAD_SIZE_LIMIT_BYTES), UPLOAD_SIZE_LIMIT_BYTES);
   assert.equal(validatedUploadSizeLimit(MAX_UPLOAD_SIZE_LIMIT_BYTES), MAX_UPLOAD_SIZE_LIMIT_BYTES);
@@ -163,4 +169,25 @@ test('an environment override cannot disable or unbound the upload limit', () =>
 test('SVG is denied, not merely left out of the allow list', () => {
   // Absence would not be enough: `image/*` already covers it.
   assert.ok(deniedExecutableTypes.includes('image/svg+xml'));
+});
+
+test('polyglot active web extensions (.js, .html, .xhtml, .xml, .css, .wasm) with generic Content-Type are refused', async () => {
+  for (const filename of [
+    'polyglot.js',
+    'polyglot.mjs',
+    'polyglot.html',
+    'polyglot.xhtml',
+    'polyglot.xml',
+    'polyglot.css',
+    'polyglot.wasm',
+  ]) {
+    for (const declared of ['application/octet-stream', '']) {
+      const result = await check(fileWith(filename, PNG_BYTES, declared));
+      assert.equal(
+        result.isValid,
+        false,
+        `${filename} with Content-Type "${declared}" must be rejected`,
+      );
+    }
+  }
 });

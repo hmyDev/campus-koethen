@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -39,8 +39,14 @@ final Provider<TalkApi> talkApiProvider = Provider<TalkApi>(
   (Ref ref) => TalkHttpClient(),
 );
 
+/// A fresh store per Talk session, like [talkPhotoStoreProvider]: the one
+/// wiped at logout stays sealed, so a chat list or message request that
+/// answers late cannot write into it — or into the next session.
 final Provider<TalkLocalStore> talkLocalStoreProvider =
-    Provider<TalkLocalStore>((Ref ref) => EncryptedTalkCache());
+    Provider<TalkLocalStore>((Ref ref) {
+      ref.watch(talkSessionGenerationProvider);
+      return EncryptedTalkCache();
+    });
 
 /// A fresh store per Talk session: the one wiped at logout stays closed, so
 /// a download that finishes late cannot write into the next session.

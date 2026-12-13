@@ -1,10 +1,11 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../network/api_config.dart';
+import '../network/campus_media_cache.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_dimensions.dart';
 
@@ -45,20 +46,32 @@ class RemoteImage extends StatelessWidget {
     // changes.
     final double devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
 
+    // Width and height come from the server. A width of 0 gives a ratio of
+    // 0, which `AspectRatio` asserts on and which makes the decode height
+    // below infinite; an extreme ratio (e.g. 0.0001) inflates decode memory.
+    final double? given = aspectRatio;
+    final double? ratio = given != null && given.isFinite && given > 0
+        ? given.clamp(0.25, 4.0)
+        : null;
+
     Widget buildImage(BoxConstraints constraints) {
-      // Decode at the size the image is actually painted at, not at its
-      // native resolution — a card-sized image doesn't need a full-res
-      // decode held in the image cache.
-      final int? cacheWidth = constraints.maxWidth.isFinite
-          ? (constraints.maxWidth * devicePixelRatio).round()
+      // Decode at the size the image is actually painted at, capped so a
+      // remote aspect ratio or viewport anomaly cannot request huge textures.
+      final bool hasWidth =
+          constraints.maxWidth.isFinite && constraints.maxWidth > 0;
+      final int? cacheWidth = hasWidth
+          ? (constraints.maxWidth * devicePixelRatio).round().clamp(1, 4096)
           : null;
-      final int? cacheHeight =
-          aspectRatio != null && constraints.maxWidth.isFinite
-          ? (constraints.maxWidth / aspectRatio! * devicePixelRatio).round()
+      final int? cacheHeight = ratio != null && hasWidth
+          ? (constraints.maxWidth / ratio * devicePixelRatio).round().clamp(
+              1,
+              4096,
+            )
           : null;
 
       final Widget picture = CachedNetworkImage(
         imageUrl: resolved,
+        cacheManager: CampusMediaCacheManager.instance,
         fit: BoxFit.cover,
         width: double.infinity,
         memCacheWidth: cacheWidth,
@@ -89,9 +102,9 @@ class RemoteImage extends StatelessWidget {
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(AppRadius.card),
-      child: aspectRatio == null
+      child: ratio == null
           ? image
-          : AspectRatio(aspectRatio: aspectRatio!, child: image),
+          : AspectRatio(aspectRatio: ratio, child: image),
     );
   }
 }

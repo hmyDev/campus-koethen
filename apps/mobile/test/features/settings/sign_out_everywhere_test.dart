@@ -1,9 +1,17 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 
+import 'package:campus_koethen/core/background/background_refresh.dart';
+import 'package:campus_koethen/core/documents/temporary_copies.dart';
+import 'package:campus_koethen/core/prefs/settings_controller.dart';
 import 'package:campus_koethen/core/locale/locale_mode.dart';
+import 'package:campus_koethen/features/community/application/chat_appearance_controller.dart';
+import 'package:campus_koethen/features/community/application/community_providers.dart';
+import 'package:campus_koethen/features/community/application/talk_account_controller.dart';
+import 'package:campus_koethen/features/community/data/voice_recorder.dart';
+import 'package:campus_koethen/features/community/domain/talk_room.dart';
 import 'package:campus_koethen/features/grades/application/grade_account_controller.dart';
 import 'package:campus_koethen/features/grades/application/grades_providers.dart';
 import 'package:campus_koethen/features/grades/domain/grade_credentials.dart';
@@ -11,11 +19,14 @@ import 'package:campus_koethen/features/mail/application/mail_account_controller
 import 'package:campus_koethen/features/mail/application/mail_providers.dart';
 import 'package:campus_koethen/features/mail/data/mail_cache.dart';
 import 'package:campus_koethen/features/mail/data/mail_local_data_coordinator.dart';
+import 'package:campus_koethen/features/mail/data/mail_notification_runtime.dart';
 import 'package:campus_koethen/features/mail/domain/mail_credentials.dart';
 import 'package:campus_koethen/features/moodle/application/moodle_account_controller.dart';
 import 'package:campus_koethen/features/moodle/application/moodle_providers.dart';
 import 'package:campus_koethen/features/moodle/domain/moodle_account.dart';
+import 'package:campus_koethen/features/nextcloud/application/nextcloud_account_controller.dart';
 import 'package:campus_koethen/features/nextcloud/application/nextcloud_providers.dart';
+import 'package:campus_koethen/features/nextcloud/domain/nextcloud_account.dart';
 import 'package:campus_koethen/features/settings/application/sign_out_everywhere_controller.dart';
 import 'package:campus_koethen/features/settings/domain/direct_service.dart';
 import 'package:campus_koethen/features/settings/presentation/sign_out_everywhere_tile.dart';
@@ -23,7 +34,7 @@ import 'package:campus_koethen/features/university_account/application/universit
 import 'package:campus_koethen/features/university_account/domain/university_identity.dart';
 import 'package:campus_koethen/features/university_account/domain/university_identity_store.dart';
 import 'package:campus_koethen/features/university_account/application/university_service_connector.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +43,7 @@ import '../../support/fake_grades.dart';
 import '../../support/fake_mail.dart';
 import '../../support/fake_moodle.dart';
 import '../../support/fake_nextcloud.dart';
+import '../../support/fake_talk.dart';
 import '../../support/pump_app.dart';
 
 const MailCredentials _mailCreds = MailCredentials(
@@ -113,6 +125,12 @@ class _Fixtures {
   final InMemoryGradeCacheStore gradeCache = InMemoryGradeCacheStore();
   final InMemoryGradePortalStore gradePortalStore = InMemoryGradePortalStore();
   final InMemoryMoodleCacheStore moodleCache = InMemoryMoodleCacheStore();
+  final InMemoryNextcloudCredentialStore talkStore =
+      InMemoryNextcloudCredentialStore();
+  final FakeNextcloudGateway talkGateway = FakeNextcloudGateway();
+  final InMemoryTalkLocalStore talkLocal = InMemoryTalkLocalStore();
+  final InMemoryTalkPhotoStore talkPhotos = InMemoryTalkPhotoStore();
+  final FakeChatWallpaperFiles talkWallpapers = FakeChatWallpaperFiles();
 
   List<Override> get overrides => <Override>[
     mailCredentialStoreProvider.overrideWithValue(mailStore),
@@ -133,6 +151,11 @@ class _Fixtures {
     nextcloudCredentialStoreProvider.overrideWithValue(nextcloudStore),
     nextcloudFavouriteStoreProvider.overrideWithValue(nextcloudFavouriteStore),
     nextcloudGatewayProvider.overrideWithValue(nextcloudGateway),
+    talkCredentialStoreProvider.overrideWithValue(talkStore),
+    talkLoginGatewayProvider.overrideWithValue(talkGateway),
+    talkLocalStoreProvider.overrideWithValue(talkLocal),
+    talkPhotoStoreProvider.overrideWithValue(talkPhotos),
+    chatWallpaperFilesProvider.overrideWithValue(talkWallpapers),
   ];
 
   Future<void> signInAll() async {
@@ -141,6 +164,11 @@ class _Fixtures {
     await moodleStore.write(_moodleToken);
     await identityStore.write(_identity);
   }
+}
+
+class _OpeningLauncher implements NextcloudLoginLauncher {
+  @override
+  Future<bool> open(Uri uri) async => true;
 }
 
 Future<ProviderContainer> _pump(
@@ -156,6 +184,28 @@ Future<ProviderContainer> _pump(
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      backgroundRefreshChannel,
+      (_) async => null,
+    );
+    messenger.setMockMethodCallHandler(
+      mailNotificationsChannel,
+      (_) async => null,
+    );
+    messenger.setMockMethodCallHandler(voiceRecorderChannel, (_) async => null);
+  });
+  tearDown(() {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(backgroundRefreshChannel, null);
+    messenger.setMockMethodCallHandler(mailNotificationsChannel, null);
+    messenger.setMockMethodCallHandler(voiceRecorderChannel, null);
+  });
+
   group('nobody signed in', () {
     testWidgets('the recovery wipe remains available and is idempotent', (
       WidgetTester tester,
@@ -178,6 +228,7 @@ void main() {
       expect(fixtures.moodleStore.clears, 1);
       expect(fixtures.gradeStore.clears, 1);
       expect(fixtures.nextcloudStore.clears, 1);
+      expect(fixtures.talkStore.clears, 1);
       expect(fixtures.identityStore.clears, 1);
       expect(
         find.text('Hochschulzugang vollständig gelöscht.'),
@@ -253,6 +304,57 @@ void main() {
       expect(fixtures.gradeCache.clears, greaterThanOrEqualTo(1));
       expect(fixtures.moodleCache.clears, greaterThanOrEqualTo(1));
       expect(container.read(connectedDirectServicesProvider), isEmpty);
+    });
+  });
+
+  group('Talk', () {
+    testWidgets('is signed out too, although it has its own login', (
+      WidgetTester tester,
+    ) async {
+      final _Fixtures fixtures = _Fixtures();
+      await fixtures.signInAll();
+      fixtures.talkStore.value = demoTalkCredential;
+      fixtures.talkLocal.rooms = <TalkRoom>[demoRoom('demoold1', 'Alt')];
+      await _pump(tester, fixtures);
+      await tester.pump();
+
+      await tester.tap(find.byType(ListTile));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Chats'), findsWidgets);
+
+      await tester.tap(find.text('Vollständig löschen'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Hochschulzugang vollständig gelöscht.'),
+        findsOneWidget,
+      );
+      expect(fixtures.talkGateway.revokeCalls, 1);
+      expect(fixtures.talkStore.value, isNull);
+      expect(fixtures.talkLocal.rooms, isNull);
+      expect(await fixtures.identityStore.read(), isNull);
+    });
+
+    testWidgets('a failed Talk logout keeps the identity and names Talk', (
+      WidgetTester tester,
+    ) async {
+      final _Fixtures fixtures = _Fixtures();
+      await fixtures.signInAll();
+      fixtures.talkStore.value = demoTalkCredential;
+      fixtures.talkPhotos.failWipe = true;
+      await _pump(tester, fixtures);
+      await tester.pump();
+
+      await tester.tap(find.byType(ListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Vollständig löschen'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Hochschulzugang vollständig gelöscht.'), findsNothing);
+      expect(find.textContaining('Chats'), findsWidgets);
+      expect(find.text('Erneut versuchen'), findsOneWidget);
+      expect(await fixtures.identityStore.read(), _identity);
+      expect(await fixtures.mailStore.read(), isNull);
     });
   });
 
@@ -333,9 +435,8 @@ void main() {
         isNull,
       );
       expect(
-        (await restarted.read(
-          gradeAccountControllerProvider.future,
-        )).isSignedIn,
+        (await restarted.read(gradeAccountControllerProvider.future))
+            .isSignedIn,
         isFalse,
       );
     });
@@ -416,6 +517,61 @@ void main() {
   });
 
   test(
+    'signing out everywhere withdraws the Exchange calendar consent',
+    () async {
+      final _Fixtures fixtures = _Fixtures();
+      await fixtures.signInAll();
+      final ProviderContainer container = ProviderContainer(
+        overrides: <Override>[
+          ...fixtures.overrides,
+          universityIdentityStoreProvider.overrideWithValue(
+            fixtures.identityStore,
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container
+          .read(settingsProvider.notifier)
+          .setMailExchangeCalendarEnabled(true);
+
+      await container.read(signOutEverywhereServiceProvider).signOutAll();
+
+      expect(
+        container.read(settingsProvider).mailExchangeCalendarEnabled,
+        isFalse,
+      );
+    },
+  );
+
+  // The copies of shared documents and picked files used to be swept while
+  // the services were still signing out, so a copy written meanwhile stayed.
+  test('the plaintext copies go once every service is signed out', () async {
+    final _Fixtures fixtures = _Fixtures();
+    await fixtures.signInAll();
+    final List<String> steps = <String>[];
+    final ProviderContainer container = ProviderContainer(
+      overrides: <Override>[
+        ...fixtures.overrides,
+        universityIdentityStoreProvider.overrideWithValue(
+          fixtures.identityStore,
+        ),
+        temporaryPlaintextCopiesCleanerProvider.overrideWithValue(() async {
+          steps.add(
+            'sweep after mail ${fixtures.mailStore.clears}, '
+            'Moodle ${fixtures.moodleStore.clears}, '
+            'grades ${fixtures.gradeStore.clears}',
+          );
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(signOutEverywhereServiceProvider).signOutAll();
+
+    expect(steps, <String>['sweep after mail 1, Moodle 1, grades 1']);
+  });
+
+  test(
     'complete deletion waits for an in-flight + and wipes its result',
     () async {
       final Completer<void> verifyGate = Completer<void>();
@@ -440,10 +596,21 @@ void main() {
           .read(universityServiceConnectorProvider)
           .connect(DirectService.mail);
       await verifyStarted.future;
+      final talkBlocked = Completer<void>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(backgroundRefreshChannel, (call) async {
+            if (call.method == 'setTalkNotificationDelivery' &&
+                !talkBlocked.isCompleted) {
+              expect(call.arguments, isFalse);
+              talkBlocked.complete();
+            }
+            return null;
+          });
       final Future<SignOutEverywhereResult> deleting = container
           .read(signOutEverywhereServiceProvider)
           .signOutAll();
 
+      await talkBlocked.future.timeout(const Duration(seconds: 2));
       verifyGate.complete();
       await connecting;
       final SignOutEverywhereResult result = await deleting;
@@ -451,6 +618,48 @@ void main() {
       expect(result.isFullSuccess, isTrue);
       expect(await fixtures.mailStore.read(), isNull);
       expect(await fixtures.identityStore.read(), isNull);
+    },
+  );
+
+  test(
+    'a Talk login still waiting in the browser does not hold up the logout',
+    () async {
+      final _Fixtures fixtures = _Fixtures();
+      fixtures.talkGateway.pendingLogin = Completer<NextcloudCredential>();
+      await fixtures.identityStore.write(_identity);
+      final ProviderContainer container = ProviderContainer(
+        overrides: <Override>[
+          ...fixtures.overrides,
+          universityIdentityStoreProvider.overrideWithValue(
+            fixtures.identityStore,
+          ),
+          nextcloudLoginLauncherProvider.overrideWithValue(_OpeningLauncher()),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(talkAccountControllerProvider.future);
+      final Future<void> login = container
+          .read(talkAccountControllerProvider.notifier)
+          .connect();
+      await pumpEventQueue();
+      expect(
+        container.read(talkAccountControllerProvider.notifier).loginPending,
+        isTrue,
+      );
+
+      // Login Flow v2 waits up to 20 minutes for someone who left the
+      // browser; meanwhile every other service is held by the deletion.
+      final SignOutEverywhereResult result = await container
+          .read(signOutEverywhereServiceProvider)
+          .signOutAll()
+          .timeout(const Duration(seconds: 5));
+
+      expect(result.isFullSuccess, isTrue);
+      await login;
+      fixtures.talkGateway.pendingLogin!.complete(demoTalkCredential);
+      await pumpEventQueue();
+      expect(fixtures.talkStore.value, isNull);
+      expect(container.read(talkAccountControllerProvider).value, isNull);
     },
   );
 }

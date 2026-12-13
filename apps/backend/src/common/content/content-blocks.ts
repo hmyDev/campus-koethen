@@ -1,4 +1,6 @@
 import { publicMediaUrl } from '../../modules/media/media.path';
+import { asImageSize } from '../util/coerce';
+import { isSafeLinkUrl } from '../validation/safe-url';
 /**
  * Sanitiser for Strapi "blocks" rich text — see docs/api.md §5.
  *
@@ -15,11 +17,10 @@ import { publicMediaUrl } from '../../modules/media/media.path';
  *     operating system.
  */
 
-const ALLOWED_LINK_SCHEMES = ['https:', 'mailto:', 'tel:'] as const;
-
 const MIN_HEADING_LEVEL = 1;
 const MAX_HEADING_LEVEL = 6;
 const DEFAULT_HEADING_LEVEL = 2;
+const MAX_INLINE_DEPTH = 8;
 
 export interface TextNode {
   type: 'text';
@@ -81,21 +82,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isSafeLinkUrl(url: unknown): url is string {
-  if (typeof url !== 'string' || url.length === 0) {
-    return false;
-  }
-  if (!/^(https:|mailto:|tel:)/i.test(url)) {
-    return false;
-  }
-  try {
-    const parsed = new URL(url);
-    return (ALLOWED_LINK_SCHEMES as readonly string[]).includes(parsed.protocol);
-  } catch {
-    return false;
-  }
-}
-
 function sanitizeTextNode(node: Record<string, unknown>): TextNode | null {
   if (typeof node['text'] !== 'string') {
     return null;
@@ -112,10 +98,12 @@ function sanitizeTextNode(node: Record<string, unknown>): TextNode | null {
 
 /**
  * Inline children. An unsafe link degrades to its plain text rather than
- * vanishing, so the reader never silently loses wording.
+ * vanishing, so the reader never silently loses wording. Nested links are
+ * flattened iteratively up to {@link MAX_INLINE_DEPTH} so malformed deeply
+ * nested CMS payloads cannot overflow the call stack.
  */
-function sanitizeInline(children: unknown): InlineNode[] {
-  if (!Array.isArray(children)) {
+function sanitizeInline(children: unknown, depth = 0): InlineNode[] {
+  if (!Array.isArray(children) || depth > MAX_INLINE_DEPTH) {
     return [];
   }
 
@@ -126,10 +114,10 @@ function sanitizeInline(children: unknown): InlineNode[] {
     }
 
     if (child['type'] === 'link') {
-      const linkText = sanitizeInline(child['children']).filter(
+      const linkText = sanitizeInline(child['children'], depth + 1).filter(
         (node): node is TextNode => node.type === 'text',
       );
-      if (isSafeLinkUrl(child['url'])) {
+      if (depth === 0 && isSafeLinkUrl(child['url'])) {
         result.push({ type: 'link', url: child['url'], children: linkText });
       } else {
         result.push(...linkText);
@@ -166,8 +154,7 @@ function sanitizeImage(block: Record<string, unknown>): ImageBlock | null {
     type: 'image',
     url,
     alternativeText: typeof image['alternativeText'] === 'string' ? image['alternativeText'] : null,
-    width: typeof image['width'] === 'number' ? image['width'] : null,
-    height: typeof image['height'] === 'number' ? image['height'] : null,
+    ...asImageSize(image['width'], image['height']),
   };
 }
 

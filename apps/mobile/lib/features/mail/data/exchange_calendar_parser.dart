@@ -1,8 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:xml/xml.dart';
 
+import '../../../core/text/bounded_xml.dart';
 import '../domain/exchange_calendar_event.dart';
 
 /// A deliberately content-free parser failure. Raw Exchange XML may contain
@@ -25,13 +26,15 @@ final RegExp _doctypeDeclaration = RegExp(r'<!DOCTYPE', caseSensitive: false);
 
 List<ExchangeCalendarEvent> parseExchangeCalendarResponse(String source) {
   if (source.length > _maxResponseCharacters ||
-      _doctypeDeclaration.hasMatch(source)) {
+      _doctypeDeclaration.hasMatch(source) ||
+      !isBoundedXml(source, maxDepth: 32, maxElements: 100000)) {
     throw const ExchangeCalendarResponseException();
   }
   final XmlDocument document;
   try {
     document = XmlDocument.parse(source);
-  } on XmlParserException {
+  } on XmlException {
+    // Covers mismatched tags (`XmlTagException`) as well as syntax errors.
     throw const ExchangeCalendarResponseException();
   }
 

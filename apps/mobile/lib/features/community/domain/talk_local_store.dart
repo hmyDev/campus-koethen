@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'chat_look.dart';
@@ -25,17 +25,30 @@ abstract interface class TalkLocalStore {
   Future<LocalChatSections?> readLocalSections();
   Future<void> deleteLocalSections();
 
+  /// The chat's messages kept on the device, ascending by id.
   Future<List<TalkMessage>?> readMessages(String token);
-  Future<void> writeMessages(String token, List<TalkMessage> messages);
+
+  /// Keeps [messages] as the chat's history on the device. With
+  /// [historyComplete] it is also noted whether they reach back to the
+  /// chat's first message; without, what was noted before stays.
+  Future<void> writeMessages(
+    String token,
+    List<TalkMessage> messages, {
+    bool? historyComplete,
+  });
+
+  /// Removes all cached messages, history metadata and common-read state for
+  /// a chat the account left or deleted.
+  Future<void> deleteMessages(String token);
+
+  /// Whether the kept messages reach back to the chat's first message, so
+  /// there is nothing older to load from Talk.
+  Future<bool> readHistoryComplete(String token);
 
   /// How far everyone has read in the chat, as last seen — kept with the
   /// messages so their read ticks are there when the chat opens.
   Future<int?> readCommonRead(String token);
   Future<void> writeCommonRead(String token, int messageId);
-
-  /// Notification ids already shown as a local notification, newest last.
-  Future<List<int>?> readNotifiedIds();
-  Future<void> writeNotifiedIds(List<int> ids);
 
   /// Each chat's own wallpaper and colour, keyed by token. `null` when the
   /// cache cannot be read (as opposed to empty), so nothing is cleaned up

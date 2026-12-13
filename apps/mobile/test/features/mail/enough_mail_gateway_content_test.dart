@@ -1,9 +1,11 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
 
 import 'package:campus_koethen/features/mail/data/enough_mail_gateway.dart';
+import 'package:campus_koethen/features/mail/data/html_to_text.dart';
+import 'package:campus_koethen/features/mail/data/mail_html_vetting.dart';
 import 'package:campus_koethen/features/mail/domain/hsa_mail_profile.dart';
 import 'package:campus_koethen/features/mail/domain/mail_credentials.dart';
 import 'package:campus_koethen/features/mail/domain/mail_gateway.dart';
@@ -98,10 +100,13 @@ List<String> Function(String, String) _mailbox(
     }
     if (command.startsWith('UID FETCH ')) {
       log.add(command);
-      final RegExpMatch match = RegExp(
-        r'^UID FETCH ([\d,:]+) \((.*)\)$',
-      ).firstMatch(command)!;
+      final RegExpMatch match = RegExp(r'^UID FETCH ([\d,:]+) \((.*)\)$')
+          .firstMatch(command)!;
       final String criteria = match.group(2)!;
+      // RFC 3501 §9 forbids leading/trailing or doubled spaces inside fetch-att.
+      if (criteria != criteria.trim() || criteria.contains('  ')) {
+        return <String>['$tag BAD invalid fetch attribute list'];
+      }
       final bool content = criteria.contains('BODY.PEEK[');
       final List<int> requested = <int>[
         for (final String range in match.group(1)!.split(','))
@@ -155,6 +160,30 @@ String _crlf(List<String> lines) => '${lines.join('\r\n')}\r\n';
 
 /// Demo message: a text body, an inline PDF and a PDF without any
 /// Content-Disposition — the two kinds of attachment that used to vanish.
+final _Message _pdfOnlyMultipart = _Message(
+  raw: _crlf(<String>[
+    'From: Demo Scanner <demo@hs-anhalt.de>',
+    'To: stud@hs-anhalt.de',
+    'Subject: Demo Scan',
+    'Date: Mon, 1 Jun 2026 08:00:00 +0200',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="bscan"',
+    '',
+    '--bscan',
+    'Content-Type: application/pdf; name="scan.pdf"',
+    'Content-Disposition: attachment; filename="scan.pdf"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    'JVBERi0xLjQK',
+    '--bscan--',
+  ]),
+  structure:
+      '(("APPLICATION" "PDF" ("NAME" "scan.pdf") NIL NIL "BASE64" 14 NIL '
+      '("ATTACHMENT" ("FILENAME" "scan.pdf")) NIL NIL) "MIXED" '
+      '("BOUNDARY" "bscan") NIL NIL NIL)',
+  parts: <String, String>{'1': 'JVBERi0xLjQK\r\n'},
+);
+
 final _Message _inlinePdfs = _Message(
   raw: _crlf(<String>[
     'From: Demo Absender <demo@hs-anhalt.de>',
@@ -242,9 +271,11 @@ final _Message _imageAndPdf = _Message(
 
 /// Demo message as Outlook sends a signature: the HTML body and its logo in
 /// a `multipart/related` part (logo referenced by `cid:`), plus a PDF.
-_Message _signature({bool withPdf = true}) {
-  const String html =
-      '<p>Demo Text</p><p><img src="cid:image001.png@01DA0000.00000000"></p>';
+_Message _signature({
+  bool withPdf = true,
+  String html =
+      '<p>Demo Text</p><p><img src="cid:image001.png@01DA0000.00000000"></p>',
+}) {
   return _Message(
     raw: _crlf(<String>[
       'From: Demo Absender <demo@hs-anhalt.de>',
@@ -315,14 +346,43 @@ final _Message _longText = _Message(
       'NIL NIL)',
 );
 
+/// Demo message: plain text only, of [lines].
+_Message _plainText(List<String> lines) {
+  final String raw = _crlf(<String>[
+    'From: Demo Absender <demo@hs-anhalt.de>',
+    'To: stud@hs-anhalt.de',
+    'Subject: Demo riesig',
+    'Date: Wed, 3 Jun 2026 08:00:00 +0200',
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    ...lines,
+  ]);
+  final int size = utf8
+      .encode(raw.substring(raw.indexOf('\r\n\r\n') + 4))
+      .length;
+  return _Message(
+    raw: raw,
+    structure:
+        '("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "8BIT" $size '
+        '${lines.length} NIL NIL NIL NIL)',
+  );
+}
+
 void main() {
   late FakeImapServer server;
   late List<String> log;
 
-  Future<EnoughMailGateway> gatewayFor(Map<int, _Message> messages) async {
+  Future<EnoughMailGateway> gatewayFor(
+    Map<int, _Message> messages, {
+    Duration htmlCheckTimeLimit = mailHtmlVettingTimeLimit,
+  }) async {
     log = <String>[];
     server = await FakeImapServer.start(_mailbox(messages, log));
-    return EnoughMailGateway(_LoopbackMailProfile(server.port));
+    return EnoughMailGateway(
+      _LoopbackMailProfile(server.port),
+      htmlCheckTimeLimit: htmlCheckTimeLimit,
+    );
   }
 
   tearDown(() => server.close());
@@ -341,6 +401,106 @@ void main() {
       'sekretariat-demo@hs-anhalt.de',
     ]);
     expect(detail.replyTo.single.name, 'Demo Sekretariat');
+  });
+
+  test(
+    'a body nested deep enough to stall the parser still loads as text',
+    () async {
+      // Any sender can mail this; it arrives with the automatic prefetch.
+      final String deep =
+          '${'<div>' * 20000}<p>Demo Text</p>'
+          '<img src="cid:image001.png@01DA0000.00000000">${'</div>' * 20000}';
+      final EnoughMailGateway gateway = await gatewayFor(<int, _Message>{
+        10: _signature(withPdf: false, html: deep),
+      });
+
+      final Stopwatch watch = Stopwatch()..start();
+      final MailMessageDetail detail = await gateway.fetchMessage(
+        _credentials,
+        id: '10',
+      );
+
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(detail.body, 'Demo Text');
+      // Too deep to be parsed into a DOM or rendered: shown as plain text.
+      expect(detail.html, isNull);
+      expect(detail.inlineImages, isEmpty);
+    },
+  );
+
+  test('a plain-text body longer than a message view can hold loads cut '
+      'short', () async {
+    final EnoughMailGateway gateway = await gatewayFor(<int, _Message>{
+      11: _plainText(<String>[
+        for (int i = 0; i < 30000; i++) 'Demo-Zeile $i ${'x' * 60}',
+      ]),
+    });
+
+    final MailMessageDetail detail = await gateway.fetchMessage(
+      _credentials,
+      id: '11',
+    );
+
+    expect(detail.body.length, lessThanOrEqualTo(maxMailBodyChars));
+    expect(detail.body, startsWith('Demo-Zeile 0 x'));
+  });
+
+  test('a body whose parsed tree is too deep loads as text, however its tags '
+      'read', () async {
+    // `</span>` seems to close the div inside it; the parser ignores it, as
+    // a div stands in the way. The tree grows two levels per repetition.
+    final String deep =
+        '${'<span><div></span>' * 300}'
+        '<p>Demo Text</p><img src="cid:image001.png@01DA0000.00000000">';
+    final EnoughMailGateway gateway = await gatewayFor(<int, _Message>{
+      10: _signature(withPdf: false, html: deep),
+    });
+
+    final MailMessageDetail detail = await gateway.fetchMessage(
+      _credentials,
+      id: '10',
+    );
+
+    expect(detail.body, 'Demo Text');
+    expect(detail.html, isNull);
+    expect(detail.inlineImages, isEmpty);
+  });
+
+  test('a body whose check ran out of time loads as text and is checked '
+      'again next time', () async {
+    final EnoughMailGateway gateway = await gatewayFor(<int, _Message>{
+      10: _signature(withPdf: false, html: '<p>Demo Text</p>'),
+    }, htmlCheckTimeLimit: Duration.zero);
+
+    final MailMessageDetail detail = await gateway.fetchMessage(
+      _credentials,
+      id: '10',
+    );
+
+    expect(detail.body, 'Demo Text');
+    expect(detail.html, isNull);
+    expect(detail.richBodyChecked, isFalse);
+  });
+
+  test('a body the check decided on is not checked again', () async {
+    final EnoughMailGateway gateway = await gatewayFor(<int, _Message>{
+      10: _signature(withPdf: false, html: '<p>Demo Text</p>'),
+      11: _signature(withPdf: false, html: '${'<span><div></span>' * 300}x'),
+    });
+
+    final MailMessageDetail sane = await gateway.fetchMessage(
+      _credentials,
+      id: '10',
+    );
+    final MailMessageDetail refused = await gateway.fetchMessage(
+      _credentials,
+      id: '11',
+    );
+
+    expect(sane.html, isNotNull);
+    expect(sane.richBodyChecked, isTrue);
+    expect(refused.html, isNull);
+    expect(refused.richBodyChecked, isTrue);
   });
 
   group('embedded signature images', () {
@@ -448,6 +608,31 @@ void main() {
       expect(detail.attachments.first.bytes, isNotNull, reason: 'preview');
       expect(detail.attachments.last.bytes, isNull);
     });
+
+    test(
+      'attachment-only multipart message emits valid RFC 3501 UID FETCH syntax',
+      () async {
+        final EnoughMailGateway gateway = await gatewayFor(<int, _Message>{
+          10: _pdfOnlyMultipart,
+        });
+
+        final MailMessageDetail detail = await gateway.fetchMessage(
+          _credentials,
+          id: '10',
+        );
+
+        final String contentFetch = log.firstWhere(
+          (String line) => line.contains('BODY.PEEK[HEADER]'),
+        );
+        expect(contentFetch, isNot(contains(' )')));
+        expect(detail.subject, 'Demo Scan');
+        expect(
+          detail.attachments.map((MailAttachment a) => a.filename),
+          <String>['scan.pdf'],
+        );
+        expect(detail.attachments.single.bytes, isNull);
+      },
+    );
 
     test('with attachment download the whole message is fetched', () async {
       final EnoughMailGateway gateway = await gatewayFor(<int, _Message>{

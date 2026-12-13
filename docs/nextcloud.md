@@ -1,6 +1,6 @@
 # Nextcloud-Dateiexplorer
 
-Campus Köthen App · `AGPL-3.0-only` · Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+Campi Anhalt App · `AGPL-3.0-only` · Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 ---
 
@@ -24,7 +24,9 @@ Der freigegebene Umfang umfasst:
   vorhandene Datei gleichen Namens still zu überschreiben;
 - eine Datei oder einen Ordner erst nach Bestätigung dauerhaft löschen; bei Ordnern weist der
   Dialog ausdrücklich darauf hin, dass der gesamte Inhalt rekursiv betroffen ist;
-- Verbindung trennen und das ausgegebene App-Passwort widerrufen.
+- Verbindung trennen und das ausgegebene App-Passwort widerrufen. Laufende Uploads und Downloads
+  bricht das Trennen sofort ab, und das Veröffentlichen einer Kontaktkarte endet vor dem nächsten
+  Schritt, nicht erst nach der Antwort des Servers auf den Widerruf.
 
 Nicht enthalten sind Umbenennen, Verschieben, Freigaben jeder Art (insbesondere öffentliche
 Links; das ist ausdrücklich so entschieden), Versionsverwaltung, Synchronisation im Hintergrund und
@@ -32,17 +34,20 @@ frei konfigurierbare Server. Freigaben erstellt die Person in Nextcloud selbst.
 
 ## 2. Anmeldung
 
-Campus Köthen verwendet [Nextcloud Login Flow v2](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/LoginFlow/index.html):
+Campi Anhalt verwendet [Nextcloud Login Flow v2](https://docs.nextcloud.com/server/stable/developer_manual/client_apis/LoginFlow/index.html):
 
 1. Die App sendet einen anonymen `POST` an `/index.php/login/v2`. Ihr User-Agent
-   `Campus Koethen (Dateien)` wird zum Namen des App-Passworts unter „Geräte & Sitzungen“.
+   `Campi Anhalt (Dateien)` wird zum Namen des App-Passworts unter „Geräte & Sitzungen“.
    Er besteht nur aus druckbarem ASCII, weil `dart:io` ein „ö“ als einzelnes Latin-1-Byte sendet
    und die Hochschul-Nextcloud darauf mit `500` antwortet.
 2. Login- und Poll-URL werden vollständig validiert und müssen auf der exakten erlaubten Origin
    liegen. Die Login-URL wird im **Systembrowser** geöffnet.
 3. Die App pollt den zurückgegebenen Endpunkt im vorgesehenen Ein-Sekunden-Abstand. `404` bedeutet
    „noch nicht abgeschlossen“; nur die einmalige `200`-Antwort wird akzeptiert. Nach 20 Minuten
-   endet der Vorgang.
+   endet der Vorgang. Ein Poll, der den Server gar nicht erreicht (Verbindungsaufbau gesperrt
+   oder fehlgeschlagen, DNS, Connect-Timeout), gilt ebenfalls als „noch nicht abgeschlossen“:
+   Android 15+ sperrt das Netz der App, solange der Browser im Vordergrund ist. Ein abgelehnter
+   TLS-Handshake bleibt sofort ein Fehler. Gilt identisch für den Talk-Login.
 4. `server`, `loginName` und `appPassword` werden streng typisiert geprüft. `server` muss erneut
    exakt `https://cloud.hs-anhalt.de` sein.
 5. Über `/ocs/v2.php/cloud/user?format=json` ermittelt die App die tatsächliche Nutzer-ID für den
@@ -66,16 +71,27 @@ Löschvorgänge `DELETE` unter derselben Wurzel. Uploads werden als Stream mit b
 gesendet und tragen `If-None-Match: *`: Existiert das Ziel bereits, zeigt die App einen
 klassifizierten Konflikt, statt die vorhandene Datei zu ersetzen. Die App kann die eigene
 Nutzerwurzel selbst weder hochladen noch löschen.
+Ein Löschvorgang ist an den Stand gebunden, den die Liste beim Bestätigen zeigte: Die Liste fragt
+je Eintrag den starken `getetag` ab. Eine Datei wird mit `If-Match` gelöscht. Bei einem Ordner
+fragt die App unmittelbar vor dem `DELETE` dessen aktuellen ETag mit `PROPFIND` (`Depth: 0`) ab,
+denn WebDAV-Server werten `If-Match` nur für Dateien aus. Der ETag eines Ordners ändert sich mit
+seinem Inhalt. Hat sich der Eintrag inzwischen geändert oder fehlt er, löscht die App nichts,
+meldet das und lädt die Liste neu. Ein schwacher oder fehlerhafter ETag wird verworfen; der Eintrag
+wird dann wie bisher ohne diese Bindung gelöscht.
 Jeder vom Server gelieferte `href` wird vor Verwendung erneut gegen Schema, Host, Port,
 Benutzerinformation und die eigene DAV-Wurzel geprüft. Pfadsegmente `.`/`..`, eingebettete
 Separatoren, Steuerzeichen, fremde Nutzerwurzeln, unerwartete Nachfahren und Redirects werden
 abgewiesen.
 
-Multistatus-Antworten sind auf 4 MiB beziehungsweise 10.000 Einträge begrenzt. Die App akzeptiert
+Multistatus-Antworten sind auf 4 MiB beziehungsweise 10.000 Einträge begrenzt. Die Größe wird
+schon während der Übertragung gezählt: Eine längere Antwort wird abgebrochen, sobald sie die Grenze
+überschreitet, statt zuerst vollständig geladen zu werden. Die App akzeptiert
 nur XML mit DAV-Namensraum und erfolgreichem `propstat`, lehnt DTD/Entities sowie fehlerhafte
 Metadaten ab und wertet ausschließlich erfolgreiche Eigenschaften aus. Dateidownloads prüfen eine
 deklarierte Größe vorab und zählen zusätzlich die tatsächlich
-empfangenen Bytes. Oberhalb von 25 MiB wird der In-Memory-Download beendet. Netzwerkantworten,
+empfangenen Bytes. Oberhalb von 25 MiB wird der In-Memory-Download beendet. Jede abgewiesene
+Antwort — ein Fehlerstatus, ein falscher Medientyp, eine zu große Datei — bricht ihre Übertragung
+sofort ab, statt im Hintergrund weiterzuladen. Netzwerkantworten,
 Pfade und Tokens erscheinen nie in Exceptions oder UI-Fehlern; die Oberfläche erhält nur
 klassifizierte Fehler.
 
@@ -91,7 +107,7 @@ zugehörige Navigationsvorgang lebt. Eine Weitergabe erfolgt ausschließlich nac
 Teilen-/Speichern-Aktion der nutzenden Person.
 
 Der System-Dateipicker liefert für einen Upload nur Name, MIME-Typ, Größe und einen lesenden
-Stream. Campus Köthen kopiert die Datei nicht in einen eigenen persistenten Cache.
+Stream. Campi Anhalt kopiert die Datei nicht in einen eigenen persistenten Cache.
 
 `−` und „Hochschulzugang vollständig löschen“ versuchen zuerst
 `DELETE /ocs/v2.php/core/apppassword` mit dem aktuellen App-Passwort. Auch wenn Nextcloud offline
@@ -104,8 +120,12 @@ dass eine verspätete Poll-Antwort das App-Passwort danach erneut schreibt.
 Die Funktion „Kontaktkarten“ verwendet den bestehenden Nextcloud-Dateizugang. Das ausgewählte Profilbild
 bleibt zunächst lokal und wird für die Karte als quadratisches PNG mit höchstens 512 × 512
 Pixeln ohne Kamerametadaten neu kodiert. Vor dem Upload muss die Person bestätigen, dass jede
-Person mit dem Link die Kopie abrufen kann. Die App legt bei Bedarf `/ZZ-Campus App` und darin
-`Freigegebene Bilder` mit `MKCOL` an; „ZZ“ sortiert den Ordner der App hinter die eigenen Ordner. Für jede Freigabe lädt die App eine eigene
+Person mit dem Link die Kopie abrufen kann. Die App legt bei Bedarf `/ZZ-Campi Anhalt` und darin
+`Freigegebene Bilder` mit `MKCOL` an; „ZZ“ sortiert den Ordner der App hinter die eigenen Ordner. Nach
+jedem `MKCOL` prüft ein `PROPFIND` (`Depth: 0`), dass der Ordner dem eigenen Konto gehört
+(`oc:owner-id`) und weder eine erhaltene Freigabe noch ein Mount ist (`oc:permissions` ohne `S`
+und `M`). Ein gleichnamiger Ordner, den ein anderes Konto teilt, würde sonst ebenfalls mit 405
+antworten, und das Bild landete in dessen Speicher. Für jede Freigabe lädt die App eine eigene
 `contact-card-<zufällige 128-Bit-ID>.png` per WebDAV mit `If-None-Match: *` hoch.
 
 Die OCS-Share-API erhält `shareType=3`, `permissions=1` und `expireDate=YYYY-MM-DD`
@@ -114,7 +134,8 @@ Die OCS-Share-API erhält `shareType=3`, `permissions=1` und `expireDate=YYYY-MM
 Dateipfad, das eigene Konto als Dateieigentümer und eine öffentliche Nur-Lese-Freigabe für
 eine Datei bestätigen. Bei eingeschalteter Föderation kann Nextcloud das Leserecht
 zusammen mit dem Föderationsbit bestätigen (`17`). Schreib-, Erstell- und Löschrechte
-führen zur Ablehnung. Nextcloud 34 bestätigt öffentliche Links mit `23:59:59` am
+führen zur Ablehnung. Hat der Server bei einer abgelehnten Antwort dennoch eine Freigabe mit
+gültiger ID angelegt, widerruft die App sie sofort. Nextcloud 34 bestätigt öffentliche Links mit `23:59:59` am
 gewählten Tag. Die App übernimmt die bestätigte Uhrzeit für die Bereinigung. Die Karte
 kann ohne Bild freigegeben werden, wenn Nextcloud die Freigabe ablehnt.
 
@@ -129,9 +150,8 @@ verfügbar. Der Link und das Bild gelangen weder an Campus API, Strapi, Telemetr
 App-Protokolle.
 
 Die App hält vor dem Upload einen verschlüsselten Eintrag mit zugehöriger Nutzer-ID,
-eindeutigem Dateinamen und Ordnerzuordnung fest. Freigaben aus den früheren Ordnern
-`/Campus Koethen Kontaktbilder` und `/.Campus App/Freigegebene Bilder` bleiben am bisherigen Pfad
-und werden dort widerrufen oder bereinigt. Wenn der Upload einen ETag liefert, wird er gespeichert. Bei
+eindeutigem Dateinamen fest. Alle Kopien liegen in `/ZZ-Campi Anhalt/Freigegebene Bilder`;
+frühere Ordner gibt es nicht, weil die Funktion vor der Umbenennung nicht veröffentlicht war. Wenn der Upload einen ETag liefert, wird er gespeichert. Bei
 erfolgreicher Freigabe kommen Ablaufdatum und OCS-Freigabe-ID hinzu. Fehlgeschlagene oder unterbrochene Vorgänge bleiben zur Bereinigung vorgemerkt. Die App
 entfernt beim nächsten Start fällige Kopien, wenn das zugehörige Konto verbunden ist. Ein
 fehlender Zugang oder eine nicht erreichbare Cloud lässt den Eintrag für spätere Starts bestehen.
@@ -157,6 +177,8 @@ Automatisiert geprüft werden mindestens:
 - Größenlimit anhand Header und Stream;
 - Uploadziel, Streaminhalt, No-overwrite-Header und Konfliktklassifikation;
 - exakter DELETE-Pfad und Bestätigungsdialog mit rekursiver Ordnerwarnung;
+- Bindung des Löschens an den gelisteten ETag (Datei per `If-Match`, Ordner per Abfrage davor);
+- Abbruch einer übergroßen Ordnerliste während der Übertragung;
 - OCS-Parameter der Read-only-Freigabe und Ablehnung fremder Link-Origins;
 - Ordnernavigation, Dokumentbetrachter, Aktionsmenüs, 320 dp und 200 % Textskalierung.
 
@@ -164,7 +186,8 @@ Vor einem Store-Release bleiben reale Tests auf Android und iOS erforderlich: Br
 Rückkehr zur App, erfolgreicher SSO-Login, Abbruch, Ablauf nach 20 Minuten, Ordner mit Umlauten und
 langen Namen, Datei knapp unter/über 25 MiB, Offline-Widerruf und Prüfung des App-Passworts in den
 persönlichen Nextcloud-Sicherheitseinstellungen. Zusätzlich zu prüfen sind Upload einer großen
-Datei samt Abbruch, Konflikt mit bestehendem Namen, rekursives Löschen eines Testordners und das
+Datei samt Abbruch, Konflikt mit bestehendem Namen, rekursives Löschen eines Testordners (auch
+nachdem in einem zweiten Client eine Datei darin geändert wurde: dann darf nichts gelöscht werden) und das
 Öffnen eines erzeugten Read-only-Links in einem abgemeldeten Browser.
 
 ## 7. Primärquellen

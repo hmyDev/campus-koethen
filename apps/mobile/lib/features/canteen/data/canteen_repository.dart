@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -50,8 +50,11 @@ class CanteenRepository {
       start.day + cachedWindowDays - 1,
     );
     return _endpoint.load<CanteenMenu>(
-      path: '/canteens/$slug/menu',
+      path: '/canteens/${Uri.encodeComponent(slug)}/menu',
       cacheKey: CacheKeys.canteenMenu(locale, slug),
+      sameResourceCacheKeys: CacheKeys.inEveryLocale(
+        (String other) => CacheKeys.canteenMenu(other, slug),
+      ),
       locale: locale,
       query: <String, Object?>{
         'from': AppDateFormats.isoDate(start),

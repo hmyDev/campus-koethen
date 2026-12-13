@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
@@ -118,15 +118,7 @@ class ContactCardStore implements ContactImageJournal {
 
   static const _profileKey = 'profile';
   static const _contactPrefix = 'contact/';
-  static const _sharedImagePrefix = 'publication-v3/';
-  static const _hiddenImagePrefix = 'publication-v2/';
-  static const _legacyImagePrefix = 'publication/';
-
-  String _imagePrefix(ContactImageFolder folder) => switch (folder) {
-    ContactImageFolder.legacy => _legacyImagePrefix,
-    ContactImageFolder.hidden => _hiddenImagePrefix,
-    ContactImageFolder.shared => _sharedImagePrefix,
-  };
+  static const _imagePrefix = 'publication-v3/';
 
   Future<ContactProfile> readProfile() async {
     final data = await _read(_profileKey);
@@ -150,12 +142,20 @@ class ContactCardStore implements ContactImageJournal {
       if (!key.startsWith(_contactPrefix)) continue;
       final data = await _read(key);
       if (data?['payload'] case final String payload) {
+        final ContactCard card;
+        try {
+          card = ContactCard.decode(payload, allowEmptyLegacy: true);
+        } on FormatException {
+          // One card that no longer validates (stricter rules, a damaged
+          // entry) must not take every other saved contact down with it.
+          continue;
+        }
         final category = data?['category'];
         final savedAt = data?['savedAt'];
         result.add(
           SavedContact(
             id: key.substring(_contactPrefix.length),
-            card: ContactCard.decode(payload, allowEmptyLegacy: true),
+            card: card,
             category:
                 category is String &&
                     category.isNotEmpty &&
@@ -223,17 +223,8 @@ class ContactCardStore implements ContactImageJournal {
   Future<List<ContactImageRecord>> readImages() async {
     final records = <ContactImageRecord>[];
     for (final key in await _box.keysChecked()) {
-      final ContactImageFolder folder;
-      if (key.startsWith(_sharedImagePrefix)) {
-        folder = ContactImageFolder.shared;
-      } else if (key.startsWith(_hiddenImagePrefix)) {
-        folder = ContactImageFolder.hidden;
-      } else if (key.startsWith(_legacyImagePrefix)) {
-        folder = ContactImageFolder.legacy;
-      } else {
-        continue;
-      }
-      final filename = key.substring(_imagePrefix(folder).length);
+      if (!key.startsWith(_imagePrefix)) continue;
+      final filename = key.substring(_imagePrefix.length);
       final data = await _read(key);
       final owner = data?['owner'];
       final expiry = data?['expiry'];
@@ -252,7 +243,6 @@ class ContactCardStore implements ContactImageJournal {
         ContactImageRecord(
           owner: owner,
           filename: filename,
-          folder: folder,
           expiry: parsedExpiry,
           shareId: id as int?,
           etag: contactImageEtag(data?['etag']),
@@ -264,7 +254,7 @@ class ContactCardStore implements ContactImageJournal {
 
   @override
   Future<void> putImage(ContactImageRecord record) =>
-      _write('${_imagePrefix(record.folder)}${record.filename}', {
+      _write('$_imagePrefix${record.filename}', {
         'owner': record.owner,
         if (record.expiry case final expiry?) 'expiry': expiry.storageValue,
         'shareId': ?record.shareId,
@@ -273,7 +263,7 @@ class ContactCardStore implements ContactImageJournal {
 
   @override
   Future<void> deleteImage(ContactImageRecord record) =>
-      _box.deleteChecked('${_imagePrefix(record.folder)}${record.filename}');
+      _box.deleteChecked('$_imagePrefix${record.filename}');
 
   Future<Map<String, Object?>?> _read(String key) async {
     final raw = await _box.readChecked(key);

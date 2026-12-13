@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/mail/application/mail_providers.dart';
@@ -13,7 +13,7 @@ import 'package:campus_koethen/features/settings/domain/direct_service.dart';
 import 'package:campus_koethen/features/university_account/application/university_service_connector.dart';
 import 'package:campus_koethen/features/university_account/domain/university_identity.dart';
 import 'package:campus_koethen/l10n/l10n.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
@@ -99,9 +99,8 @@ void main() {
             wipeIntent: MemoryMailWipeIntentStore(),
           ),
         ),
-        universityServiceAdapterProvider(
-          DirectService.mail,
-        ).overrideWithValue(_BlockedAdapter()),
+        universityServiceAdapterProvider(DirectService.mail)
+            .overrideWithValue(_BlockedAdapter()),
       ],
     );
     await tester.pumpAndSettle();

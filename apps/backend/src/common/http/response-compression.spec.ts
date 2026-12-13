@@ -1,5 +1,10 @@
+import { constants as zlibConstants } from 'node:zlib';
 import type { Request, Response } from 'express';
-import { COMPRESSION_THRESHOLD_BYTES, shouldCompress } from './response-compression';
+import {
+  BROTLI_COMPRESSION_OPTIONS,
+  COMPRESSION_THRESHOLD_BYTES,
+  shouldCompress,
+} from './response-compression';
 
 /**
  * Which responses this API is willing to compress.
@@ -62,5 +67,51 @@ describe('shouldCompress', () => {
   it('keeps the threshold at one kilobyte', () => {
     // Named so the integration test and the documentation cannot drift from it.
     expect(COMPRESSION_THRESHOLD_BYTES).toBe(1024);
+  });
+
+  it('bounds dynamic Brotli quality below Node default 11 to prevent CPU DoS', () => {
+    const quality = BROTLI_COMPRESSION_OPTIONS.params?.[zlibConstants.BROTLI_PARAM_QUALITY];
+    expect(typeof quality).toBe('number');
+    expect(quality).toBeGreaterThanOrEqual(1);
+    expect(quality).toBeLessThanOrEqual(5);
+    expect(BROTLI_COMPRESSION_OPTIONS.params?.[zlibConstants.BROTLI_PARAM_MODE]).toBe(
+      zlibConstants.BROTLI_MODE_TEXT,
+    );
+  });
+
+  it('refuses media attachment paths and private/no-store responses', () => {
+    const mediaReq = { path: '/v1/media/files/notes_123.txt', headers: {} } as unknown as Request;
+    const textRes = {
+      getHeader: (name: string) =>
+        name.toLowerCase() === 'content-type' ? 'text/plain' : undefined,
+    } as unknown as Response;
+    expect(shouldCompress(mediaReq, textRes)).toBe(false);
+
+    const attachmentRes = {
+      getHeader: (name: string) => {
+        const lower = name.toLowerCase();
+        if (lower === 'content-type') return 'text/plain';
+        if (lower === 'content-disposition') return 'attachment';
+        return undefined;
+      },
+    } as unknown as Response;
+    expect(
+      shouldCompress({ path: '/other', headers: {} } as unknown as Request, attachmentRes),
+    ).toBe(false);
+
+    const privateRes = {
+      getHeader: (name: string) => {
+        const lower = name.toLowerCase();
+        if (lower === 'content-type') return 'application/json';
+        if (lower === 'cache-control') return 'private, no-store';
+        return undefined;
+      },
+    } as unknown as Response;
+    expect(
+      shouldCompress(
+        { path: '/v1/app/post-engagement', headers: {} } as unknown as Request,
+        privateRes,
+      ),
+    ).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import '../../../core/content/content_block.dart';
@@ -42,10 +42,11 @@ class RoomReference {
     );
   }
 
-  static List<RoomReference> listFromJson(Object? json) => asList(json)
-      .map(RoomReference.fromJson)
-      .whereType<RoomReference>()
-      .toList(growable: false);
+  static List<RoomReference> listFromJson(Object? json) =>
+      asList(json)
+          .map(RoomReference.fromJson)
+          .whereType<RoomReference>()
+          .toList(growable: false);
 }
 
 /// A contact person inside an area.

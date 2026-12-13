@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -421,6 +421,8 @@ class MailSyncController extends Notifier<MailSyncStatus> {
 
       if (accountController.isSessionCurrent(generation)) {
         ref.read(mailCredentialsRejectionProvider.notifier).clear();
+        // The password works again, so the background check may use it.
+        unawaited(ref.read(mailLoginRejectionMarkerProvider).clear());
         state = MailSyncStatus(isSyncing: false, lastSyncedAt: DateTime.now());
       }
     } catch (error) {

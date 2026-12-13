@@ -6,8 +6,13 @@ import { LocaleResolution } from '../../common/locale/locale';
 import { ENV } from '../../config/app-config.module';
 import { Env } from '../../config/env.schema';
 import { PostsService } from '../posts/posts.service';
-import { StrapiClient } from '../strapi/strapi.client';
-import { calendarPeriod, mergeCalendarEntries, parseEditorialEntry } from './calendar-entries';
+import { StrapiClient, StrapiRequestError } from '../strapi/strapi.client';
+import {
+  calendarPeriod,
+  mergeCalendarEntries,
+  overlapsCampusRange,
+  parseEditorialEntry,
+} from './calendar-entries';
 import { PublicCalendarService, computeEventKey } from './public-calendar.service';
 import { PublicCalendarDto, PublicCalendarEventDto } from './public-calendar.types';
 import { CALENDAR_COLOR_PATTERN, effectiveCalendarColor } from './public-calendar.strapi';
@@ -40,7 +45,27 @@ const de: LocaleResolution = { requestedLocale: 'de', resolvedLocale: 'de' };
 /** Editorial data stays in Strapi; the operational database holds only Google imports. */
 @Injectable()
 export class EditorialCalendarService {
-  private readonly cache = new TtlCache<{ entries: unknown[]; truncated: boolean }>(30_000, 8);
+  // Separate caches so user-parameterised date-range queries cannot evict the
+  // shared calendar catalogue.
+  private readonly catalogueCache = new TtlCache<{ entries: unknown[]; truncated: boolean }>(
+    30_000,
+    8,
+  );
+  private readonly entriesCache = new TtlCache<{ entries: unknown[]; truncated: boolean }>(
+    30_000,
+    64,
+  );
+
+  /**
+   * Ceiling on simultaneous Strapi reads. Every distinct date range is its own
+   * cache key, so without it a burst of ranges opened as many paged Strapi
+   * reads at once as there were requests. Beyond the ceiling a request is
+   * answered as unavailable rather than queued, like the media proxy does.
+   */
+  static readonly maxConcurrentReads = 16;
+
+  private activeReads = 0;
+
   constructor(
     private readonly strapi: StrapiClient,
     private readonly google: PublicCalendarService,
@@ -48,70 +73,111 @@ export class EditorialCalendarService {
     @Inject(ENV) private readonly env: Env,
   ) {}
 
-  private async read(path: string, query: Record<string, unknown>, limit = 10_000) {
-    return this.cache.getOrSet(JSON.stringify([path, query, limit]), async () => {
-      const entries: unknown[] = [];
-      let bytes = 0;
-      for (let page = 1; page <= 100; page++) {
-        let raw: unknown;
-        try {
-          raw = await this.strapi.get(path, {
-            ...query,
-            status: 'published',
-            pagination: { page, pageSize: Math.min(100, limit) },
-          });
-        } catch {
-          throw new ApiError('UPSTREAM_UNAVAILABLE');
-        }
-        const parsed = z
-          .object({
-            data: z.array(z.unknown()),
-            meta: z.object({
-              pagination: z.object({ pageCount: z.number().int().min(0).max(100_000) }),
-            }),
-          })
-          .safeParse(raw);
-        if (!parsed.success) throw new ApiError('UPSTREAM_UNAVAILABLE');
-        const response = parsed.data;
-        const remaining = limit - entries.length;
-        for (const entry of response.data.slice(0, remaining)) {
-          bytes += Buffer.byteLength(JSON.stringify(entry));
-          if (bytes > 2 * 1024 * 1024) return { entries, truncated: true };
-          entries.push(entry);
-        }
-        const more = page < response.meta.pagination.pageCount || response.data.length > remaining;
-        if (entries.length >= limit || !more) return { entries, truncated: more };
+  private async withReadSlot<T>(work: () => Promise<T>): Promise<T> {
+    if (this.activeReads >= EditorialCalendarService.maxConcurrentReads) {
+      throw new ApiError('UPSTREAM_UNAVAILABLE');
+    }
+    this.activeReads += 1;
+    try {
+      return await work();
+    } finally {
+      this.activeReads -= 1;
+    }
+  }
+
+  private async read(
+    path: string,
+    query: Record<string, unknown>,
+    limit = 10_000,
+    cache = this.entriesCache,
+  ) {
+    return cache.getOrSet(JSON.stringify([path, query, limit]), () =>
+      this.withReadSlot(() => this.readPages(path, query, limit)),
+    );
+  }
+
+  private async readPages(
+    path: string,
+    query: Record<string, unknown>,
+    limit: number,
+  ): Promise<{ entries: unknown[]; truncated: boolean }> {
+    const entries: unknown[] = [];
+    let bytes = 0;
+    for (let page = 1; page <= 100; page++) {
+      let raw: unknown;
+      try {
+        raw = await this.strapi.get(path, {
+          ...query,
+          status: 'published',
+          pagination: { page, pageSize: Math.min(100, limit) },
+        });
+      } catch (error) {
+        // A timeout is answered as one (504), like every other Strapi-backed
+        // route; the app tells "took too long" from "not available".
+        throw new ApiError(
+          error instanceof StrapiRequestError && error.kind === 'timeout'
+            ? 'UPSTREAM_TIMEOUT'
+            : 'UPSTREAM_UNAVAILABLE',
+        );
       }
-      return { entries, truncated: true };
-    });
+      const parsed = z
+        .object({
+          data: z.array(z.unknown()),
+          meta: z.object({
+            pagination: z.object({ pageCount: z.number().int().min(0).max(100_000) }),
+          }),
+        })
+        .safeParse(raw);
+      if (!parsed.success) throw new ApiError('UPSTREAM_UNAVAILABLE');
+      const response = parsed.data;
+      const remaining = limit - entries.length;
+      for (const entry of response.data.slice(0, remaining)) {
+        bytes += Buffer.byteLength(JSON.stringify(entry));
+        if (bytes > 2 * 1024 * 1024) return { entries, truncated: true };
+        entries.push(entry);
+      }
+      const more = page < response.meta.pagination.pageCount || response.data.length > remaining;
+      if (entries.length >= limit || !more) return { entries, truncated: more };
+    }
+    return { entries, truncated: true };
   }
 
   async listCalendars(locale: LocaleResolution = de, includeUnmapped = false) {
-    const raw = await this.read('/api/public-calendars', {
-      locale: 'de',
-      filters: { isActive: { $eq: true } },
-      fields: [
-        'slug',
-        'name',
-        'googleShareUrl',
-        'colorHex',
-        'isActive',
-        'sortOrder',
-        'defaultSubscribed',
-        'includeEventDescription',
-        'includeEventLocation',
-      ],
-      sort: ['sortOrder:asc', 'slug:asc'],
-      populate: { channel: { fields: ['slug', 'colorHex'] }, location: LOCATION_POPULATE },
-    });
+    const raw = await this.read(
+      '/api/public-calendars',
+      {
+        locale: 'de',
+        filters: { isActive: { $eq: true } },
+        fields: [
+          'slug',
+          'name',
+          'googleShareUrl',
+          'colorHex',
+          'isActive',
+          'sortOrder',
+          'defaultSubscribed',
+          'includeEventDescription',
+          'includeEventLocation',
+        ],
+        sort: ['sortOrder:asc', 'slug:asc'],
+        populate: { channel: { fields: ['slug', 'colorHex'] }, location: LOCATION_POPULATE },
+      },
+      10_000,
+      this.catalogueCache,
+    );
     const imported = await this.google.listCalendars(locale, true);
     const translations =
       locale.resolvedLocale === 'en'
-        ? await this.read('/api/public-calendars', {
-            locale: 'en',
-            filters: { isActive: { $eq: true } },
-            fields: ['slug', 'name'],
-          })
+        ? await this.read(
+            '/api/public-calendars',
+            {
+              locale: 'en',
+              filters: { isActive: { $eq: true } },
+              fields: ['slug', 'name'],
+            },
+            10_000,
+            this.catalogueCache,
+          )
         : { entries: [], truncated: false };
     const names = new Map<string, string>();
     for (const entry of translations.entries) {
@@ -123,7 +189,7 @@ export class EditorialCalendarService {
       string,
       { id: string; servable: boolean; description: boolean; location: boolean }
     >();
-    let translationFallback = false;
+    const fallbackSlugs = new Set<string>();
     const data: PublicCalendarDto[] = [];
     for (const entry of raw.entries) {
       const parsed = calendarSchema.safeParse(entry);
@@ -144,7 +210,7 @@ export class EditorialCalendarService {
           location: c.includeEventLocation,
         });
       const name = names.get(c.slug);
-      if (locale.resolvedLocale === 'en' && !name) translationFallback = true;
+      if (locale.resolvedLocale === 'en' && !name) fallbackSlugs.add(c.slug);
       data.push({
         id: computeEventKey(c.slug, 'calendar'),
         slug: c.slug,
@@ -160,7 +226,7 @@ export class EditorialCalendarService {
         location: mapLocationRef(c.location),
       });
     }
-    return { data, translationFallback, googleSources };
+    return { data, translationFallback: fallbackSlugs.size > 0, fallbackSlugs, googleSources };
   }
 
   async buildGoogleViewUrl(slugs: string[], locale: LocaleResolution) {
@@ -193,7 +259,7 @@ export class EditorialCalendarService {
       to,
       Object.fromEntries([...catalogue.googleSources].map(([slug, source]) => [slug, source.id])),
     );
-    let translationFallback = catalogue.translationFallback;
+    let translationFallback = selected.some((c) => catalogue.fallbackSlugs.has(c.slug));
     const entries: PublicCalendarEventDto[] = google.events
       .filter(
         (e) =>
@@ -234,17 +300,40 @@ export class EditorialCalendarService {
         { ...query, locale: 'de' },
         this.env.PUBLIC_CALENDAR_API_MAX_EVENTS + 1,
       );
-      const translated =
-        locale.resolvedLocale === 'en'
-          ? await this.read(
-              '/api/calendar-entries',
-              { ...query, locale: 'en' },
-              this.env.PUBLIC_CALENDAR_API_MAX_EVENTS + 1,
-            )
-          : { entries: [], truncated: false };
-      editorialTruncated = canonical.truncated || translated.truncated;
+      const translatedEntries: unknown[] = [];
+      let translatedTruncated = false;
+      if (locale.resolvedLocale === 'en') {
+        const canonicalSlugs = [
+          ...new Set(
+            canonical.entries
+              .map((raw) => z.object({ slug: z.string() }).safeParse(raw))
+              .filter((v): v is { success: true; data: { slug: string } } => v.success)
+              .map((v) => v.data.slug),
+          ),
+        ];
+        // Strapi 5 relations are locale-scoped, so filtering en entries by the
+        // calendar relation drops translations whenever the calendar itself has
+        // no en localization or the relation was not mirrored onto en.
+        const slugChunkSize = 100;
+        for (let i = 0; i < canonicalSlugs.length; i += slugChunkSize) {
+          const chunk = canonicalSlugs.slice(i, i + slugChunkSize);
+          const part = await this.read(
+            '/api/calendar-entries',
+            {
+              locale: 'en',
+              filters: { slug: { $in: chunk } },
+              fields: ['slug', 'title', 'description', 'location'],
+              populate: { links: true },
+            },
+            chunk.length + 1,
+          );
+          translatedEntries.push(...part.entries);
+          if (part.truncated) translatedTruncated = true;
+        }
+      }
+      editorialTruncated = canonical.truncated || translatedTruncated;
       const bySlug = new Map<string, Record<string, unknown>>();
-      for (const raw of translated.entries) {
+      for (const raw of translatedEntries) {
         const v = z.object({ slug: z.string() }).passthrough().safeParse(raw);
         if (v.success) bySlug.set(v.data.slug, v.data);
       }
@@ -272,66 +361,75 @@ export class EditorialCalendarService {
           mapped = parseEditorialEntry(raw, c.slug, c.id);
           translationFallback = true;
         }
-        if (
-          mapped &&
-          Date.parse(mapped.start) <= to.getTime() &&
-          Date.parse(mapped.end) > from.getTime()
-        )
-          entries.push(mapped);
+        if (mapped && overlapsCampusRange(mapped, from, to)) entries.push(mapped);
       }
     }
+    const limit = this.env.PUBLIC_CALENDAR_API_MAX_EVENTS;
     let truncated = google.truncated || editorialTruncated;
     if (includePosts && selected.some((c) => c.channelSlug)) {
-      for (let page = 1; page <= 100; page++) {
-        const result = await this.posts.getEvents(locale, {
-          // Berlin calendar days: the bounds are Berlin midnights, which a UTC
-          // ISO date would place on the previous day.
-          from: campusToday(from),
-          to: campusToday(to),
-          channels: selected.map((c) => c.channelSlug).filter(Boolean),
-          channelsParamPresent: true,
-          page,
-          pageSize: 100,
-        });
-        translationFallback ||= result.translationFallback;
-        for (const post of result.data) {
-          const c = selected.find(
-            (v) =>
-              v.channelSlug === post.primaryChannel.slug ||
-              (post.channels ?? []).some((channel) => channel.slug === v.channelSlug),
-          );
-          if (
-            !c ||
-            !post.eventStart ||
-            !Number.isFinite(Date.parse(post.eventStart)) ||
-            (post.eventEnd != null &&
-              (!Number.isFinite(Date.parse(post.eventEnd)) ||
-                Date.parse(post.eventEnd) < Date.parse(post.eventStart)))
-          )
-            continue;
-          entries.push({
-            id: computeEventKey(c.slug, `post:${post.slug}`),
-            calendarId: c.id,
-            calendarSlug: c.slug,
-            title: post.title,
-            description: JSON.stringify(post.content) === '[]' ? null : plainText(post.content),
-            location: null,
-            ...calendarPeriod(post.eventStart, post.eventEnd ?? post.eventStart, post.eventAllDay),
-            allDay: post.eventAllDay,
-            status: 'confirmed',
-            source: 'post',
-            timeZone: null,
-            imageUrl: post.heroImage?.url ?? null,
-            links: [],
-            attachments: [],
+      await this.withReadSlot(async () => {
+        const maxPostPages = 20;
+        let postEntriesAdded = 0;
+        for (let page = 1; page <= maxPostPages; page++) {
+          const result = await this.posts.getEvents(locale, {
+            // Berlin calendar days: the bounds are Berlin midnights, which a UTC
+            // ISO date would place on the previous day.
+            from: campusToday(from),
+            to: campusToday(to),
+            channels: selected.map((c) => c.channelSlug).filter(Boolean),
+            channelsParamPresent: true,
+            page,
+            pageSize: 50,
           });
+          translationFallback ||= result.translationFallback;
+          for (const post of result.data) {
+            const c = selected.find(
+              (v) =>
+                v.channelSlug === post.primaryChannel.slug ||
+                (post.channels ?? []).some((channel) => channel.slug === v.channelSlug),
+            );
+            if (
+              !c ||
+              !post.eventStart ||
+              !Number.isFinite(Date.parse(post.eventStart)) ||
+              (post.eventEnd != null &&
+                (!Number.isFinite(Date.parse(post.eventEnd)) ||
+                  Date.parse(post.eventEnd) < Date.parse(post.eventStart)))
+            )
+              continue;
+            const entry: PublicCalendarEventDto = {
+              id: computeEventKey(c.slug, `post:${post.slug}`),
+              calendarId: c.id,
+              calendarSlug: c.slug,
+              title: post.title,
+              description: JSON.stringify(post.content) === '[]' ? null : plainText(post.content),
+              location: null,
+              ...calendarPeriod(
+                post.eventStart,
+                post.eventEnd ?? post.eventStart,
+                post.eventAllDay,
+              ),
+              allDay: post.eventAllDay,
+              status: 'confirmed',
+              source: 'post',
+              timeZone: null,
+              imageUrl: post.heroImage?.url ?? null,
+              links: [],
+              attachments: [],
+            };
+            if (!overlapsCampusRange(entry, from, to)) continue;
+            entries.push(entry);
+            postEntriesAdded += 1;
+          }
+          if (page >= result.pagination.totalPages) break;
+          if (postEntriesAdded >= limit || page === maxPostPages) {
+            truncated = true;
+            break;
+          }
         }
-        if (page >= result.pagination.totalPages) break;
-        if (page === 100) truncated = true;
-      }
+      });
     }
     const merged = mergeCalendarEntries(entries);
-    const limit = this.env.PUBLIC_CALENDAR_API_MAX_EVENTS;
     return {
       events: merged.slice(0, limit),
       truncated: truncated || merged.length > limit,
@@ -341,11 +439,18 @@ export class EditorialCalendarService {
   }
 }
 
-function plainText(value: unknown): string {
-  if (Array.isArray(value)) return value.map(plainText).filter(Boolean).join(' ');
+const MAX_PLAIN_TEXT_DEPTH = 16;
+
+function plainText(value: unknown, depth = 0): string {
+  if (depth > MAX_PLAIN_TEXT_DEPTH) return '';
+  if (Array.isArray(value))
+    return value
+      .map((item) => plainText(item, depth + 1))
+      .filter(Boolean)
+      .join(' ');
   if (value && typeof value === 'object') {
     const node = value as Record<string, unknown>;
-    return typeof node.text === 'string' ? node.text : plainText(node.children);
+    return typeof node.text === 'string' ? node.text : plainText(node.children, depth + 1);
   }
   return '';
 }

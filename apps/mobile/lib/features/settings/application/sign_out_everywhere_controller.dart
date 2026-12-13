@@ -1,10 +1,17 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+
+import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/documents/temporary_copies.dart';
+import '../../community/application/community_controllers.dart';
+import '../../community/application/talk_account_controller.dart';
+import '../../community/data/talk_notification_session.dart';
 import '../../grades/application/grade_account_controller.dart';
 import '../../mail/application/mail_account_controller.dart';
+import '../../mail/data/mail_notification_runtime.dart';
 import '../../moodle/application/moodle_account_controller.dart';
 import '../../nextcloud/application/nextcloud_account_controller.dart';
 import '../../university_account/application/university_account_controller.dart';
@@ -52,18 +59,47 @@ class SignOutEverywhereService {
     // Cancel it before waiting, and let its generation guard reject any late
     // poll callback before the credential store can be written.
     _ref.read(nextcloudAccountControllerProvider.notifier).cancelPendingLogin();
+    _ref.read(talkAccountControllerProvider.notifier).cancelPendingLogin();
+    final Future<void> talkDeliveryBlocked = setTalkNotificationDelivery(false);
+    final Future<void> mailDeliveryBlocked = configureMailNotifications(false);
+    final Future<void> recordingCancelled = _cancelVoiceRecordingQuietly();
     final UniversityServiceOperationGate gate = _ref.read(
       universityServiceOperationGateProvider,
     );
     await gate.beginCompleteDeletion();
     try {
+      await Future.wait<void>(<Future<void>>[
+        talkDeliveryBlocked,
+        mailDeliveryBlocked,
+        recordingCancelled,
+      ]);
       return await _signOutAllAfterPendingOperations();
     } finally {
       gate.finishCompleteDeletion();
     }
   }
 
+  Future<void> _cancelVoiceRecordingQuietly() async {
+    try {
+      await _ref.read(voiceRecorderProvider).cancel();
+    } catch (_) {
+      // Missing native runner in tests or no active recording.
+    }
+  }
+
   Future<SignOutEverywhereResult> _signOutAllAfterPendingOperations() async {
+    try {
+      return await _signOutServices();
+    } finally {
+      // Copies of shared documents (grade reports, attachments) and of
+      // picked files belong to no single service. They go once every
+      // service has signed out, so a copy written meanwhile goes too. Best
+      // effort and never fails; a large cache is not waited for.
+      unawaited(_ref.read(temporaryPlaintextCopiesCleanerProvider)());
+    }
+  }
+
+  Future<SignOutEverywhereResult> _signOutServices() async {
     final List<DirectServiceSignOutOutcome> outcomes =
         <DirectServiceSignOutOutcome>[];
     for (final DirectService service in DirectService.values) {
@@ -72,15 +108,18 @@ class SignOutEverywhereService {
         DirectServiceSignOutOutcome(service: service, success: success),
       );
     }
-    if (outcomes.any(
-      (DirectServiceSignOutOutcome outcome) => !outcome.success,
-    )) {
+    final bool talkSignedOut = await _signOutOfTalk();
+    if (!talkSignedOut ||
+        outcomes.any(
+          (DirectServiceSignOutOutcome outcome) => !outcome.success,
+        )) {
       // The central identity is deliberately last. Keeping it makes the failed
       // services retryable and prevents a partial wipe from stranding the user.
       return SignOutEverywhereResult(
         outcomes,
         identityDeleted: false,
         identityDeletionAttempted: false,
+        talkSignedOut: talkSignedOut,
       );
     }
 
@@ -99,6 +138,30 @@ class SignOutEverywhereService {
         identityDeleted: false,
         identityDeletionAttempted: true,
       );
+    }
+  }
+
+  /// Talk's own logout: revokes its app password and wipes its chats. It runs
+  /// whether or not Talk looks connected, like every other wipe here.
+  Future<bool> _signOutOfTalk() async {
+    // A login still waiting in the browser is given up first: Login Flow v2
+    // waits up to 20 minutes for it, and the state below would wait as long
+    // while this deletion holds every other service.
+    _ref.read(talkAccountControllerProvider.notifier).cancelPendingLogin();
+    try {
+      // Let a running build settle first, so its late result cannot put the
+      // account back after the logout.
+      await _ref.read(talkAccountControllerProvider.future);
+    } catch (_) {
+      // A read failure still allows the verified wipe below.
+    }
+    try {
+      await _ref
+          .read(talkAccountControllerProvider.notifier)
+          .disconnect(cleanTemporaryCopies: false);
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 

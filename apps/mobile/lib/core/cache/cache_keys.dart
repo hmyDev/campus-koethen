@@ -1,11 +1,52 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+
+import 'dart:convert';
+import 'dart:ui' show Locale;
+
+import 'package:crypto/crypto.dart';
+
+import '../locale/locale_mode.dart';
 
 /// Keys of the persistent content cache.
 ///
 /// Keys carry the locale where the cached document is locale dependent, so a
 /// language switch never shows the previous language's content.
 abstract final class CacheKeys {
+  /// The longest selection kept readable in a key.
+  ///
+  /// Hive stores a key's UTF-8 length in one byte, so a key must stay within
+  /// 255 bytes (see `HiveContentCache.maxKeyBytes`). A selection of slugs
+  /// grows with the catalogue; past this length it is replaced by its hash.
+  static const int _maxReadableSelection = 64;
+
+  /// [slugs], sorted and joined, or `~` and their SHA-256 once that is too
+  /// long. `~` never occurs in a slug, so a hash cannot pass for a selection,
+  /// and it contains no `.`, so [namespaceOf] and [rangeScopeOf] still work.
+  static String _selection(List<String> slugs) {
+    final String joined = (List<String>.of(slugs)..sort()).join('+');
+    if (utf8.encode(joined).length <= _maxReadableSelection) return joined;
+    return '~${sha256.convert(utf8.encode(joined))}';
+  }
+
+  /// A filter the API reads three ways: `null` omits it (everything), an
+  /// empty list sends it empty (deliberately nothing), otherwise the slugs.
+  /// An omitted filter keeps the key it always had; an empty one gets `-`,
+  /// which no slug selection can produce.
+  static String _filter(List<String>? slugs) => switch (slugs) {
+    null => '',
+    [] => '-',
+    final List<String> selected => _selection(selected),
+  };
+
+  /// The key [key] gives one resource in each supported locale. A resource
+  /// the API says is gone is gone in every language, and so is each copy.
+  static List<String> inEveryLocale(
+    String Function(String locale) key,
+  ) => <String>[
+    for (final Locale locale in AppLocales.supported) key(locale.languageCode),
+  ];
+
   static const String timetableRangeNamespace = 'timetable.entries';
   static const String publicCalendarRangeNamespace = 'calendars.public.events';
   static const String postEventRangeNamespace = 'posts.events';
@@ -54,31 +95,30 @@ abstract final class CacheKeys {
 
   /// The most recently loaded first page of the post list, keyed by the
   /// selected channel set AND the selected tag filter, so changing either
-  /// one never shows a stale list cached under the other combination.
+  /// one never shows a stale list cached under the other combination. Both
+  /// are filters in the sense of [_filter]: `null` is "all", empty is "none".
   static String postsFirstPage(
     String locale,
-    List<String> channels, [
-    List<String> tags = const <String>[],
+    List<String>? channels, [
+    List<String>? tags,
   ]) {
-    final List<String> sortedChannels = List<String>.of(channels)..sort();
-    final List<String> sortedTags = List<String>.of(tags)..sort();
-    return 'posts.page1.$locale.${sortedChannels.join('+')}.tags-${sortedTags.join('+')}';
+    return 'posts.page1.$locale.${_filter(channels)}.tags-${_filter(tags)}';
   }
 
   /// One requested page of `/v1/posts/events`, keyed by the locale, the
   /// selected channel set, the page number and the server-resolved window
   /// bounds (`meta.from`/`meta.to`) — never the requested bounds, because the
   /// client sends none by default and the server may change its default
-  /// window between releases.
+  /// window between releases. [channels] is a filter in the sense of
+  /// [_filter]: `null` is "all", empty is "none".
   static String postEvents({
     required String locale,
-    required List<String> channels,
+    required List<String>? channels,
     required int page,
     required String from,
     required String to,
   }) {
-    final List<String> sorted = List<String>.of(channels)..sort();
-    return 'posts.events.$locale.${sorted.join('+')}.$from.$to.p$page';
+    return 'posts.events.$locale.${_filter(channels)}.$from.$to.p$page';
   }
 
   /// Prefix every legacy `news.*` cache entry carried, from before the
@@ -173,7 +213,6 @@ abstract final class CacheKeys {
     required String from,
     required String to,
   }) {
-    final List<String> sorted = List<String>.of(slugs)..sort();
-    return 'calendars.public.events.$locale.${sorted.join('+')}.$from.$to';
+    return 'calendars.public.events.$locale.${_selection(slugs)}.$from.$to';
   }
 }

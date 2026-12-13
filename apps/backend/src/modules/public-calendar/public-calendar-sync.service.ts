@@ -4,8 +4,13 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ENV } from '../../config/app-config.module';
 import { Env } from '../../config/env.schema';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SYNC_TRANSACTION } from '../../prisma/sync-transaction';
 import { StrapiClient, StrapiListResponse } from '../strapi/strapi.client';
-import { GooglePublicIcsClient, IcsClientError } from './google-public-ics.client';
+import {
+  GooglePublicIcsClient,
+  IcsClientError,
+  IcsClientErrorKind,
+} from './google-public-ics.client';
 import { IcsParseError, ParsedEvent, parseIcsFeed } from './ics-parser';
 import { CalendarDefinition } from './public-calendar.types';
 import { validateCatalog } from './public-calendar.strapi';
@@ -45,8 +50,6 @@ export interface EventOutcome {
 
 const PUBLIC_CALENDAR_FEED_CONCURRENCY = 4;
 
-/** Past occurrences are kept for this many calendar years after they ended. */
-
 const DAY_MS = 86_400_000;
 
 /** Owner of the rows the catalogue mirrors from Strapi. */
@@ -67,6 +70,7 @@ const FEED_RESET = {
   ...VALIDATOR_RESET,
   lastExpandedTo: null,
   lastSuccessfulSyncAt: null,
+  revocationSuspectedAt: null,
   operationalStatus: 'pending',
 };
 
@@ -113,11 +117,14 @@ export class PublicCalendarSyncService {
       // An empty (or fully-rejected) catalogue is treated as suspect: it keeps
       // the last good read-model instead of deactivating every calendar.
       if (definitions.length === 0) {
-        // A catalogue made up only of editorial calendars is not suspect: those
-        // calendars simply have no Google feed, so their feed rows retire.
+        // A catalogue made up only of editorial calendars is not suspect: it
+        // was read completely and nothing in it names a Google feed. Every
+        // feed row Strapi owns retires — the editorial calendars' own and any
+        // Google calendar editors removed — exactly as the general branch
+        // below retires what is no longer published.
         if (editorialOnlySlugs.length && !rejected) {
           const stopped = await this.prisma.publicCalendar.updateMany({
-            where: { slug: { in: editorialOnlySlugs }, isActive: true, source: STRAPI_SOURCE },
+            where: { isActive: true, source: STRAPI_SOURCE },
             data: { isActive: false },
           });
           await this.finishRun(run.id, {
@@ -217,7 +224,7 @@ export class PublicCalendarSyncService {
             await tx.publicCalendarEvent.deleteMany({ where: { calendarId: before.id } });
           }
         }
-      });
+      }, SYNC_TRANSACTION);
 
       // Only after a complete, non-empty success may a calendar that Strapi no
       // longer publishes be retired. It is deactivated, never deleted. Rows
@@ -479,6 +486,7 @@ export class PublicCalendarSyncService {
         maxOccurrencesPerEvent: this.env.PUBLIC_CALENDAR_MAX_OCCURRENCES_PER_EVENT,
         maxScannedOccurrences: this.env.PUBLIC_CALENDAR_MAX_SCANNED_OCCURRENCES,
         maxTextLength: this.env.PUBLIC_CALENDAR_MAX_TEXT_LENGTH,
+        maxParseMilliseconds: this.env.PUBLIC_CALENDAR_MAX_PARSE_MS,
       });
 
       // Only a feed without a single event is suspect. One whose events all lie
@@ -501,6 +509,7 @@ export class PublicCalendarSyncService {
         lastContentHash: contentHash,
         lastExpandedTo: win.to,
         lastSuccessfulSyncAt: new Date(),
+        revocationSuspectedAt: null,
       });
       if (removed === null) {
         return this.finishChanged(run.id, slug, responseBytes);
@@ -527,6 +536,7 @@ export class PublicCalendarSyncService {
         slug,
         calendar.operationalStatus,
         calendar.lastSuccessfulSyncAt,
+        calendar.revocationSuspectedAt,
         error,
       );
       return outcome;
@@ -568,7 +578,12 @@ export class PublicCalendarSyncService {
   ): Promise<EventOutcome> {
     const claimed = await this.prisma.publicCalendar.updateMany({
       where: shape,
-      data: { lastSuccessfulSyncAt: new Date(), operationalStatus: 'ready', ...validators },
+      data: {
+        lastSuccessfulSyncAt: new Date(),
+        operationalStatus: 'ready',
+        revocationSuspectedAt: null,
+        ...validators,
+      },
     });
     if (claimed.count === 0) {
       return this.finishChanged(runId, slug, responseBytes);
@@ -658,113 +673,117 @@ export class PublicCalendarSyncService {
       lastContentHash: string;
       lastExpandedTo: Date;
       lastSuccessfulSyncAt: Date;
+      revocationSuspectedAt: null;
     },
   ): Promise<number | null> {
     const calendarId = shape.id;
-    return this.prisma.$transaction(
-      async (tx) => {
-        const claimed = await tx.publicCalendar.updateMany({ where: shape, data: status });
-        if (claimed.count === 0) return null;
+    return this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.publicCalendar.updateMany({ where: shape, data: status });
+      if (claimed.count === 0) return null;
 
-        const keptKeys = events.map((event) => event.occurrenceKey);
-        const now = new Date();
+      const keptKeys = events.map((event) => event.occurrenceKey);
+      const now = new Date();
 
-        const stored = await tx.publicCalendarEvent.findMany({
-          where: { calendarId, occurrenceKey: { in: keptKeys } },
-          select: {
-            id: true,
-            occurrenceKey: true,
-            uid: true,
-            recurrenceId: true,
-            sequence: true,
-            title: true,
-            description: true,
-            location: true,
-            startsAt: true,
-            endsAt: true,
-            allDay: true,
-            status: true,
-            sourceUpdatedAt: true,
-          },
-        });
-        const storedByKey = new Map(stored.map((row) => [row.occurrenceKey, row]));
+      const stored = await tx.publicCalendarEvent.findMany({
+        where: { calendarId, occurrenceKey: { in: keptKeys } },
+        select: {
+          id: true,
+          occurrenceKey: true,
+          uid: true,
+          recurrenceId: true,
+          sequence: true,
+          title: true,
+          description: true,
+          location: true,
+          startsAt: true,
+          endsAt: true,
+          allDay: true,
+          status: true,
+          sourceUpdatedAt: true,
+        },
+      });
+      const storedByKey = new Map(stored.map((row) => [row.occurrenceKey, row]));
 
-        const toCreate: ParsedEvent[] = [];
-        const toUpdate: ParsedEvent[] = [];
-        const unchangedIds: string[] = [];
+      const toCreate: ParsedEvent[] = [];
+      const toUpdate: ParsedEvent[] = [];
+      const unchangedIds: string[] = [];
 
-        for (const event of events) {
-          const row = storedByKey.get(event.occurrenceKey);
-          if (!row) {
-            toCreate.push(event);
-          } else if (PublicCalendarSyncService.occurrenceChanged(row, event)) {
-            toUpdate.push(event);
-          } else {
-            unchangedIds.push(row.id);
-          }
+      for (const event of events) {
+        const row = storedByKey.get(event.occurrenceKey);
+        if (!row) {
+          toCreate.push(event);
+        } else if (PublicCalendarSyncService.occurrenceChanged(row, event)) {
+          toUpdate.push(event);
+        } else {
+          unchangedIds.push(row.id);
         }
+      }
 
-        if (toCreate.length > 0) {
-          await tx.publicCalendarEvent.createMany({
-            data: toCreate.map((event) => ({
-              calendarId,
-              occurrenceKey: event.occurrenceKey,
-              uid: event.uid,
-              recurrenceId: event.recurrenceId,
-              sequence: event.sequence,
-              title: event.title,
-              description: event.description,
-              location: event.location,
-              startsAt: event.start,
-              endsAt: event.end,
-              allDay: event.allDay,
-              status: event.status,
-              sourceUpdatedAt: event.sourceUpdatedAt,
-            })),
-          });
-        }
-
-        for (const event of toUpdate) {
-          await tx.publicCalendarEvent.update({
-            where: {
-              calendarId_occurrenceKey: { calendarId, occurrenceKey: event.occurrenceKey },
-            },
-            data: {
-              uid: event.uid,
-              recurrenceId: event.recurrenceId,
-              sequence: event.sequence,
-              title: event.title,
-              description: event.description,
-              location: event.location,
-              startsAt: event.start,
-              endsAt: event.end,
-              allDay: event.allDay,
-              status: event.status,
-              sourceUpdatedAt: event.sourceUpdatedAt,
-              lastSeenAt: now,
-            },
-          });
-        }
-
-        if (unchangedIds.length > 0) {
-          await tx.publicCalendarEvent.updateMany({
-            where: { id: { in: unchangedIds } },
-            data: { lastSeenAt: now },
-          });
-        }
-
-        // Delete only WITHIN the confirmed window and only rows not seen this run.
-        const removed = await tx.publicCalendarEvent.deleteMany({
-          where: {
+      if (toCreate.length > 0) {
+        await tx.publicCalendarEvent.createMany({
+          data: toCreate.map((event) => ({
             calendarId,
-            startsAt: { gte: win.from, lte: win.to },
-            occurrenceKey: { notIn: keptKeys.length > 0 ? keptKeys : ['__none__'] },
+            occurrenceKey: event.occurrenceKey,
+            uid: event.uid,
+            recurrenceId: event.recurrenceId,
+            sequence: event.sequence,
+            title: event.title,
+            description: event.description,
+            location: event.location,
+            startsAt: event.start,
+            endsAt: event.end,
+            allDay: event.allDay,
+            status: event.status,
+            sourceUpdatedAt: event.sourceUpdatedAt,
+          })),
+        });
+      }
+
+      for (const event of toUpdate) {
+        await tx.publicCalendarEvent.update({
+          where: {
+            calendarId_occurrenceKey: { calendarId, occurrenceKey: event.occurrenceKey },
+          },
+          data: {
+            uid: event.uid,
+            recurrenceId: event.recurrenceId,
+            sequence: event.sequence,
+            title: event.title,
+            description: event.description,
+            location: event.location,
+            startsAt: event.start,
+            endsAt: event.end,
+            allDay: event.allDay,
+            status: event.status,
+            sourceUpdatedAt: event.sourceUpdatedAt,
+            lastSeenAt: now,
           },
         });
-        return removed.count;
-      },
-      { timeout: 120_000, maxWait: 10_000 },
-    );
+      }
+
+      if (unchangedIds.length > 0) {
+        await tx.publicCalendarEvent.updateMany({
+          where: { id: { in: unchangedIds } },
+          data: { lastSeenAt: now },
+        });
+      }
+
+      // Delete only what the feed answered for and no longer carries: rows
+      // not seen this run that OVERLAP the window, by the very test the parser
+      // applies before it hands an occurrence over. One that began before the
+      // window and still reaches into it belongs to that answer too, and the
+      // API serves it for as long as it is stored. What ended before the
+      // window stays, as does what begins after it.
+      const removed = await tx.publicCalendarEvent.deleteMany({
+        where: {
+          calendarId,
+          endsAt: { gt: win.from },
+          startsAt: { lt: win.to },
+          occurrenceKey: { notIn: keptKeys.length > 0 ? keptKeys : ['__none__'] },
+        },
+      });
+      return removed.count;
+    }, SYNC_TRANSACTION);
   }
 
   private async handleEventFailure(
@@ -773,15 +792,50 @@ export class PublicCalendarSyncService {
     slug: string,
     currentStatus: string,
     hadSuccess: Date | null,
+    suspectedAt: Date | null,
     error: unknown,
   ): Promise<EventOutcome> {
     let errorCode = 'unknown';
     let nextStatus = currentStatus;
     let runStatus: EventOutcome['status'] = 'failed';
+    // Google delivered the feed, only not in a usable form: it is public, so
+    // a suspected revocation is over and a later refusal starts a new grace
+    // period. No answer at all — a timeout, a 5xx, a 429 — proves nothing.
+    let feedWasServed = false;
 
     if (error instanceof IcsClientError) {
       errorCode = error.kind;
-      if (error.kind === 'feedNotFound' || error.kind === 'permissionRevoked') {
+      if (
+        (error.kind === 'feedNotFound' || error.kind === 'permissionRevoked') &&
+        this.withinRevocationGrace(currentStatus, suspectedAt)
+      ) {
+        // One refusal can be a glitch at Google. A calendar that was serving
+        // keeps its last good events, marked stale, until refusals have lasted
+        // the whole grace period; the first refusal of the run stays its start.
+        nextStatus = 'stale';
+        runStatus = 'stale';
+        const updated = await this.prisma.publicCalendar.updateMany({
+          where: shape,
+          data: { operationalStatus: nextStatus, revocationSuspectedAt: suspectedAt ?? new Date() },
+        });
+        if (updated.count === 0) {
+          await this.finishRun(runId, { status: 'failed', errorCode: 'definitionChanged' });
+          return {
+            slug,
+            status: 'failed',
+            received: 0,
+            written: 0,
+            removed: 0,
+            errorCode: 'definitionChanged',
+          };
+        }
+        await this.finishRun(runId, {
+          status: runStatus,
+          errorCode,
+          errorMessage: this.redact(error),
+        });
+        return { slug, status: runStatus, received: 0, written: 0, removed: 0, errorCode };
+      } else if (error.kind === 'feedNotFound' || error.kind === 'permissionRevoked') {
         // The feed is gone / no longer public: block it and clear its events so
         // stale data is not served indefinitely. Rows, validators and status
         // change together: validators left behind let the same feed come back
@@ -792,13 +846,18 @@ export class PublicCalendarSyncService {
         const claimed = await this.prisma.$transaction(async (tx) => {
           const updated = await tx.publicCalendar.updateMany({
             where: shape,
-            data: { operationalStatus: nextStatus, ...VALIDATOR_RESET, lastExpandedTo: null },
+            data: {
+              operationalStatus: nextStatus,
+              ...VALIDATOR_RESET,
+              lastExpandedTo: null,
+              revocationSuspectedAt: null,
+            },
           });
           if (updated.count > 0) {
             await tx.publicCalendarEvent.deleteMany({ where: { calendarId: shape.id } });
           }
           return updated.count;
-        });
+        }, SYNC_TRANSACTION);
         if (claimed === 0) {
           // The catalogue moved the calendar to another source meanwhile: this
           // answer is about the old one and must not touch the new state.
@@ -822,20 +881,43 @@ export class PublicCalendarSyncService {
         // Temporary transport error: keep the last good events, mark stale.
         nextStatus = hadSuccess ? 'stale' : 'pending';
         runStatus = 'stale';
+        feedWasServed = PublicCalendarSyncService.servedKinds.has(error.kind);
       }
     } else if (error instanceof IcsParseError) {
       errorCode = error.kind;
       // Corrupt / oversized / recurrence-bomb: never destructive. Keep events.
       nextStatus = hadSuccess ? 'stale' : 'invalid';
       runStatus = 'stale';
+      feedWasServed = true;
     }
 
     await this.prisma.publicCalendar.updateMany({
       where: shape,
-      data: { operationalStatus: nextStatus },
+      data: {
+        operationalStatus: nextStatus,
+        ...(feedWasServed ? { revocationSuspectedAt: null } : {}),
+      },
     });
     await this.finishRun(runId, { status: runStatus, errorCode, errorMessage: this.redact(error) });
     return { slug, status: runStatus, received: 0, written: 0, removed: 0, errorCode };
+  }
+
+  /** Client failures that come with a feed Google did deliver. */
+  private static readonly servedKinds: ReadonlySet<IcsClientErrorKind> = new Set([
+    'feedTooLarge',
+    'invalidContentType',
+    'invalidResponse',
+  ]);
+
+  /**
+   * Whether a refusal may still be a glitch: only for a calendar that is
+   * serving events, and only until refusals have lasted the grace period.
+   */
+  private withinRevocationGrace(currentStatus: string, suspectedAt: Date | null): boolean {
+    if (currentStatus !== 'ready' && currentStatus !== 'stale') return false;
+    const graceMs = this.env.PUBLIC_CALENDAR_REVOCATION_GRACE_HOURS * 60 * 60 * 1000;
+    if (graceMs === 0) return false;
+    return suspectedAt === null || Date.now() - suspectedAt.getTime() < graceMs;
   }
 
   // -------------------------------------------------------------------------

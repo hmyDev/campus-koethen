@@ -133,7 +133,9 @@ export class TimetableService {
       };
     }
 
-    const query = filter.query?.trim();
+    // `contains` becomes a LIKE pattern, in which `%` and `_` are wildcards
+    // and a backslash escapes them. A search is for the characters typed.
+    const query = filter.query?.trim().replace(/[\\%_]/g, '\\$&');
     const where = {
       active: true,
       catalogVisible: true,
@@ -185,6 +187,9 @@ export class TimetableService {
     locale: LocaleResolution,
     groupId: string,
   ): Promise<{ data: TimetableGroupDto; lastSyncAt: Date | null; stale: boolean }> {
+    if (!this.featureEnabled) {
+      throw new ApiError('TIMETABLE_GROUP_NOT_FOUND', locale.resolvedLocale);
+    }
     const select = {
       id: true,
       shortName: true,
@@ -243,7 +248,7 @@ export class TimetableService {
     const [lastSyncAt, periods] = await Promise.all([
       this.lastSuccessful('groups'),
       this.prisma.timetableContext.findMany({
-        where: { groups: { some: {} } },
+        where: { groups: { some: { group: { catalogVisible: true } } } },
         orderBy: { validFrom: 'desc' },
         take: 8,
         select: {
@@ -252,6 +257,7 @@ export class TimetableService {
           validFrom: true,
           validTo: true,
           groups: {
+            where: { group: { catalogVisible: true } },
             orderBy: { group: { shortName: 'asc' } },
             select: {
               group: {

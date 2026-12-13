@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/requests/presentation/submission_polling_controller.dart';
@@ -35,6 +35,48 @@ void main() {
       addTearDown(controller.dispose);
 
       controller.start();
+      controller.pauseFor(const Duration(minutes: 3));
+      time.elapse(const Duration(minutes: 3, seconds: 59));
+      expect(polls, 0);
+      time.elapse(const Duration(seconds: 1));
+      expect(polls, 1);
+    });
+  });
+
+  test('a rate limit answered after the app left the foreground '
+      'does not start polling again', () {
+    // The refresh that hit the limit was already on its way when the app
+    // went to the background and polling stopped.
+    fakeAsync((FakeAsync time) {
+      int polls = 0;
+      final SubmissionPollingController controller =
+          SubmissionPollingController(
+            interval: const Duration(minutes: 1),
+            onPoll: () async => polls++,
+          );
+      addTearDown(controller.dispose);
+
+      controller.start();
+      controller.stop();
+      controller.pauseFor(const Duration(minutes: 1));
+      time.elapse(const Duration(minutes: 5));
+      expect(polls, 0);
+      expect(controller.isRunning, isFalse);
+    });
+  });
+
+  test('a second rate limit during a pause extends it', () {
+    fakeAsync((FakeAsync time) {
+      int polls = 0;
+      final SubmissionPollingController controller =
+          SubmissionPollingController(
+            interval: const Duration(minutes: 1),
+            onPoll: () async => polls++,
+          );
+      addTearDown(controller.dispose);
+
+      controller.start();
+      controller.pauseFor(const Duration(minutes: 1));
       controller.pauseFor(const Duration(minutes: 3));
       time.elapse(const Duration(minutes: 3, seconds: 59));
       expect(polls, 0);

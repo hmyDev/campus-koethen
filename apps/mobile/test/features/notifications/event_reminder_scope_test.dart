@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -314,36 +314,29 @@ void main() {
       expect(entryIds(container), isEmpty);
     });
 
-    test(
-      'a month that has not been loaded contributes nothing, not an error',
-      () async {
-        // The plan must never wait on the network. An unresolved month is simply
-        // absent from this run and arrives in the next one.
-        final ProviderContainer container = ProviderContainer(
-          overrides: <Override>[
-            keyValueStoreProvider.overrideWithValue(InMemoryKeyValueStore()),
-            savedEventsStoreProvider.overrideWithValue(
-              MemorySavedEventsStore(),
-            ),
-            savedEventsClockProvider.overrideWithValue(() => kNow),
-            notificationClockProvider.overrideWithValue(_FixedClock(kNow)),
-            timeZoneResolverProvider.overrideWithValue(
-              FixedTimeZoneResolver('Europe/Berlin'),
-            ),
-            calendarEventMonthEntriesProvider.overrideWith(
-              (Ref ref, DateTime anchor) =>
-                  Future<Loaded<List<CalendarEntry>>>.error(
-                    Exception('offline'),
-                  ),
-            ),
-          ],
-        );
-        addTearDown(container.dispose);
+    test('a month that has not been loaded contributes nothing, not an error', () async {
+      // The plan must never wait on the network. An unresolved month is simply
+      // absent from this run and arrives in the next one.
+      final ProviderContainer container = ProviderContainer(
+        overrides: <Override>[
+          keyValueStoreProvider.overrideWithValue(InMemoryKeyValueStore()),
+          savedEventsStoreProvider.overrideWithValue(MemorySavedEventsStore()),
+          savedEventsClockProvider.overrideWithValue(() => kNow),
+          notificationClockProvider.overrideWithValue(_FixedClock(kNow)),
+          timeZoneResolverProvider.overrideWithValue(
+            FixedTimeZoneResolver('Europe/Berlin'),
+          ),
+          calendarEventMonthEntriesProvider.overrideWith(
+            (Ref ref, DateTime anchor) =>
+                Future<Loaded<List<CalendarEntry>>>.error(Exception('offline')),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
 
-        expect(container.read(notificationEventEntriesProvider), isEmpty);
-        expect(container.read(eventReminderCandidatesProvider), isEmpty);
-      },
-    );
+      expect(container.read(notificationEventEntriesProvider), isEmpty);
+      expect(container.read(eventReminderCandidatesProvider), isEmpty);
+    });
   });
 
   group('resolving a payload back to its entry (ADR-0001 § 7.8)', () {

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:enough_mail/enough_mail.dart';
@@ -29,17 +29,18 @@ MimeMessage buildOutgoingMime(
   if (budgetIssue != null) {
     throw model.MailAttachmentLimitException(budgetIssue);
   }
+  final String safeSenderAddress = _validatedAddress(credentials.emailAddress);
+  final String safeDisplayName =
+      sanitizeDisplayName(credentials.displayName) ?? '';
   final MessageBuilder builder = MessageBuilder()
-    ..from = <MailAddress>[
-      MailAddress(credentials.displayName ?? '', credentials.emailAddress),
-    ]
+    ..from = <MailAddress>[MailAddress(safeDisplayName, safeSenderAddress)]
     ..to = message.to
-        .map((String address) => MailAddress('', address))
+        .map((String address) => MailAddress('', _validatedAddress(address)))
         .toList(growable: false)
     ..cc = message.cc
-        .map((String address) => MailAddress('', address))
+        .map((String address) => MailAddress('', _validatedAddress(address)))
         .toList(growable: false)
-    ..subject = message.subject;
+    ..subject = headerSafe(message.subject);
 
   final String? html = message.html;
   if (html == null) {
@@ -54,13 +55,69 @@ MimeMessage buildOutgoingMime(
   for (final model.OutgoingAttachment attachment in message.attachments) {
     builder.addBinary(
       attachment.bytes,
-      MediaType.fromText(attachment.mediaType),
-      filename: attachment.filename,
+      _safeMediaType(attachment.mediaType),
+      filename: _safeFilename(attachment.filename),
     );
   }
 
   return builder.buildMimeMessage();
 }
+
+/// [value] without the control characters that would end a header line.
+///
+/// A reply or forward carries text from the received message into headers:
+/// the subject, and the name and type of a forwarded file. An encoded word
+/// may decode to CR LF, and enough_mail writes a plain-ASCII value into the
+/// header unchanged, so a received subject could otherwise add a `Reply-To`
+/// (or a whole body) to the mail sent from the student's own account. Each
+/// run of control characters becomes one space; nothing else changes.
+String headerSafe(String value) =>
+    value.replaceAll(RegExp(r'[\x00-\x1f\x7f]+'), ' ');
+
+final RegExp _controlChars = RegExp(r'[\x00-\x1f\x7f]');
+
+String _validatedAddress(String address) {
+  final String trimmed = address.trim();
+  if (trimmed.isEmpty ||
+      _controlChars.hasMatch(trimmed) ||
+      !domain.isValidEmailAddress(trimmed)) {
+    throw const FormatException('Invalid mail address');
+  }
+  return trimmed;
+}
+
+/// Sanitizes an optional sender display name for safe use inside a MIME `From`
+/// header (no control characters, quotes, backslashes, or angle brackets).
+String? sanitizeDisplayName(String? value) {
+  if (value == null) return null;
+  final String cleaned = headerSafe(value)
+      .replaceAll(RegExp(r'["\\<>]'), '')
+      .trim();
+  if (cleaned.isEmpty) return null;
+  return cleaned.length <= 128 ? cleaned : cleaned.substring(0, 128).trim();
+}
+
+final RegExp _bareMediaTypePattern = RegExp(
+  r'^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$',
+);
+
+MediaType _safeMediaType(String value) {
+  final String cleaned = headerSafe(value).trim();
+  if (_bareMediaTypePattern.hasMatch(cleaned)) {
+    return MediaType.fromText(cleaned);
+  }
+  return MediaType.fromSubtype(MediaSubtype.applicationOctetStream);
+}
+
+String _safeFilename(String value) {
+  final String cleaned = headerSafe(value)
+      .replaceAll(RegExp(r'["\\]'), '_')
+      .trim();
+  return cleaned.isEmpty ? 'attachment' : cleaned;
+}
+
+String _safeContentId(String value) =>
+    headerSafe(value).replaceAll(RegExp(r'[<>"\\\s]+'), '');
 
 /// The text and the HTML as alternatives of one another; the HTML together
 /// with its pictures (`multipart/related`) when it shows any. Without files
@@ -97,9 +154,10 @@ void _addFormattedBody(
     related
         .addBinary(
           image.bytes,
-          MediaType.fromText(image.mediaType),
+          _safeMediaType(image.mediaType),
           disposition: ContentDispositionHeader.from(ContentDisposition.inline),
         )
-        .setHeader('Content-ID', '<${image.contentId}>');
+        // The id comes from the quoted message's `cid:` reference.
+        .setHeader('Content-ID', '<${_safeContentId(image.contentId)}>');
   }
 }

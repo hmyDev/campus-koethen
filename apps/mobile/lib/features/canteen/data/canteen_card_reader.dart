@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
@@ -19,7 +19,12 @@ class CanteenCardReader {
   Future<CanteenCardBalance?> lastRead() async {
     final saved = await appSecureStorage().read(key: _storageKey);
     if (saved == null) return null;
-    final decoded = jsonDecode(saved);
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(saved);
+    } on FormatException {
+      return null;
+    }
     if (decoded case {'cents': final int cents, 'readAt': final String value}) {
       final readAt = DateTime.tryParse(value);
       if (readAt != null) return (cents: cents, readAt: readAt);
@@ -49,10 +54,17 @@ class CanteenCardReader {
   }
 
   Future<void> cancel() => _channel.invokeMethod<void>('cancel');
+
+  /// Deletes the stored balance. It is the only thing this feature keeps,
+  /// and no other reset of the app covers it.
+  Future<void> forget() => appSecureStorage().delete(key: _storageKey);
 }
 
 /// The purse stores a signed little-endian value in thousandths of a euro.
 int decodeCanteenCardCents(Uint8List data) {
+  if (data.length != 4) {
+    throw ArgumentError.value(data.length, 'data.length', 'Expected 4 bytes');
+  }
   final mills = ByteData.sublistView(data).getInt32(0, Endian.little);
   final cents = (mills.abs() + 5) ~/ 10;
   return mills.isNegative ? -cents : cents;

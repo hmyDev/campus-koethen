@@ -1,4 +1,4 @@
-# Campus Köthen — Campus API and worker image
+# Campi Anhalt — Campus API and worker image
 #
 # Build context is the REPOSITORY ROOT, because this is a pnpm workspace:
 #   docker build -f apps/backend/Dockerfile -t campus-app-backend:local .
@@ -9,12 +9,27 @@
 #
 # Published only for linux/amd64. Runs as a non-root user.
 
+# Base images are pinned by the digest of their multi-platform index, not only
+# by tag: a tag can be re-pushed, a digest cannot. To move to a new Node patch,
+# change tag and digest together; the digest is the index digest
+# (`docker buildx imagetools inspect node:<tag>` → "Digest").
+
 # ---------------------------------------------------------------------------
 # Stage 1 — install workspace dependencies (cached on manifests alone)
 # ---------------------------------------------------------------------------
-FROM node:26.14.0-alpine AS deps
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS deps
 
-RUN npm install --global --no-audit --no-fund pnpm@11.29.0
+# pnpm by version AND by content. The version names it; the hash says which
+# bytes that is, as the digest does for the base image. To move to another
+# pnpm, change both together with `packageManager` in package.json; the hash
+# is what `npm view pnpm@<version> dist.integrity` prints.
+ARG PNPM_VERSION=11.29.0
+ARG PNPM_INTEGRITY=sha512-2RP5s3zV/meABS6Al3Ttq7e9z2mm5tm4/Ts4vAUvqKfYkbbCAaOPtQSgf/zi5ejCYu9U+49X22LyLTU6MLyKlg==
+RUN cd /tmp \
+ && npm pack --silent "pnpm@${PNPM_VERSION}" > /dev/null \
+ && node -e "const [file, want] = process.argv.slice(1); const got = 'sha512-' + require('node:crypto').createHash('sha512').update(require('node:fs').readFileSync(file)).digest('base64'); if (got !== want) { console.error('pnpm tarball does not match its pinned integrity'); process.exit(1); }" "pnpm-${PNPM_VERSION}.tgz" "${PNPM_INTEGRITY}" \
+ && npm install --global --no-audit --no-fund "./pnpm-${PNPM_VERSION}.tgz" \
+ && rm "pnpm-${PNPM_VERSION}.tgz"
 WORKDIR /repo
 
 # Only the manifests, so a source-only change does not bust the install cache.
@@ -57,7 +72,7 @@ RUN pnpm --filter @campus/backend deploy --prod --legacy /opt/deploy
 # ---------------------------------------------------------------------------
 # Stage 3 — runtime
 # ---------------------------------------------------------------------------
-FROM node:26.14.0-alpine AS runtime
+FROM node:26.14.0-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS runtime
 
 # openssl is required by Prisma; tini gives us correct signal handling so the
 # worker's SIGTERM shutdown path actually runs.
@@ -113,6 +128,10 @@ COPY --from=build /opt/deploy/prisma.config.ts ./prisma.config.ts
 # `prisma validate` parses prisma.config.ts and the schema without opening a
 # connection, so the placeholder URL below is never dialled — it exists only
 # because the config resolves DATABASE_URL eagerly and would otherwise throw.
+USER node
+
+# Run the migration contract check as the runtime user so permission mistakes
+# fail the build rather than surfacing in deployment.
 RUN test -x /opt/app/node_modules/.bin/prisma \
  && test -d /opt/app/prisma/migrations \
  && test -f /opt/app/dist/cli/seed-user-test-data.js \
@@ -120,8 +139,6 @@ RUN test -x /opt/app/node_modules/.bin/prisma \
  && DATABASE_URL='postgresql://placeholder:placeholder@127.0.0.1:5432/placeholder?schema=public' \
     /opt/app/node_modules/.bin/prisma validate \
  && echo 'migration runtime contract ok: prisma config loads and the schema validates'
-
-USER node
 
 EXPOSE 3000
 

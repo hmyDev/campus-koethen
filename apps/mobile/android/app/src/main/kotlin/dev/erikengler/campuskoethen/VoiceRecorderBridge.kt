@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 package dev.erikengler.campuskoethen
@@ -136,6 +136,8 @@ class VoiceRecorderBridge(messenger: BinaryMessenger, private val activity: Acti
     }
 
     fun dispose() {
+        pendingStart?.error("cancelled", null, null)
+        pendingStart = null
         cancel()
         channel.setMethodCallHandler(null)
     }

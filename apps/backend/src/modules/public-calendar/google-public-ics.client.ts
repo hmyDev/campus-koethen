@@ -1,4 +1,4 @@
-import { BodyTooLargeError, readBoundedText } from '../../common/http/bounded-body';
+import { BodyTooLargeError, readBoundedText, releaseBody } from '../../common/http/bounded-body';
 import { buildIcsFeedUrl } from './google-calendar-url';
 
 /**
@@ -127,6 +127,7 @@ export class GooglePublicIcsClient {
   private async attempt(url: string, conditional: ConditionalHeaders): Promise<IcsFetchResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
+    let response: Response | undefined;
     try {
       const headers: Record<string, string> = {
         Accept: 'text/calendar',
@@ -136,7 +137,7 @@ export class GooglePublicIcsClient {
       if (conditional.etag) headers['If-None-Match'] = conditional.etag;
       if (conditional.lastModified) headers['If-Modified-Since'] = conditional.lastModified;
 
-      const response = await this.fetchImpl(url, {
+      response = await this.fetchImpl(url, {
         method: 'GET',
         signal: controller.signal,
         redirect: 'manual', // never follow a redirect with our request
@@ -144,7 +145,10 @@ export class GooglePublicIcsClient {
       });
 
       const status = response.status;
-      if (status === 304) return { kind: 'notModified' };
+      if (status === 304) {
+        await releaseBody(response);
+        return { kind: 'notModified' };
+      }
       // `redirect: 'manual'` surfaces 3xx as an opaque-redirect (status 0) or a
       // 3xx status; either way we refuse it.
       if (status === 0 || (status >= 300 && status < 400)) {
@@ -198,6 +202,7 @@ export class GooglePublicIcsClient {
         lastModified: response.headers.get('last-modified'),
       };
     } catch (error) {
+      if (response) await releaseBody(response);
       if (error instanceof IcsClientError) throw error;
       if (error instanceof Error && error.name === 'AbortError') {
         throw new IcsClientError('timeout', 'The calendar feed request timed out.');

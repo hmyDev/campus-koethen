@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import '../../../l10n/l10n.dart';
@@ -28,6 +28,7 @@ String nextcloudFailureMessage(AppLocalizations l10n, Object error) {
     NextcloudFailureKind.alreadyExists => l10n.nextcloudErrorAlreadyExists,
     NextcloudFailureKind.uploadFailed => l10n.nextcloudErrorUpload,
     NextcloudFailureKind.deleteFailed => l10n.nextcloudErrorDelete,
+    NextcloudFailureKind.changedOnServer => l10n.nextcloudErrorChangedOnServer,
     NextcloudFailureKind.shareFailed => l10n.nextcloudErrorShare,
     NextcloudFailureKind.favouriteLimitReached =>
       l10n.nextcloudErrorFavouriteLimit,

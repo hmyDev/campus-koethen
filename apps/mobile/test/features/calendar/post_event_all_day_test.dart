@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/calendar/application/calendar_merge.dart';
@@ -109,6 +109,39 @@ void main() {
           <UnifiedEvent>[post],
         );
       });
+
+      test(
+        'two-day all-day post deduplicates against its public-calendar twin',
+        () {
+          for (final DateTime end in <DateTime>[
+            DateTime(midnight.year, midnight.month, 2, 23, 59),
+            DateTime(midnight.year, midnight.month, 3),
+          ]) {
+            final NewsArticle article = _post(start: midnight, end: end);
+            expect(
+              article.eventEnd,
+              DateTime.utc(midnight.year, midnight.month, 3),
+            );
+            final UnifiedEvent post = postToUnifiedEvent(article);
+            final UnifiedEvent twin = UnifiedEvent(
+              eventRef: 'calendar:demo-2d',
+              kind: UnifiedEventKind.calendarEvent,
+              title: 'Demo-Fest',
+              start: DateTime.utc(midnight.year, midnight.month),
+              end: DateTime.utc(midnight.year, midnight.month, 3),
+              allDay: true,
+              channelSlug: 'demo-kanal',
+            );
+            expect(
+              mergeEventSources(
+                postEvents: <UnifiedEvent>[post],
+                calendarEvents: <UnifiedEvent>[twin],
+              ),
+              <UnifiedEvent>[post],
+            );
+          }
+        },
+      );
     });
   }
 

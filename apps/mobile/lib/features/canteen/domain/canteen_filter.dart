@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter/foundation.dart';
@@ -143,9 +143,8 @@ class CanteenFilter {
       final Set<MealAllergen> next = excludedAllergens.toSet()
         ..remove(parent)
         ..addAll(
-          subtypesOf(
-            parent,
-          ).where((MealAllergen subtype) => subtype != allergen),
+          subtypesOf(parent)
+              .where((MealAllergen subtype) => subtype != allergen),
         );
       return copyWith(excludedAllergens: next);
     }

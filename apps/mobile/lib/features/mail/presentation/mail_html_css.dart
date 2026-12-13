@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:ui' show Color;
@@ -91,7 +91,7 @@ class MailInlineCss {
     final String? value = this['font-size'];
     if (value == null) return null;
     final double? px = cssPixels(value);
-    if (px != null) return (px / 16).clamp(0.8, 1.6);
+    if (px != null) return px.isFinite ? (px / 16).clamp(0.8, 1.6) : null;
     final double? relative = switch (value) {
       'xx-small' || 'x-small' => 0.8,
       'small' || 'smaller' => 0.875,
@@ -110,20 +110,27 @@ class MailInlineCss {
       ),
       _ => null,
     };
-    return relative?.clamp(0.8, 1.6);
+    if (relative == null || !relative.isFinite) return null;
+    return relative.clamp(0.8, 1.6);
   }
 
   static bool _isZero(String? value) =>
       value != null && (cssPixels(value) ?? 1) == 0;
 }
 
+final RegExp _cssLength = RegExp(r'^(-?\d+(?:\.\d+)?)[ \t]*(px|pt)?$');
+
 /// A CSS length in pixels: `12px`, `9pt`, a bare number. Null for relative
 /// units, percentages and anything unparseable.
 double? cssPixels(String? value) {
   if (value == null) return null;
-  final RegExpMatch? match = RegExp(
-    r'^\s*(-?\d+(?:\.\d+)?)\s*(px|pt)?\s*$',
-  ).firstMatch(value.toLowerCase());
+  // Trimmed first, and longer than any length a mailer writes is not one:
+  // with spaces on both sides of an optional unit, the pattern tried every
+  // split of a long run of them — minutes for a style attribute of a body
+  // any sender chose.
+  final String trimmed = value.trim();
+  if (trimmed.length > 32) return null;
+  final RegExpMatch? match = _cssLength.firstMatch(trimmed.toLowerCase());
   if (match == null) return null;
   final double number = double.parse(match.group(1)!);
   return match.group(2) == 'pt' ? number * 4 / 3 : number;

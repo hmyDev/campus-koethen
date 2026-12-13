@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -25,6 +25,24 @@ const GradeCredentials _creds = GradeCredentials(
   username: 'testuser',
   password: 'test-pw',
 );
+
+/// A grade cache whose first wipe waits until the test fails it, while
+/// every later wipe works.
+class _FirstClearHeldCache extends InMemoryGradeCacheStore {
+  final Completer<void> firstClearStarted = Completer<void>();
+  final Completer<Object> _firstClearError = Completer<Object>();
+
+  void failFirstClear(Object error) => _firstClearError.complete(error);
+
+  @override
+  Future<void> clear() async {
+    if (!firstClearStarted.isCompleted) {
+      firstClearStarted.complete();
+      throw await _firstClearError.future;
+    }
+    return super.clear();
+  }
+}
 
 ProviderContainer _container({
   required FakeGradesGateway gateway,
@@ -212,34 +230,29 @@ void main() {
       },
     );
 
-    test(
-      'a failed account-switch cache wipe never leaves the old grades account shown as connected',
-      () async {
-        final gateway = FakeGradesGateway(report: sampleReport('New account'));
-        final store = InMemoryGradeCredentialStore()..write(_creds);
-        final cache = InMemoryGradeCacheStore();
-        await cache.writeReport(sampleReport('Old account'));
-        final c = _container(
-          gateway: gateway,
-          store: store,
-          cache: cache,
-          clock: MutableClock(t0),
-        );
-        await c.read(gradeAccountControllerProvider.future);
-        cache.clearError = const GradeFailure(
-          GradeFailureKind.cacheUnavailable,
-        );
+    test('a failed account-switch cache wipe never leaves the old grades account shown as connected', () async {
+      final gateway = FakeGradesGateway(report: sampleReport('New account'));
+      final store = InMemoryGradeCredentialStore()..write(_creds);
+      final cache = InMemoryGradeCacheStore();
+      await cache.writeReport(sampleReport('Old account'));
+      final c = _container(
+        gateway: gateway,
+        store: store,
+        cache: cache,
+        clock: MutableClock(t0),
+      );
+      await c.read(gradeAccountControllerProvider.future);
+      cache.clearError = const GradeFailure(GradeFailureKind.cacheUnavailable);
 
-        await expectLater(
-          c
-              .read(gradeAccountControllerProvider.notifier)
-              .signIn(username: 'other-user', password: 'new-password'),
-          throwsA(const GradeFailure(GradeFailureKind.cacheUnavailable)),
-        );
+      await expectLater(
+        c
+            .read(gradeAccountControllerProvider.notifier)
+            .signIn(username: 'other-user', password: 'new-password'),
+        throwsA(const GradeFailure(GradeFailureKind.cacheUnavailable)),
+      );
 
-        expect(c.read(gradeAccountControllerProvider).hasError, isTrue);
-      },
-    );
+      expect(c.read(gradeAccountControllerProvider).hasError, isTrue);
+    });
 
     test('does NOT store credentials when the portal rejects them', () async {
       final gateway = FakeGradesGateway(
@@ -1185,5 +1198,234 @@ void main() {
 
       expect((await store.read())?.password, _creds.password);
     });
+
+    test(
+      'a deletion during the portal login is not undone by the new password',
+      () async {
+        final Completer<GradeReport> login = Completer<GradeReport>();
+        final FakeGradesGateway gateway = FakeGradesGateway(
+          report: sampleReport(),
+        );
+        final InMemoryGradeCredentialStore store =
+            InMemoryGradeCredentialStore()..write(_creds);
+        final InMemoryGradePortalStore portalStore = InMemoryGradePortalStore()
+          ..write(GradePortal.hisInOne);
+        final ProviderContainer c = _container(
+          gateway: gateway,
+          store: store,
+          cache: InMemoryGradeCacheStore(),
+          clock: MutableClock(t0),
+          portalStore: portalStore,
+        );
+        await c.read(gradeAccountControllerProvider.future);
+
+        gateway.pendingReport = login;
+        final Future<void> reauth = c
+            .read(gradeAccountControllerProvider.notifier)
+            .reauthenticate(password: 'new-pw');
+        await Future<void>.delayed(Duration.zero);
+        await c
+            .read(gradeAccountControllerProvider.notifier)
+            .deleteEverything();
+        login.complete(sampleReport());
+
+        await expectLater(reauth, throwsA(anything));
+        expect(await store.read(), isNull);
+        expect(await portalStore.read(), isNull);
+        expect(
+          c.read(gradeAccountControllerProvider).requireValue.isSignedIn,
+          isFalse,
+        );
+      },
+    );
+
+    test('a deletion during a portal switch is not undone by it', () async {
+      final Completer<GradeReport> sync = Completer<GradeReport>();
+      final FakeGradesGateway gateway = FakeGradesGateway()
+        ..pendingReport = sync;
+      final InMemoryGradeCredentialStore store = InMemoryGradeCredentialStore()
+        ..write(_creds);
+      final InMemoryGradePortalStore portalStore = InMemoryGradePortalStore()
+        ..write(GradePortal.hisInOne);
+      final ProviderContainer c = _container(
+        gateway: gateway,
+        store: store,
+        cache: InMemoryGradeCacheStore(),
+        clock: MutableClock(t0),
+        portalStore: portalStore,
+      );
+      await c.read(gradeAccountControllerProvider.future);
+      c.listen(gradesControllerProvider, (_, _) {});
+      // The first open syncs; it is held, so the switch and the deletion
+      // both wait for it and then run interleaved.
+      unawaited(c.read(gradesControllerProvider.future));
+      await Future<void>.delayed(Duration.zero);
+
+      final Future<void> deleting = c
+          .read(gradeAccountControllerProvider.notifier)
+          .deleteEverything();
+      final Future<Object?> switchFailure = c
+          .read(gradeAccountControllerProvider.notifier)
+          .switchPortal(GradePortal.hisQisLegacy)
+          .then<Object?>((_) => null, onError: (Object error) => error);
+      sync.complete(sampleReport());
+      await deleting;
+
+      expect(await switchFailure, isNotNull);
+
+      expect(await store.read(), isNull);
+      expect(await portalStore.read(), isNull);
+      expect(
+        c.read(gradeAccountControllerProvider).requireValue.isSignedIn,
+        isFalse,
+      );
+    });
+
+    test('a portal switch whose cache wipe fails after a deletion does not '
+        'sign the account back in', () async {
+      final _FirstClearHeldCache cache = _FirstClearHeldCache();
+      final InMemoryGradeCredentialStore store = InMemoryGradeCredentialStore()
+        ..write(_creds);
+      final InMemoryGradePortalStore portalStore = InMemoryGradePortalStore()
+        ..write(GradePortal.hisInOne);
+      final ProviderContainer c = _container(
+        gateway: FakeGradesGateway(),
+        store: store,
+        cache: cache,
+        clock: MutableClock(t0),
+        portalStore: portalStore,
+      );
+      await c.read(gradeAccountControllerProvider.future);
+
+      final Future<Object?> switchFailure = c
+          .read(gradeAccountControllerProvider.notifier)
+          .switchPortal(GradePortal.hisQisLegacy)
+          .then<Object?>((_) => null, onError: (Object error) => error);
+      await cache.firstClearStarted.future;
+      await c.read(gradeAccountControllerProvider.notifier).deleteEverything();
+      cache.failFirstClear(StateError('wipe incomplete'));
+
+      expect(await switchFailure, isNotNull);
+      expect(
+        c.read(gradeAccountControllerProvider).requireValue.isSignedIn,
+        isFalse,
+      );
+    });
+
+    test('deleteEverything during an in-flight reauthenticate credential write '
+        'waits and leaves no credentials behind', () async {
+      final _GatedGradeCredentialStore store = _GatedGradeCredentialStore();
+      await store.write(_creds);
+      final InMemoryGradePortalStore portalStore = InMemoryGradePortalStore()
+        ..write(GradePortal.hisInOne);
+      final ProviderContainer c = _container(
+        gateway: FakeGradesGateway(report: sampleReport()),
+        store: store,
+        cache: InMemoryGradeCacheStore(),
+        clock: MutableClock(t0),
+        portalStore: portalStore,
+      );
+      await c.read(gradeAccountControllerProvider.future);
+
+      store.gateNextWrite = true;
+      final Future<Object?> reauthFailure = c
+          .read(gradeAccountControllerProvider.notifier)
+          .reauthenticate(password: 'new-pw')
+          .then<Object?>((_) => null, onError: (Object e) => e);
+      await store.writeStarted.future;
+
+      final Future<void> deleting = c
+          .read(gradeAccountControllerProvider.notifier)
+          .deleteEverything();
+      await Future<void>.delayed(Duration.zero);
+      store.writeGate.complete();
+
+      await deleting;
+      expect(await reauthFailure, isNotNull);
+      expect(
+        await store.read(),
+        isNull,
+        reason: 'credentials written mid-deletion must not survive',
+      );
+      expect(await portalStore.read(), isNull);
+      expect(
+        c.read(gradeAccountControllerProvider).requireValue.isSignedIn,
+        isFalse,
+      );
+    });
+
+    test('deleteEverything during an in-flight switchPortal write waits and '
+        'leaves no portal choice behind', () async {
+      final InMemoryGradeCredentialStore store = InMemoryGradeCredentialStore()
+        ..write(_creds);
+      final _GatedGradePortalStore portalStore = _GatedGradePortalStore();
+      await portalStore.write(GradePortal.hisInOne);
+      final ProviderContainer c = _container(
+        gateway: FakeGradesGateway(report: sampleReport()),
+        store: store,
+        cache: InMemoryGradeCacheStore(),
+        clock: MutableClock(t0),
+        portalStore: portalStore,
+      );
+      await c.read(gradeAccountControllerProvider.future);
+
+      portalStore.gateNextWrite = true;
+      final Future<Object?> switchFailure = c
+          .read(gradeAccountControllerProvider.notifier)
+          .switchPortal(GradePortal.hisQisLegacy)
+          .then<Object?>((_) => null, onError: (Object e) => e);
+      await portalStore.writeStarted.future;
+
+      final Future<void> deleting = c
+          .read(gradeAccountControllerProvider.notifier)
+          .deleteEverything();
+      await Future<void>.delayed(Duration.zero);
+      portalStore.writeGate.complete();
+
+      await deleting;
+      expect(await switchFailure, isNotNull);
+      expect(await store.read(), isNull);
+      expect(
+        await portalStore.read(),
+        isNull,
+        reason: 'portal choice written mid-deletion must not survive',
+      );
+      expect(
+        c.read(gradeAccountControllerProvider).requireValue.isSignedIn,
+        isFalse,
+      );
+    });
   });
+}
+
+class _GatedGradeCredentialStore extends InMemoryGradeCredentialStore {
+  final Completer<void> writeStarted = Completer<void>();
+  final Completer<void> writeGate = Completer<void>();
+  bool gateNextWrite = false;
+
+  @override
+  Future<void> write(GradeCredentials credentials) async {
+    if (gateNextWrite) {
+      gateNextWrite = false;
+      if (!writeStarted.isCompleted) writeStarted.complete();
+      await writeGate.future;
+    }
+    await super.write(credentials);
+  }
+}
+
+class _GatedGradePortalStore extends InMemoryGradePortalStore {
+  final Completer<void> writeStarted = Completer<void>();
+  final Completer<void> writeGate = Completer<void>();
+  bool gateNextWrite = false;
+
+  @override
+  Future<void> write(GradePortal portal) async {
+    if (gateNextWrite) {
+      gateNextWrite = false;
+      if (!writeStarted.isCompleted) writeStarted.complete();
+      await writeGate.future;
+    }
+    await super.write(portal);
+  }
 }

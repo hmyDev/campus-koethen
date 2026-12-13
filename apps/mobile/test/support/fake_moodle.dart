@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 //
 // In-memory fakes for Moodle tests. No real network, no real credentials.
@@ -311,6 +311,9 @@ class InMemoryMoodleCacheStore implements MoodleCacheStore {
   int clears = 0;
   Object? clearError;
 
+  /// Holds [clear] back until completed, as a slow disk would.
+  Completer<void>? clearGate;
+
   @override
   Future<List<MoodleCourse>?> readCourses() async => courses;
   @override
@@ -376,6 +379,8 @@ class InMemoryMoodleCacheStore implements MoodleCacheStore {
   @override
   Future<void> clear() async {
     clears++;
+    final Completer<void>? gate = clearGate;
+    if (gate != null) await gate.future;
     if (clearError != null) throw clearError!;
     courses = null;
     deadlines = null;

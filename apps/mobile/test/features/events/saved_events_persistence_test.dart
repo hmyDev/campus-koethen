@@ -1,5 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+
+import 'dart:async';
 
 import 'package:campus_koethen/core/cache/cache_providers.dart';
 import 'package:campus_koethen/core/cache/content_cache.dart';
@@ -56,52 +58,107 @@ ProviderContainer _containerWith(SavedEventsStore store, {DateTime? now}) {
 }
 
 void main() {
-  test(
-    'a truncated live post response cannot orphan a saved event missing from the first pages',
-    () async {
-      final store = MemorySavedEventsStore();
-      await store.writeAll([_snapshot()]);
-      final adapter = FakeHttpAdapter(
-        (_) => FakeHttpResponse(
-          envelope(
-            [],
-            meta: {
-              'from': '2026-08-01',
-              'to': '2026-08-31',
-              'pagination': {
-                'page': 1,
-                'pageSize': 50,
-                'total': 550,
-                'totalPages': 11,
-              },
+  test('a truncated live post response cannot orphan a saved event missing from the first pages', () async {
+    final store = MemorySavedEventsStore();
+    await store.writeAll([_snapshot()]);
+    final adapter = FakeHttpAdapter(
+      (_) => FakeHttpResponse(
+        envelope(
+          [],
+          meta: {
+            'from': '2026-08-01',
+            'to': '2026-08-31',
+            'pagination': {
+              'page': 1,
+              'pageSize': 50,
+              'total': 550,
+              'totalPages': 11,
             },
-          ),
+          },
         ),
-      );
-      final container = ProviderContainer(
-        overrides: [
-          savedEventsStoreProvider.overrideWithValue(store),
-          localeCodeProvider.overrideWithValue('de'),
-          contentCacheProvider.overrideWithValue(
-            SafeContentCache(MemoryContentCache()),
-          ),
-          apiClientProvider.overrideWithValue(fakeApiClient(adapter)),
-        ],
-      );
-      addTearDown(container.dispose);
-      await container.read(savedEventsControllerProvider.future);
-      final result = await container.read(eventPostsOverviewProvider.future);
-      expect(result.isTruncated, isTrue);
-      expect(
-        container
-            .read(savedEventsControllerProvider)
-            .requireValue
-            .single
-            .isOrphaned,
-        isFalse,
-      );
-    },
-  );
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        savedEventsStoreProvider.overrideWithValue(store),
+        localeCodeProvider.overrideWithValue('de'),
+        contentCacheProvider.overrideWithValue(
+          SafeContentCache(MemoryContentCache()),
+        ),
+        apiClientProvider.overrideWithValue(fakeApiClient(adapter)),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(savedEventsControllerProvider.future);
+    final result = await container.read(eventPostsOverviewProvider.future);
+    expect(result.isTruncated, isTrue);
+    expect(
+      container
+          .read(savedEventsControllerProvider)
+          .requireValue
+          .single
+          .isOrphaned,
+      isFalse,
+    );
+  });
+
+  test('the loaded window is made of Berlin days, not UTC days', () async {
+    // `meta.from`/`meta.to` name Europe/Berlin calendar days. Read as UTC
+    // days, the window reached two hours into the day after `to`: an event
+    // at 00:30 there was "missing" from a load that never covered it.
+    final store = MemorySavedEventsStore();
+    await store.writeAll([
+      // 2026-09-01 00:30 Berlin (CEST): the day after the window.
+      _snapshot(
+        eventRef: 'post:after',
+        start: DateTime.utc(2026, 8, 31, 22, 30),
+      ),
+      // 2026-08-01 00:30 Berlin: the first day of the window, but still
+      // July 31 in UTC.
+      _snapshot(
+        eventRef: 'post:first',
+        start: DateTime.utc(2026, 7, 31, 22, 30),
+      ),
+    ]);
+    final adapter = FakeHttpAdapter(
+      (_) => FakeHttpResponse(
+        envelope(
+          [],
+          meta: {
+            'from': '2026-08-01',
+            'to': '2026-08-31',
+            'pagination': {
+              'page': 1,
+              'pageSize': 50,
+              'total': 0,
+              'totalPages': 1,
+            },
+          },
+        ),
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        savedEventsStoreProvider.overrideWithValue(store),
+        localeCodeProvider.overrideWithValue('de'),
+        contentCacheProvider.overrideWithValue(
+          SafeContentCache(MemoryContentCache()),
+        ),
+        apiClientProvider.overrideWithValue(fakeApiClient(adapter)),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(savedEventsControllerProvider.future);
+    await container.read(eventPostsOverviewProvider.future);
+
+    final Map<String, bool> orphaned = {
+      for (final s
+          in container.read(savedEventsControllerProvider).requireValue)
+        s.eventRef: s.isOrphaned,
+    };
+    expect(orphaned['post:after'], isFalse, reason: 'outside the window');
+    expect(orphaned['post:first'], isTrue, reason: 'inside it, and missing');
+  });
 
   group('snapshot completeness', () {
     // Regression for LEVIORA-115 F2: a snapshot has to be self-contained,
@@ -151,20 +208,21 @@ void main() {
 
     test('an entry written before these fields existed still reads', () {
       // Stored shape prior to this change — the new keys are simply absent.
-      final SavedEventSnapshot? decoded =
-          SavedEventSnapshot.fromJson(<String, dynamic>{
-            'eventRef': 'calendar:abc',
-            'kind': 'calendar-event',
-            'title': 'StuRa-Sitzung',
-            'start': '2026-09-01T16:00:00.000Z',
-            'end': '2026-09-01T18:00:00.000Z',
-            'allDay': false,
-            'channelSlug': 'campus-events',
-            'calendarSlug': 'stura-termine',
-            'sourceLabel': 'StuRa-Termine',
-            'savedAt': '2026-08-01T00:00:00.000Z',
-            'isOrphaned': false,
-          });
+      final SavedEventSnapshot? decoded = SavedEventSnapshot.fromJson(
+        <String, dynamic>{
+          'eventRef': 'calendar:abc',
+          'kind': 'calendar-event',
+          'title': 'StuRa-Sitzung',
+          'start': '2026-09-01T16:00:00.000Z',
+          'end': '2026-09-01T18:00:00.000Z',
+          'allDay': false,
+          'channelSlug': 'campus-events',
+          'calendarSlug': 'stura-termine',
+          'sourceLabel': 'StuRa-Termine',
+          'savedAt': '2026-08-01T00:00:00.000Z',
+          'isOrphaned': false,
+        },
+      );
 
       expect(decoded, isNotNull);
       expect(decoded?.title, 'StuRa-Sitzung');
@@ -244,6 +302,52 @@ void main() {
         );
       },
     );
+  });
+
+  test('a save during a slow orphan reconcile is not overwritten', () async {
+    final _GatedSavedEventsStore store = _GatedSavedEventsStore();
+    await store.writeAll(<SavedEventSnapshot>[_snapshot()]);
+    final ProviderContainer container = _containerWith(
+      store,
+      now: DateTime.utc(2026, 8, 5),
+    );
+    await container.read(savedEventsControllerProvider.future);
+    final SavedEventsController controller = container.read(
+      savedEventsControllerProvider.notifier,
+    );
+
+    // The reconcile flags post:a and is stuck in its store write ...
+    final Completer<void> slowWrite = Completer<void>();
+    store.gate = slowWrite;
+    final Future<void> reconcile = controller.reconcileAfterSuccessfulLoad(
+      loadedEventRefs: const <String>[],
+      windowFrom: DateTime.utc(2026, 8, 1),
+      windowTo: DateTime.utc(2026, 8, 31),
+      belongsToThisSource: (_) => true,
+    );
+    await Future<void>.delayed(Duration.zero);
+    // ... while the user bookmarks another event.
+    final Future<bool> saved = controller.save(
+      UnifiedEvent(
+        eventRef: 'post:b',
+        kind: UnifiedEventKind.postEvent,
+        title: 'Während des Abgleichs gemerkt',
+        start: DateTime.utc(2026, 8, 20),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    slowWrite.complete();
+    await reconcile;
+    expect(await saved, isTrue);
+
+    final List<SavedEventSnapshot> state = container
+        .read(savedEventsControllerProvider)
+        .requireValue;
+    expect(state.map((SavedEventSnapshot s) => s.eventRef), <String>[
+      'post:a',
+      'post:b',
+    ]);
+    expect(state.first.isOrphaned, isTrue);
   });
 
   test('a failed commit does not publish an event as saved', () async {
@@ -873,6 +977,58 @@ void main() {
       );
     });
   });
+
+  group('groupSavedEvents', () {
+    test('keeps an all-day event in upcoming until local midnight after its last day', () {
+      final SavedEventSnapshot singleDay = SavedEventSnapshot(
+        eventRef: 'post:allday-single',
+        kind: UnifiedEventKind.postEvent,
+        title: 'Ganztages-Event',
+        start: DateTime.utc(2026, 8, 10),
+        allDay: true,
+        savedAt: DateTime.utc(2026, 8, 1),
+      );
+      final SavedEventSnapshot multiDay = SavedEventSnapshot(
+        eventRef: 'post:allday-multi',
+        kind: UnifiedEventKind.postEvent,
+        title: 'Mehrtages-Event',
+        start: DateTime.utc(2026, 8, 10),
+        end: DateTime.utc(2026, 8, 12),
+        allDay: true,
+        savedAt: DateTime.utc(2026, 8, 1),
+      );
+
+      final SavedEventsGroups onFirstEvening = groupSavedEvents(
+        <SavedEventSnapshot>[singleDay, multiDay],
+        now: DateTime(2026, 8, 10, 20),
+      );
+      expect(
+        onFirstEvening.upcoming.map((SavedEventSnapshot s) => s.eventRef),
+        containsAll(<String>['post:allday-single', 'post:allday-multi']),
+      );
+      expect(onFirstEvening.past, isEmpty);
+
+      final SavedEventsGroups onSecondDay = groupSavedEvents(
+        <SavedEventSnapshot>[singleDay, multiDay],
+        now: DateTime(2026, 8, 11, 12),
+      );
+      expect(
+        onSecondDay.upcoming.map((SavedEventSnapshot s) => s.eventRef),
+        <String>['post:allday-multi'],
+      );
+      expect(
+        onSecondDay.past.map((SavedEventSnapshot s) => s.eventRef),
+        <String>['post:allday-single'],
+      );
+
+      final SavedEventsGroups onThirdMidnight = groupSavedEvents(
+        <SavedEventSnapshot>[singleDay, multiDay],
+        now: DateTime(2026, 8, 12, 0, 0),
+      );
+      expect(onThirdMidnight.upcoming, isEmpty);
+      expect(onThirdMidnight.past, hasLength(2));
+    });
+  });
 }
 
 class _FailingSavedEventsStore implements SavedEventsStore {
@@ -906,4 +1062,17 @@ class _FailingSavedEventsStore implements SavedEventsStore {
     SavedEventsStoreOperation.write,
     StateError('failed'),
   );
+}
+
+/// Holds the next `upsertAll` until [gate] completes, like a slow disk.
+class _GatedSavedEventsStore extends MemorySavedEventsStore {
+  Completer<void>? gate;
+
+  @override
+  Future<void> upsertAll(Iterable<SavedEventSnapshot> snapshots) async {
+    final Completer<void>? pending = gate;
+    gate = null;
+    if (pending != null) await pending.future;
+    return super.upsertAll(snapshots);
+  }
 }

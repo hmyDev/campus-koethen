@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import '../../../core/locale/locale_mode.dart';
@@ -12,8 +12,9 @@ import '../../notifications/data/local_notification_gateway.dart';
 import '../../notifications/domain/notification_category.dart';
 import '../../notifications/domain/notification_gateway.dart';
 import '../application/talk_notification_check.dart';
-import 'encrypted_talk_cache.dart';
+import 'secure_talk_notification_cursor.dart';
 import 'talk_http_client.dart';
+import 'talk_notification_session.dart';
 
 NotificationChannelSpec talkChannel(AppLocalizations l10n) =>
     NotificationChannelSpec(
@@ -27,7 +28,8 @@ NotificationChannelSpec talkChannel(AppLocalizations l10n) =>
 /// Runs on a headless engine: reads the opt-in from SharedPreferences, the
 /// Talk app password from the keychain/keystore (readable after first
 /// unlock), asks only `cloud.hs-anhalt.de` and shows local notifications.
-/// Nothing is sent anywhere else.
+/// Nothing is sent anywhere else. It opens no Hive box: the app may have the
+/// Talk cache open in its own isolate at the same time.
 Future<void> runTalkNotificationTask() async {
   final SharedPreferencesStore preferences = await SharedPreferencesStore.open(
     reload: true,
@@ -39,9 +41,11 @@ Future<void> runTalkNotificationTask() async {
               ?.contains(NotificationCategory.talkMessage.storageValue) ??
           false);
   if (!enabled) return;
+  if (!await beginTalkNotificationDelivery()) return;
 
-  final NextcloudCredential? credential =
-      await SecureNextcloudCredentialStore.talk(appSecureStorage()).read();
+  final SecureNextcloudCredentialStore credentials =
+      SecureNextcloudCredentialStore.talk(appSecureStorage());
+  final NextcloudCredential? credential = await credentials.read();
   if (credential == null) return;
 
   final LocalNotificationGateway notifications = LocalNotificationGateway();
@@ -52,9 +56,8 @@ Future<void> runTalkNotificationTask() async {
     return;
   }
   final AppLocalizations strings = await AppLocalizations.delegate.load(
-    LocaleMode.fromStorage(
-      preferences.getString(PreferenceKeys.localeMode),
-    ).locale,
+    LocaleMode.fromStorage(preferences.getString(PreferenceKeys.localeMode))
+        .locale,
   );
   await notifications.ensureChannels(<NotificationChannelSpec>[
     talkChannel(strings),
@@ -63,7 +66,13 @@ Future<void> runTalkNotificationTask() async {
   final TalkHttpClient talk = TalkHttpClient();
   await checkTalkNotifications(
     fetch: () => talk.notifications(credential),
-    store: EncryptedTalkCache(),
+    fetchRooms: () => talk.rooms(credential),
+    seen: SecureTalkNotificationCursor(appSecureStorage()),
+    // The app may sign out of Talk while this engine runs; only the account
+    // this run started with counts.
+    isCurrent: () async =>
+        await credentials.read() == credential &&
+        await isTalkNotificationDeliveryCurrent(),
     genericTitle: strings.notificationTalkGenericTitle,
     genericBody: strings.notificationTalkGenericBody,
     notify: (TalkNotificationContent content) => notifications.showTalkMessage(
@@ -72,5 +81,6 @@ Future<void> runTalkNotificationTask() async {
       body: content.body,
       token: content.token,
     ),
+    withdraw: notifications.removeTalkMessage,
   );
 }

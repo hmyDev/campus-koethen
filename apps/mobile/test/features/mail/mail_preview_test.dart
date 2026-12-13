@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/mail/domain/mail_preview.dart';
@@ -39,5 +39,15 @@ void main() {
   test('is empty for a body without text', () {
     expect(mailPreviewText(' \n \n'), isEmpty);
     expect(mailPreviewText('> nur Zitat'), 'nur Zitat');
+  });
+
+  test('never ends on half an emoji', () {
+    // No space to cut at, and an emoji whose two code units straddle the
+    // limit: the preview would otherwise end on a lone surrogate.
+    final String preview = mailPreviewText(
+      '${'a' * (kMailPreviewLength - 1)}😀${'b' * 40}',
+    );
+
+    expect(preview, '${'a' * (kMailPreviewLength - 1)}…');
   });
 }

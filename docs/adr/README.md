@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-Campus Köthen App · `AGPL-3.0-only` · Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+Campi Anhalt App · `AGPL-3.0-only` · Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 Hier liegen langlebige oder schwer umkehrbare Architekturentscheidungen. Alles, was sich ohne
 Migration wieder ändern lässt, gehört **nicht** hierher, sondern in
@@ -17,6 +17,7 @@ Migration wieder ändern lässt, gehört **nicht** hierher, sondern in
 
 ## Index
 
-| ADR                                     | Titel                                                            | Status     |
-| --------------------------------------- | ---------------------------------------------------------------- | ---------- |
-| [0001](0001-push-benachrichtigungen.md) | Benachrichtigungen aus lokal vorhandenen Daten, ohne Push-Server | Angenommen |
+| ADR                                     | Titel                                                                       | Status     |
+| --------------------------------------- | --------------------------------------------------------------------------- | ---------- |
+| [0001](0001-push-benachrichtigungen.md) | Benachrichtigungen aus lokal vorhandenen Daten, ohne Push-Server            | Angenommen |
+| [0002](0002-desktop-und-web.md)         | Eine Flutter-App für alle Plattformen, zuerst macOS; Windows und Web später | Angenommen |

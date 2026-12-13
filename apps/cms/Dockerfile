@@ -1,4 +1,4 @@
-# Campus Köthen — Strapi 5 CMS image
+# Campi Anhalt — Strapi 5 CMS image
 #
 # Build context is the REPOSITORY ROOT (pnpm workspace):
 #   docker build -f apps/cms/Dockerfile -t campus-app-cms:local .
@@ -10,12 +10,27 @@
 # ships prebuilt glibc binaries; on musl it tries to compile from source and
 # fails. Slim keeps the toolchain out of the runtime layer anyway.
 
+# Base images are pinned by the digest of their multi-platform index, not only
+# by tag: a tag can be re-pushed, a digest cannot. To move to a new Node patch,
+# change tag and digest together; the digest is the index digest
+# (`docker buildx imagetools inspect node:<tag>` → "Digest").
+
 # ---------------------------------------------------------------------------
 # Stage 1 — install workspace dependencies
 # ---------------------------------------------------------------------------
-FROM node:26.14.0-bookworm-slim AS deps
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS deps
 
-RUN npm install --global --no-audit --no-fund pnpm@11.29.0
+# pnpm by version AND by content. The version names it; the hash says which
+# bytes that is, as the digest does for the base image. To move to another
+# pnpm, change both together with `packageManager` in package.json; the hash
+# is what `npm view pnpm@<version> dist.integrity` prints.
+ARG PNPM_VERSION=11.29.0
+ARG PNPM_INTEGRITY=sha512-2RP5s3zV/meABS6Al3Ttq7e9z2mm5tm4/Ts4vAUvqKfYkbbCAaOPtQSgf/zi5ejCYu9U+49X22LyLTU6MLyKlg==
+RUN cd /tmp \
+ && npm pack --silent "pnpm@${PNPM_VERSION}" > /dev/null \
+ && node -e "const [file, want] = process.argv.slice(1); const got = 'sha512-' + require('node:crypto').createHash('sha512').update(require('node:fs').readFileSync(file)).digest('base64'); if (got !== want) { console.error('pnpm tarball does not match its pinned integrity'); process.exit(1); }" "pnpm-${PNPM_VERSION}.tgz" "${PNPM_INTEGRITY}" \
+ && npm install --global --no-audit --no-fund "./pnpm-${PNPM_VERSION}.tgz" \
+ && rm "pnpm-${PNPM_VERSION}.tgz"
 WORKDIR /repo
 
 # Only the manifests, so a source-only change does not bust the install cache.
@@ -66,7 +81,7 @@ RUN pnpm --filter @campus/cms deploy --prod --legacy /opt/deploy
 # ---------------------------------------------------------------------------
 # Stage 3 — runtime
 # ---------------------------------------------------------------------------
-FROM node:26.14.0-bookworm-slim AS runtime
+FROM node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS runtime
 
 # tini gives correct signal handling so Strapi shuts down cleanly.
 # Apply available security fixes to packages inherited from the pinned Node image.
@@ -149,10 +164,11 @@ RUN mkdir -p /opt/app/public/uploads /opt/app/.tmp \
 # change — a new room, a new floor — fail the image build for a reason that had
 # nothing to do with the packaging this check is about. How many rooms there
 # are is the catalogue's business, and the package's own tests own that number.
+USER node
+
+# Run the room-sync runtime contract check as the unprivileged runtime user.
 RUN test -f dist/scripts/rooms-sync.js \
  && node -e "const m=require('@campus/map');const{catalog,problems}=m.loadCanonical();if(problems.length)throw new Error('catalogue invalid: '+problems.join('; '));if(!catalog.rooms.length)throw new Error('catalogue loaded but carries no rooms — the deployed copy is manifest-only');console.log('rooms-sync runtime contract ok: '+catalog.rooms.length+' rooms, mapVersion '+catalog.mapVersion)"
-
-USER node
 
 EXPOSE 1337
 

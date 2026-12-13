@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -42,6 +42,32 @@ class CommunityCatalogRepository {
       _locations(),
       _categories('de'),
       _categories('en'),
+    ).wait;
+    return _combine(locations, german, english);
+  }
+
+  /// The vocabulary for a new group: the locations are required, the
+  /// categories are not. A Campus API that does not serve the categories
+  /// (yet) must not block creating a group — the form then simply offers no
+  /// categories. Editing an existing group keeps using [vocabulary]: it must
+  /// not drop category tags it cannot recognise.
+  Future<CommunityVocabulary> creationVocabulary() async {
+    Future<List<_Category>> orEmpty(Future<List<_Category>> load) async {
+      try {
+        return await load;
+      } catch (_) {
+        return <_Category>[];
+      }
+    }
+
+    final (
+      List<CampusLocation> locations,
+      List<_Category> german,
+      List<_Category> english,
+    ) = await (
+      _locations(),
+      orEmpty(_categories('de')),
+      orEmpty(_categories('en')),
     ).wait;
     return _combine(locations, german, english);
   }

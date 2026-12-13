@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/mail/data/enough_mail_gateway.dart';
@@ -442,6 +442,51 @@ void main() {
         (String c) => c.contains('UID SEARCH'),
       );
       expect(searchCommand, contains(r'TEXT "a \"quote\" and a \\backslash"'));
+    });
+
+    test('strips CR/LF/NUL/controls and continuation-literal markers to block '
+        'IMAP command injection and caps length', () async {
+      final EnoughMailGateway gateway = await gatewayFor(
+        fakeSearchHits(const <int>[]),
+        fakeFetchHandler(const <int, FakeImapMessage>{}),
+      );
+
+      await gateway.searchMessages(
+        _credentials,
+        mailboxPath: kInboxPath,
+        query: 'hello\r\nA99 LOGOUT\x00{5}\nworld\u2028test',
+      );
+
+      final List<String> searchCommands = server.receivedCommands
+          .where((String c) => c.contains('UID SEARCH'))
+          .toList();
+      expect(searchCommands, hasLength(1));
+      expect(searchCommands.single, isNot(contains('\r')));
+      expect(searchCommands.single, isNot(contains('\n')));
+      expect(searchCommands.single, isNot(contains('\x00')));
+      expect(
+        server.receivedCommands.where((String c) => c.startsWith('A99')),
+        isEmpty,
+      );
+
+      final List<MailMessageHeader> blankAfterStrip = await gateway
+          .searchMessages(
+            _credentials,
+            mailboxPath: kInboxPath,
+            query: '\r\n\x00\x1f',
+          );
+      expect(blankAfterStrip, isEmpty);
+
+      final String huge = 'x' * 600;
+      await gateway.searchMessages(
+        _credentials,
+        mailboxPath: kInboxPath,
+        query: huge,
+      );
+      final String lastSearch = server.receivedCommands.lastWhere(
+        (String c) => c.contains('UID SEARCH'),
+      );
+      expect(lastSearch.length, lessThan(320));
     });
 
     test('returns an empty list, not an error, when nothing matches', () async {

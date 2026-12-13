@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 /// Guards the product decision that every screen remains capturable.
@@ -8,11 +8,12 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-List<File> _productionDartFiles() => Directory('lib')
-    .listSync(recursive: true)
-    .whereType<File>()
-    .where((File file) => file.path.endsWith('.dart'))
-    .toList(growable: false);
+List<File> _productionDartFiles() =>
+    Directory('lib')
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where((File file) => file.path.endsWith('.dart'))
+        .toList(growable: false);
 
 List<File> _sourceFiles(String path, Set<String> extensions) => Directory(path)
     .listSync(recursive: true)
@@ -67,9 +68,8 @@ void main() {
   });
 
   test('iOS never installs a capture or app-switcher cover', () {
-    final String project = File(
-      'ios/Runner.xcodeproj/project.pbxproj',
-    ).readAsStringSync();
+    final String project = File('ios/Runner.xcodeproj/project.pbxproj')
+        .readAsStringSync();
     final List<String> offenders = <String>[];
     for (final File file in _sourceFiles('ios/Runner', <String>{
       '.swift',
@@ -82,6 +82,10 @@ void main() {
         'capturedDidChangeNotification',
         'isCaptured',
         'userDidTakeScreenshotNotification',
+        // A cover over the app-switcher preview is a view laid over the
+        // window while the scene is inactive, in practice a blur.
+        'UIVisualEffectView',
+        'UIBlurEffect',
       ]) {
         if (source.contains(marker)) offenders.add('${file.path}: $marker');
       }

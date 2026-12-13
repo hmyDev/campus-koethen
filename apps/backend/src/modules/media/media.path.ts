@@ -96,6 +96,24 @@ export function normaliseMediaPath(value: unknown): string | null {
 }
 
 /**
+ * Strict validation for an incoming HTTP `:filename` route segment.
+ *
+ * Unlike {@link normaliseMediaPath} (which tolerates surrounding whitespace on
+ * Strapi DTO fields), incoming URL segments are never trimmed: accepting
+ * `/v1/media/uploads/photo.jpg%20` would mint distinct edge-cache keys for the
+ * same asset and bypass proxy cache locks.
+ */
+export function normaliseRequestedMediaFilename(filename: unknown): string | null {
+  if (typeof filename !== 'string' || filename.length === 0 || filename.length > 512) {
+    return null;
+  }
+  if (!SAFE_SEGMENT.test(filename) || filename === '.' || filename === '..') {
+    return null;
+  }
+  return `${UPLOAD_PREFIX}${filename}`;
+}
+
+/**
  * The public URL this API publishes for a media file.
  *
  * Always relative: the client resolves it against the Campus API it is already
@@ -120,6 +138,38 @@ export function publicMediaUrl(value: unknown): string | null {
  */
 const ALLOWED_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif']);
 
+const ALLOWED_ATTACHMENT_TYPES = new Set([
+  ...ALLOWED_TYPES,
+  'application/pdf',
+  'text/plain',
+  'text/calendar',
+  'text/csv',
+  'application/zip',
+  'application/msword',
+  'application/vnd.ms-excel',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.oasis.opendocument.text',
+  'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.oasis.opendocument.presentation',
+]);
+
+function bareMediaType(value: string | null | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+  const type = value.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return type.length > 0 ? type : null;
+}
+
+/** Canonical bare allowlisted raster MIME type, or `null` when refused. */
+export function canonicalMediaType(value: string | null | undefined): string | null {
+  const type = bareMediaType(value);
+  return type !== null && ALLOWED_TYPES.has(type) ? type : null;
+}
+
 /**
  * Whether an upstream content type may be forwarded.
  *
@@ -128,33 +178,59 @@ const ALLOWED_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/g
  * file proxy for anything an editor ever put into the media library.
  */
 export function isAllowedMediaType(value: string | null | undefined): boolean {
-  if (!value) {
-    return false;
-  }
-  const type = value.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-  return ALLOWED_TYPES.has(type);
+  return canonicalMediaType(value) !== null;
+}
+
+/** Canonical bare allowlisted attachment MIME type, or `null` when refused. */
+export function canonicalAttachmentType(value: string | null | undefined): string | null {
+  const type = bareMediaType(value);
+  return type !== null && ALLOWED_ATTACHMENT_TYPES.has(type) ? type : null;
 }
 
 /** Downloads only: active documents are never served inline on the API origin. */
 export function isAllowedAttachmentType(value: string | null): boolean {
-  const type = value?.split(';', 1)[0]?.trim().toLowerCase();
-  return (
-    isAllowedMediaType(value) ||
-    new Set([
-      'application/pdf',
-      'text/plain',
-      'text/calendar',
-      'text/csv',
-      'application/zip',
-      'application/msword',
-      'application/vnd.ms-excel',
-      'application/vnd.ms-powerpoint',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-      'application/vnd.oasis.opendocument.text',
-      'application/vnd.oasis.opendocument.spreadsheet',
-      'application/vnd.oasis.opendocument.presentation',
-    ]).has(type ?? '')
-  );
+  return canonicalAttachmentType(value) !== null;
+}
+
+const ALLOWED_MEDIA_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.jpe',
+  '.webp',
+  '.gif',
+  '.avif',
+]);
+
+const ALLOWED_ATTACHMENT_EXTENSIONS = new Set([
+  ...ALLOWED_MEDIA_EXTENSIONS,
+  '.pdf',
+  '.txt',
+  '.ics',
+  '.csv',
+  '.zip',
+  '.doc',
+  '.xls',
+  '.ppt',
+  '.docx',
+  '.xlsx',
+  '.pptx',
+  '.odt',
+  '.ods',
+  '.odp',
+]);
+
+/**
+ * Fallback media-type guard for upstream `304 Not Modified` responses that omit
+ * `Content-Type` (RFC 9110 §15.4.5): prevents a cached attachment ETag (e.g. a
+ * PDF) or disallowed upload (e.g. an SVG) from revalidating via the inline
+ * image endpoint.
+ */
+export function hasAllowedMediaExtension(path: string, attachment: boolean): boolean {
+  const dot = path.lastIndexOf('.');
+  if (dot < 0) {
+    return false;
+  }
+  const ext = path.slice(dot).toLowerCase();
+  return attachment ? ALLOWED_ATTACHMENT_EXTENSIONS.has(ext) : ALLOWED_MEDIA_EXTENSIONS.has(ext);
 }

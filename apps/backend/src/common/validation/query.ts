@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ApiError } from '../errors/api-error';
 import { Locale } from '../locale/locale';
 import { addCalendarDays, campusToday } from '../time/campus-date';
-import { asString } from '../util/coerce';
+import { isSlug } from './slug';
 
 /**
  * Query parsing helpers.
@@ -33,9 +33,22 @@ export function parseWith<T>(schema: z.ZodType<T>, value: unknown, locale: Local
   return result.data;
 }
 
+function positiveIntParam(max: number, fallback: number) {
+  return z
+    .union([
+      z.number(),
+      z
+        .string()
+        .regex(/^\d+$/, 'must be a positive integer')
+        .transform((value) => Number.parseInt(value, 10)),
+    ])
+    .pipe(z.number().int().min(1).max(max))
+    .default(fallback);
+}
+
 export const paginationSchema = z.object({
-  page: z.coerce.number().int().min(1).max(MAX_PAGE).default(1),
-  pageSize: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),
+  page: positiveIntParam(MAX_PAGE, 1),
+  pageSize: positiveIntParam(MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE),
 });
 
 /**
@@ -46,13 +59,43 @@ export const paginationSchema = z.object({
  * a list serve a catalogue an editor maintains by hand — a request naming more
  * channels or tags than exist is not a real one, and answering it with a clear
  * 400 is cheaper for everyone than forwarding it (AGENTS.md §7).
+ *
+ * The count follows the size of those catalogues: three locations bring the
+ * channel catalogue to about 300 entries, and the app sends the selection
+ * whenever it is not the whole catalogue, so any smaller bound fails the feed
+ * once the catalogue outgrows it.
+ *
+ * The byte limit bounds the request line as a whole: 300 slugs of the longest
+ * length the CMS allows (80) plus their commas. The edge (nginx
+ * `large_client_header_buffers`), this server and Strapi accept request heads
+ * of that size; see `MAX_REQUEST_HEAD_BYTES`.
  */
-export const MAX_FILTER_VALUES = 25;
+export const MAX_FILTER_VALUES = 300;
 export const MAX_FILTER_VALUE_LENGTH = 100;
+export const MAX_FILTER_LIST_BYTES = 24 * 1024;
 
-/** Splits a CSV filter and enforces {@link MAX_FILTER_VALUES}. */
+/** Splits a CSV filter and enforces {@link MAX_FILTER_LIST_BYTES} and {@link MAX_FILTER_VALUES}. */
 function parseFilterList(raw: unknown, name: string, locale: Locale): string[] {
-  const value = Array.isArray(raw) ? raw.join(',') : asString(raw);
+  let value: string;
+  if (typeof raw === 'string') {
+    value = raw;
+  } else if (Array.isArray(raw)) {
+    if (!raw.every((item): item is string => typeof item === 'string')) {
+      throw new ApiError('VALIDATION_FAILED', locale, [
+        `${name}: expected a string or list of strings`,
+      ]);
+    }
+    value = raw.join(',');
+  } else {
+    throw new ApiError('VALIDATION_FAILED', locale, [
+      `${name}: expected a string or list of strings`,
+    ]);
+  }
+  if (Buffer.byteLength(value, 'utf8') > MAX_FILTER_LIST_BYTES) {
+    throw new ApiError('VALIDATION_FAILED', locale, [
+      `${name}: the list must not exceed ${MAX_FILTER_LIST_BYTES} bytes`,
+    ]);
+  }
   const entries = value
     .split(',')
     .map((entry) => entry.trim())
@@ -64,14 +107,23 @@ function parseFilterList(raw: unknown, name: string, locale: Locale): string[] {
       `${name}: at most ${MAX_FILTER_VALUES} values are allowed`,
     ]);
   }
+  const unique: string[] = [];
+  const seen = new Set<string>();
   for (const entry of entries) {
     if (entry.length > MAX_FILTER_VALUE_LENGTH) {
       throw new ApiError('VALIDATION_FAILED', locale, [
         `${name}: a value must not exceed ${MAX_FILTER_VALUE_LENGTH} characters`,
       ]);
     }
+    if (!isSlug(entry, MAX_FILTER_VALUE_LENGTH)) {
+      throw new ApiError('VALIDATION_FAILED', locale, [`${name}: invalid slug`]);
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      unique.push(entry);
+    }
   }
-  return entries;
+  return unique;
 }
 
 /**
@@ -125,7 +177,14 @@ export function parseTags(
  * `2025-02-29` as 2025-03-01. Only the round trip back to the same string
  * proves the input names a real day.
  */
+const MIN_ISO_YEAR = 1970;
+const MAX_ISO_YEAR = 2100;
+
 export function parseIsoDayUtc(value: string): number {
+  const year = Number.parseInt(value.slice(0, 4), 10);
+  if (!Number.isInteger(year) || year < MIN_ISO_YEAR || year > MAX_ISO_YEAR) {
+    return Number.NaN;
+  }
   const parsed = Date.parse(`${value}T00:00:00.000Z`);
   if (Number.isNaN(parsed)) {
     return Number.NaN;

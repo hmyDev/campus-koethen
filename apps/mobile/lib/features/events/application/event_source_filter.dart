@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -92,6 +92,10 @@ abstract final class EventSourceFilterRules {
   /// key (never seen before) is added to the selection; an option the reader
   /// deliberately deselected stays off no matter what else appears.
   ///
+  /// A selected key that is missing from [options] stays selected: a
+  /// calendar or channel that is away for a while comes back as the reader
+  /// left it. Display and queries go through [effectiveSelection].
+  ///
   /// An empty [options] list leaves the state untouched — a temporarily
   /// empty catalogue must never wipe the user's preferences.
   static EventSourceFilterState reconcile(
@@ -101,9 +105,6 @@ abstract final class EventSourceFilterRules {
     if (options.isEmpty) return current;
 
     final bool isFirstUse = current.seenKeys.isEmpty;
-    final Set<String> available = options
-        .map((EventSourceOption o) => o.key)
-        .toSet();
 
     final Set<String> seen = <String>{...current.seenKeys};
     final Set<String> selected = <String>{...current.selectedKeys};
@@ -112,7 +113,6 @@ abstract final class EventSourceFilterRules {
       final bool firstAppearance = seen.add(option.key);
       if (isFirstUse || firstAppearance) selected.add(option.key);
     }
-    selected.retainAll(available);
 
     return EventSourceFilterState(seenKeys: seen, selectedKeys: selected);
   }

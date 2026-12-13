@@ -1,10 +1,10 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/links/linkified_text.dart';
 import 'package:campus_koethen/core/links/safe_link_launcher.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -242,6 +242,82 @@ void main() {
       await tester.tap(find.byType(TextButton));
       await tester.pumpAndSettle();
       expect(_recognizerCount(tester), 0);
+    });
+
+    testWidgets('a text of tens of thousands of links makes only the first '
+        'few hundred tappable', (WidgetTester tester) async {
+      // A mail body is any sender's text: one recognizer and one span per
+      // link froze the message view for seconds.
+      final String text = <String>[
+        for (int i = 0; i < 20000; i++) 'https://example.test/$i',
+      ].join(' ');
+      final Stopwatch watch = Stopwatch()..start();
+      await pumpScreen(tester, Scaffold(body: LinkifiedText(text)));
+
+      expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+      expect(_recognizerCount(tester), maxLinkifiedLinks);
+      expect(_plainText(tester), text, reason: 'the rest stays as text');
+    });
+
+    testWidgets('tens of thousands of candidates that are no link are not '
+        'all tried', (WidgetTester tester) async {
+      // `https://[` looks like a link to the pattern, and refusing it costs
+      // an exception each time: a mebibyte of them took seconds.
+      final String text = 'https://[ ' * 105000;
+      final Stopwatch watch = Stopwatch()..start();
+      await pumpScreen(tester, Scaffold(body: LinkifiedText(text)));
+
+      expect(watch.elapsed, lessThan(const Duration(milliseconds: 1500)));
+      expect(_recognizerCount(tester), 0);
+    });
+
+    for (final (String name, String unit) in <(String, String)>[
+      ('letters', 'A'),
+      ('letters joined by word joiners', 'a\u2060'),
+    ]) {
+      testWidgets('half a million characters of $name with no place to '
+          'break are laid out at once', (WidgetTester tester) async {
+        // The line breaker searches an unbreakable run again for every line
+        // it cuts from it: time grows with the square of the run.
+        final String text = unit * (512 * 1024 ~/ unit.length);
+        final Stopwatch watch = Stopwatch()..start();
+        await pumpScreen(tester, Scaffold(body: LinkifiedText(text)));
+
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+        expect(
+          _plainText(tester).replaceAll('\u200b', ''),
+          text,
+          reason: 'only invisible break opportunities are added',
+        );
+      });
+    }
+
+    testWidgets('a very long link opens its whole target', (
+      WidgetTester tester,
+    ) async {
+      final _FakeLauncher launcher = _FakeLauncher();
+      final String link = 'https://example.test/${'a' * 3000}';
+      await pumpScreen(
+        tester,
+        Scaffold(body: LinkifiedText('Siehe $link')),
+        overrides: <Override>[linkLauncherProvider.overrideWithValue(launcher)],
+      );
+      await tester.pumpAndSettle();
+
+      final SelectableText widget = tester.widget<SelectableText>(
+        find.byType(SelectableText),
+      );
+      TapGestureRecognizer? recognizer;
+      widget.textSpan!.visitChildren((InlineSpan span) {
+        if (span is TextSpan && span.recognizer is TapGestureRecognizer) {
+          recognizer = span.recognizer! as TapGestureRecognizer;
+        }
+        return true;
+      });
+      recognizer!.onTap!();
+      await tester.pumpAndSettle();
+
+      expect(launcher.opened, <String>[link]);
     });
   });
 }

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/grades/domain/grade.dart';
@@ -82,11 +82,8 @@ void main() {
       );
 
       expect(
-        orderGradesForDisplay(<GradeEntry>[
-          undated,
-          older,
-          newer,
-        ]).map((GradeEntry e) => e.title),
+        orderGradesForDisplay(<GradeEntry>[undated, older, newer])
+            .map((GradeEntry e) => e.title),
         <String>['Neuer', 'Aelter', 'Ohne Datum'],
       );
     });

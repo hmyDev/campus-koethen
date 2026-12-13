@@ -1,12 +1,15 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/security/app_secure_storage.dart';
 import '../data/enough_mail_gateway.dart';
+import '../data/ews_session.dart';
 import '../data/exchange_directory_gateway.dart';
 import '../data/mail_cache.dart';
 import '../data/mail_local_data_coordinator.dart';
+import '../data/mail_login_rejection_marker.dart';
 import '../data/secure_mail_credential_store.dart';
 import '../domain/hsa_mail_profile.dart';
 import '../domain/mail_cache_store.dart';
@@ -22,14 +25,30 @@ final Provider<HsaMailProfile> hsaMailProfileProvider =
 final Provider<MailCredentialStore> mailCredentialStoreProvider =
     Provider<MailCredentialStore>((Ref ref) => SecureMailCredentialStore());
 
+/// The background check's memory of a rejected password, shared with the
+/// foreground so a successful sync lifts it.
+final Provider<MailLoginRejectionMarker> mailLoginRejectionMarkerProvider =
+    Provider<MailLoginRejectionMarker>(
+      (Ref ref) => MailLoginRejectionMarker(appSecureStorage()),
+    );
+
 /// The mail gateway (enough_mail behind an interface). Overridden in tests.
 final Provider<MailGateway> mailGatewayProvider = Provider<MailGateway>(
   (Ref ref) => EnoughMailGateway(ref.watch(hsaMailProfileProvider)),
 );
 
+/// One for the app: every EWS request waits for the one before, and a
+/// password Exchange refused is not sent again at once (see [EwsSession]).
+final Provider<EwsSession> ewsSessionProvider = Provider<EwsSession>(
+  (Ref ref) => EwsSession(),
+);
+
 final Provider<MailDirectoryGateway> mailDirectoryGatewayProvider =
     Provider<MailDirectoryGateway>(
-      (Ref ref) => ExchangeDirectoryGateway(ref.watch(hsaMailProfileProvider)),
+      (Ref ref) => ExchangeDirectoryGateway(
+        ref.watch(hsaMailProfileProvider),
+        session: ref.watch(ewsSessionProvider),
+      ),
     );
 
 /// Last-resort UI boundary for a sign-in verification.

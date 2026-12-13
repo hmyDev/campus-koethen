@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,6 +14,12 @@ import 'community_providers.dart';
 /// the instance has no such app. Held in memory only, never cached: the
 /// status lives on the account at the instance (AGENTS.md § 2).
 class TalkOwnStatusController extends AsyncNotifier<TalkUserStatus?> {
+  /// Forgets the status before another Talk session begins, see
+  /// `TalkAccountController`.
+  void forgetSession() {
+    state = const AsyncData<TalkUserStatus?>(null);
+  }
+
   @override
   Future<TalkUserStatus?> build() async {
     ref.watch(talkSessionGenerationProvider);
@@ -40,9 +46,9 @@ class TalkOwnStatusController extends AsyncNotifier<TalkUserStatus?> {
     TalkPredefinedStatus? match = chosen?.id == id ? chosen : null;
     if (match == null) {
       try {
-        match = (await ref.read(
-          talkPredefinedStatusesProvider.future,
-        )).where((TalkPredefinedStatus p) => p.id == id).firstOrNull;
+        match = (await ref.read(talkPredefinedStatusesProvider.future))
+            .where((TalkPredefinedStatus p) => p.id == id)
+            .firstOrNull;
       } catch (_) {
         // Without the list the state is still right; only the emoji lacks.
       }
@@ -63,15 +69,23 @@ class TalkOwnStatusController extends AsyncNotifier<TalkUserStatus?> {
   /// elsewhere, in the browser or by a calendar. Quiet on failure.
   Future<void> refresh() async {
     if (state.value == null) return;
+    final int generation = ref.read(talkSessionGenerationProvider);
     try {
       final TalkUserStatus next = await _complete(
         await _run((api, c) => api.ownStatus(c)),
       );
-      if (ref.mounted) state = AsyncData<TalkUserStatus?>(next);
+      if (_current(generation)) state = AsyncData<TalkUserStatus?>(next);
     } catch (_) {
       // The last known status stays.
     }
   }
+
+  /// Whether an answer begun in [generation] may still be shown. The answer
+  /// waits for the ready-made messages after the call returned, and another
+  /// Talk session may begin meanwhile; it would show the previous account's
+  /// status.
+  bool _current(int generation) =>
+      ref.mounted && ref.read(talkSessionGenerationProvider) == generation;
 
   Future<T> _run<T>(
     Future<T> Function(TalkApi api, NextcloudCredential credential) call,
@@ -84,11 +98,12 @@ class TalkOwnStatusController extends AsyncNotifier<TalkUserStatus?> {
     change, {
     TalkPredefinedStatus? chosen,
   }) async {
+    final int generation = ref.read(talkSessionGenerationProvider);
     final TalkUserStatus next = await _complete(
       await _run(change),
       chosen: chosen,
     );
-    state = AsyncData<TalkUserStatus?>(next);
+    if (_current(generation)) state = AsyncData<TalkUserStatus?>(next);
   }
 
   Future<void> setPresence(TalkPresence presence) =>
@@ -127,7 +142,9 @@ class TalkOwnStatusController extends AsyncNotifier<TalkUserStatus?> {
   );
 
   Future<void> clearMessage() async {
+    final int generation = ref.read(talkSessionGenerationProvider);
     await _run((api, c) => api.clearStatusMessage(c));
+    if (!_current(generation)) return;
     final TalkUserStatus? current = state.value;
     state = AsyncData<TalkUserStatus?>(
       TalkUserStatus(presence: current?.presence ?? TalkPresence.offline),

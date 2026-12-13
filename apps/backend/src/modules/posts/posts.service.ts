@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import { localizedPoll, pollPopulate } from './post-poll';
@@ -7,8 +7,10 @@ import { TtlCache } from '../../common/cache/ttl-cache';
 import { ApiError } from '../../common/errors/api-error';
 import { LocaleResolution } from '../../common/locale/locale';
 import { campusDayEnd, campusDayStart } from '../../common/time/campus-date';
+import { isSlug } from '../../common/validation/slug';
 import { LOCATION_POPULATE } from '../locations/location';
 import {
+  listAll,
   parseStrapiList,
   StrapiClient,
   StrapiListResponse,
@@ -19,6 +21,15 @@ import { ChannelDto, PostDetailDto, PostListItemDto, TagDto } from './posts.type
 import { asString } from '../../common/util/coerce';
 
 const CANONICAL_LOCALE = 'de';
+const CANONICAL_RESOLUTION: LocaleResolution = {
+  requestedLocale: CANONICAL_LOCALE,
+  resolvedLocale: CANONICAL_LOCALE,
+};
+/** Above this filter size, intersect against the cached active catalogue before querying Strapi. */
+const CATALOG_INTERSECT_THRESHOLD = 20;
+
+/** The post slug's `maxLength` in the CMS schema. */
+const MAX_POST_SLUG_LENGTH = 100;
 
 type Raw = Record<string, unknown>;
 
@@ -131,23 +142,35 @@ export class PostsService {
     droppedBlockTypes: string[];
   }>(POSTS_CACHE_TTL_MS);
 
+  // Short bounded negative cache for missing post slugs so repeated probes or
+  // engagement writes for nonexistent slugs do not amplify live Strapi reads.
+  private readonly missingPostCache = new TtlCache<true>(15_000, 128);
+
   constructor(private readonly strapi: StrapiClient) {}
 
   /**
    * Cache key for a list query.
    *
-   * Slugs are sorted because `?channels=a,b` and `?channels=b,a` ask Strapi the
-   * same `$in` question and must not occupy two entries. The `present` flag is
-   * part of the key on purpose: "no parameter" and "empty parameter" mean
-   * opposite things in this API.
+   * Slugs are deduplicated and sorted because `?channels=a,b` and `?channels=b,a`
+   * ask Strapi the same `$in` question and must not occupy two entries. JSON
+   * encoding keeps every list unambiguously separated.
    */
   private static listKey(parts: Array<string | number | boolean>, ...slugs: string[][]): string {
-    return [...parts, ...slugs.map((list) => [...list].sort().join(','))].join('|');
+    return JSON.stringify([parts, ...slugs.map((list) => [...new Set(list)].sort())]);
   }
 
   private async fetch(path: string, query: Record<string, unknown>): Promise<Raw[]> {
     try {
       return parseStrapiList(await this.strapi.get<unknown>(path, query)).data;
+    } catch (error) {
+      throw PostsService.toApiError(error);
+    }
+  }
+
+  /** The whole catalogue at [path], however many Strapi pages it spans. */
+  private async fetchAll(path: string, query: Record<string, unknown>): Promise<Raw[]> {
+    try {
+      return await listAll(this.strapi, path, query);
     } catch (error) {
       throw PostsService.toApiError(error);
     }
@@ -174,6 +197,39 @@ export class PostsService {
     return channels.length > 0
       ? { slug: { $in: channels }, ...ACTIVE_CHANNEL_FILTER }
       : ACTIVE_CHANNEL_FILTER;
+  }
+
+  /**
+   * Intersects large channel filter lists against the cached active catalogue.
+   * Drops nonexistent slugs before building a Strapi URL (stopping 431 URL
+   * explosion and fake-slug cache busting), and collapses a full-catalogue
+   * selection to `null` (all active channels).
+   */
+  private async intersectActiveChannels(channels: string[]): Promise<string[] | null> {
+    if (channels.length === 0) return null;
+    const cached = this.channelsCache.peek(CANONICAL_LOCALE);
+    if (!cached && channels.length <= CATALOG_INTERSECT_THRESHOLD) {
+      return channels;
+    }
+    const active = cached ?? (await this.getChannels(CANONICAL_RESOLUTION));
+    const activeSet = new Set(active.data.map((entry) => entry.slug));
+    const matched = channels.filter((slug) => activeSet.has(slug));
+    if (matched.length > 0 && matched.length === activeSet.size) {
+      return null;
+    }
+    return matched;
+  }
+
+  private async intersectActiveTags(tags: string[]): Promise<string[] | null> {
+    if (tags.length === 0) return null;
+    const cached = this.tagsCache.peek(CANONICAL_LOCALE);
+    if (!cached && tags.length <= CATALOG_INTERSECT_THRESHOLD) {
+      return tags;
+    }
+    const active = cached ?? (await this.getTags(CANONICAL_RESOLUTION));
+    const activeSet = new Set(active.data.map((entry) => entry.slug));
+    const matched = tags.filter((slug) => activeSet.has(slug));
+    return matched;
   }
 
   private static toApiError(error: unknown): ApiError {
@@ -213,14 +269,13 @@ export class PostsService {
       filters: { isActive: { $eq: true } },
       sort: ['sortOrder:asc', 'name:asc'],
       populate: { publicCalendar: { fields: ['slug'] }, location: LOCATION_POPULATE },
-      pagination: { pageSize: 100 },
     };
 
     const needsTranslation = locale.resolvedLocale !== CANONICAL_LOCALE;
     const [canonical, translatedRaw] = await Promise.all([
-      this.fetch('/api/channels', { ...baseQuery, locale: CANONICAL_LOCALE }),
+      this.fetchAll('/api/channels', { ...baseQuery, locale: CANONICAL_LOCALE }),
       needsTranslation
-        ? this.fetch('/api/channels', { ...baseQuery, locale: locale.resolvedLocale })
+        ? this.fetchAll('/api/channels', { ...baseQuery, locale: locale.resolvedLocale })
         : Promise.resolve<Raw[]>([]),
     ]);
 
@@ -277,7 +332,6 @@ export class PostsService {
     const baseQuery = {
       filters: { isActive: { $eq: true } },
       sort: ['name:asc', 'slug:asc'],
-      pagination: { pageSize: 100 },
     };
 
     // The translated catalogue does not depend on the canonical one, so waiting
@@ -285,9 +339,9 @@ export class PostsService {
     // getChannels() right above already does it this way.
     const needsTranslation = locale.resolvedLocale !== CANONICAL_LOCALE;
     const [canonical, translatedRaw] = await Promise.all([
-      this.fetch('/api/tags', { ...baseQuery, locale: CANONICAL_LOCALE }),
+      this.fetchAll('/api/tags', { ...baseQuery, locale: CANONICAL_LOCALE }),
       needsTranslation
-        ? this.fetch('/api/tags', { ...baseQuery, locale: locale.resolvedLocale })
+        ? this.fetchAll('/api/tags', { ...baseQuery, locale: locale.resolvedLocale })
         : Promise.resolve<Raw[]>([]),
     ]);
 
@@ -354,14 +408,28 @@ export class PostsService {
       };
     }
 
+    const effectiveChannels = await this.intersectActiveChannels(query.channels);
+    const effectiveTags = await this.intersectActiveTags(query.tags);
+    if (
+      (query.channels.length > 0 && effectiveChannels !== null && effectiveChannels.length === 0) ||
+      (query.tags.length > 0 && effectiveTags !== null && effectiveTags.length === 0)
+    ) {
+      return {
+        data: [],
+        pagination: { page: query.page, pageSize: query.pageSize, total: 0, totalPages: 0 },
+        translationFallback: false,
+        droppedBlockTypes: [],
+      };
+    }
+
     const filters: Record<string, unknown> = {
       $and: validityFilter(new Date().toISOString()),
     };
 
-    filters['channels'] = PostsService.channelFilter(query.channels);
+    filters['channels'] = PostsService.channelFilter(effectiveChannels ?? []);
 
-    if (query.tags.length > 0) {
-      filters['tag'] = { slug: { $in: query.tags }, isActive: { $eq: true } };
+    if (effectiveTags !== null && effectiveTags.length > 0) {
+      filters['tag'] = { slug: { $in: effectiveTags }, isActive: { $eq: true } };
     }
 
     const baseQuery = {
@@ -483,6 +551,16 @@ export class PostsService {
       };
     }
 
+    const effectiveChannels = await this.intersectActiveChannels(query.channels);
+    if (query.channels.length > 0 && effectiveChannels !== null && effectiveChannels.length === 0) {
+      return {
+        data: [],
+        pagination: { page: query.page, pageSize: query.pageSize, total: 0, totalPages: 0 },
+        translationFallback: false,
+        droppedBlockTypes: [],
+      };
+    }
+
     // `from` and `to` are Europe/Berlin days, not UTC days.
     const fromDate = campusDayStart(query.from).toISOString();
     const toDate = campusDayEnd(query.to).toISOString();
@@ -501,7 +579,7 @@ export class PostsService {
       ],
     };
 
-    filters['channels'] = PostsService.channelFilter(query.channels);
+    filters['channels'] = PostsService.channelFilter(effectiveChannels ?? []);
 
     const baseQuery = {
       filters,
@@ -589,8 +667,21 @@ export class PostsService {
     translationFallback: boolean;
     droppedBlockTypes: string[];
   }> {
+    if (!isSlug(slug, MAX_POST_SLUG_LENGTH)) {
+      throw new ApiError('POST_NOT_FOUND', locale.resolvedLocale);
+    }
     const key = `${locale.resolvedLocale}:${slug}`;
-    return this.postDetailCache.getOrSet(key, () => this.fetchPostBySlug(locale, slug));
+    if (this.missingPostCache.has(key)) {
+      throw new ApiError('POST_NOT_FOUND', locale.resolvedLocale);
+    }
+    try {
+      return await this.postDetailCache.getOrSet(key, () => this.fetchPostBySlug(locale, slug));
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'POST_NOT_FOUND') {
+        this.missingPostCache.set(key, true);
+      }
+      throw error;
+    }
   }
 
   private async fetchPostBySlug(
@@ -611,7 +702,8 @@ export class PostsService {
 
     // Same visibility rules as the feed: a slug alone must not reach a post
     // under embargo, a withdrawn one, or one whose channels are all switched
-    // off. Validity and channels are not localised, so both reads share them.
+    // off. Visibility is enforced on the canonical `de` read; the translated
+    // overlay is fetched by slug only because Strapi 5 relations are locale-scoped.
     const filters = {
       slug: { $eq: slug },
       channels: ACTIVE_CHANNEL_FILTER,
@@ -628,7 +720,7 @@ export class PostsService {
       }),
       needsTranslation
         ? this.fetch('/api/posts', {
-            filters,
+            filters: { slug: { $eq: slug } },
             populate,
             pagination: { pageSize: 1 },
             locale: locale.resolvedLocale,

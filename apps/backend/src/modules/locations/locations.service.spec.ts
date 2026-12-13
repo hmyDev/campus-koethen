@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import { ApiError } from '../../common/errors/api-error';
@@ -46,6 +46,32 @@ describe('LocationsService', () => {
     }));
 
     expect(await locations.list()).toEqual([{ slug: 'demo-a', name: 'Demo A' }]);
+  });
+
+  it('reports a response that is not a list as an upstream error, not as no locations', async () => {
+    // Served as an empty success, it was cached by the app over the last good
+    // list, and the group forms lost their location choices (AGENTS.md §4).
+    for (const body of [{}, { data: null }, { data: { id: 1 } }, null]) {
+      const { service: locations } = service(() => body);
+      await expect(locations.list()).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
+    }
+  });
+
+  it('reports a list in which no entry is usable as an upstream error', async () => {
+    // Entries came back, so locations exist: a list that maps to nothing is a
+    // broken answer (a changed schema, say), and served as an empty success
+    // it would replace the app's last good list just the same.
+    const { service: locations } = service(() => ({
+      data: [location('Kaputt', 'Kaputt'), 'not an object', { id: 3 }],
+    }));
+
+    await expect(locations.list()).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
+  });
+
+  it('serves an empty list when the CMS has no active location', async () => {
+    const { service: locations } = service(() => ({ data: [] }));
+
+    expect(await locations.list()).toEqual([]);
   });
 
   it('serves a repeat request from the cache', async () => {

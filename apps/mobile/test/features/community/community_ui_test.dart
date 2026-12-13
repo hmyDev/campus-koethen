@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -14,6 +14,8 @@ import 'package:campus_koethen/core/theme/appearance_preferences.dart';
 import 'package:campus_koethen/features/community/application/chat_appearance_controller.dart';
 import 'package:campus_koethen/features/community/domain/chat_look.dart';
 import 'package:campus_koethen/features/community/presentation/chat_glass.dart';
+import 'package:campus_koethen/features/community/presentation/chat_camera_screen.dart';
+import 'package:campus_koethen/features/community/presentation/chat_message_hits.dart';
 import 'package:campus_koethen/core/prefs/key_value_store.dart';
 import 'package:campus_koethen/core/prefs/preference_keys.dart';
 import 'package:campus_koethen/features/community/application/community_controllers.dart';
@@ -37,25 +39,28 @@ import 'package:campus_koethen/features/community/presentation/community_moderat
 import 'package:campus_koethen/features/community/presentation/community_screen.dart';
 import 'package:campus_koethen/features/community/presentation/community_widgets.dart';
 import 'package:campus_koethen/features/community/presentation/chat_archive_screen.dart';
+import 'package:campus_koethen/features/community/presentation/chat_new_sheet.dart';
+import 'package:campus_koethen/core/images/bounded_image.dart';
 import 'package:campus_koethen/features/community/presentation/chat_list_view.dart';
 import 'package:campus_koethen/app/app_routes.dart';
 import 'package:campus_koethen/features/community/presentation/talk_chat_screen.dart';
 import 'package:campus_koethen/features/requests/application/requests_providers.dart';
-import 'package:campus_koethen/features/requests/data/attachment_picker.dart';
 import 'package:campus_koethen/features/requests/domain/feedback_area.dart';
 import 'package:campus_koethen/features/requests/domain/gremio_origin.dart';
 import 'package:campus_koethen/features/requests/presentation/feedback_form_screen.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show SemanticsNode;
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph, SemanticsNode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:campus_koethen/features/campusmap/application/campus_map_providers.dart';
 import 'package:campus_koethen/features/campusmap/domain/room.dart';
 import 'package:campus_koethen/features/campusmap/domain/room_mention.dart';
+import 'package:image_picker/image_picker.dart' show XFile;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../support/crafted_images.dart';
 import '../../support/fake_gremio.dart';
 import '../../support/fake_http_adapter.dart';
 import '../../support/fake_nextcloud.dart';
@@ -186,6 +191,7 @@ void main() {
     talkApiProvider.overrideWithValue(api),
     groupPicturePickerProvider.overrideWithValue(picker),
     talkAttachmentPickerProvider.overrideWithValue(attachments),
+    chatCameraOpenerProvider.overrideWithValue(attachments.openCamera),
     photoLocationToolProvider.overrideWithValue(location),
     voiceRecorderProvider.overrideWithValue(recorder),
     chatAudioPlayerProvider.overrideWithValue(() => audio),
@@ -377,6 +383,12 @@ void main() {
 
     testWidgets('the search narrows the list', (WidgetTester tester) async {
       await pumpChats(tester);
+      // iOS autocorrect turned "hallo" into "Hallo" and marked it with a
+      // light blue box; search terms and names are not corrected.
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).autocorrect,
+        isFalse,
+      );
       await tester.enterText(find.byType(TextField), 'anna');
       await tester.pumpAndSettle();
       expect(find.text('Demo Laufgruppe Bernburg'), findsNothing);
@@ -384,6 +396,57 @@ void main() {
       await tester.enterText(find.byType(TextField), 'nichts');
       await tester.pumpAndSettle();
       expect(find.text('Keine passenden Chats.'), findsOneWidget);
+    });
+
+    testWidgets('the search finds what was written in a chat and opens it '
+        'there', (WidgetTester tester) async {
+      // Messages are kept on the device, so their text can be searched too.
+      final InMemoryTalkLocalStore store = InMemoryTalkLocalStore()
+        ..messages['demober1'] = <TalkMessage>[
+          TalkMessage(
+            id: 7,
+            actorId: 'demo-other',
+            authorName: 'Demo Läuferin',
+            timestamp: DateTime.utc(2026, 12, 5, 10),
+            text: 'Treffpunkt morgen am Demo-Brunnen',
+          ),
+        ]
+        ..complete['demober1'] = true;
+      Object? opened;
+      final GoRouter router = GoRouter(
+        routes: <RouteBase>[
+          GoRoute(
+            path: '/',
+            builder: (BuildContext _, GoRouterState _) =>
+                const CommunityScreen(),
+          ),
+          GoRoute(
+            path: '/more/chats/chat/:token',
+            builder: (BuildContext _, GoRouterState state) {
+              opened = state.extra;
+              return Text('Demo-Chat ${state.pathParameters['token']}');
+            },
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await pumpScreen(
+        tester,
+        Router<Object>.withConfig(config: router),
+        overrides: overrides(store: store),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'brunnen');
+      await tester.pumpAndSettle();
+      expect(find.text('Keine passenden Chats.'), findsNothing);
+      expect(find.text('NACHRICHTEN'), findsOneWidget);
+      expect(find.textContaining('Demo Läuferin: '), findsOneWidget);
+
+      await tester.tap(find.textContaining('Demo Läuferin: '));
+      await tester.pumpAndSettle();
+      expect(find.text('Demo-Chat demober1'), findsOneWidget);
+      expect((opened as ChatOpenAt?)?.messageId, 7);
     });
 
     testWidgets('the filter shows only unread chats and says it is on', (
@@ -619,6 +682,12 @@ void main() {
       expect(find.text('Neuer Abschnitt'), findsNothing);
       await tester.tap(find.text('Chat mit Person starten'));
       await tester.pumpAndSettle();
+      // Names are not autocorrected: "finn" stays "finn", without the light
+      // blue box iOS draws over a word it is about to replace.
+      expect(
+        tester.widget<TextField>(find.byType(TextField).last).autocorrect,
+        isFalse,
+      );
       await tester.enterText(find.byType(TextField).last, 'Demo');
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
@@ -1051,6 +1120,150 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
+    for (final double scale in <double>[0.85, 1, 1.3]) {
+      testWidgets('the time keeps clear of a short message at text size '
+          '$scale', (WidgetTester tester) async {
+        // "Hallo12:19": the room kept for the time was scaled with the text
+        // size twice, once when measured and once more as part of the text.
+        api.chat = <TalkMessage>[
+          TalkMessage(
+            id: 1,
+            actorId: 'demo-other',
+            authorName: 'Demo Person',
+            timestamp: DateTime.utc(2026, 12, 5, 10),
+            text: 'Hallo',
+          ),
+        ];
+        await pumpScreen(
+          tester,
+          const TalkChatScreen(token: 'demober1'),
+          overrides: overrides(),
+          textScaler: TextScaler.linear(scale),
+        );
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump();
+
+        final Finder text = find.byWidgetPredicate(
+          (Widget w) =>
+              w is RichText && w.text.toPlainText().startsWith('Hallo'),
+        );
+        final RenderParagraph paragraph = tester.renderObject(text);
+        final Offset caret = paragraph.getOffsetForCaret(
+          const TextPosition(offset: 5),
+          Rect.zero,
+        );
+        final double textEnd = paragraph.localToGlobal(caret).dx;
+        final Finder footer = find.byWidgetPredicate(
+          (Widget w) => w.runtimeType.toString() == '_Footer',
+        );
+        expect(
+          tester.getTopLeft(footer).dx,
+          greaterThanOrEqualTo(textEnd + AppSpacing.xs),
+        );
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
+
+    testWidgets('messages do not show through the header', (
+      WidgetTester tester,
+    ) async {
+      // Photos scrolled under a see-through header and smeared their colours
+      // over the status bar and the chat name. The header is solid; only the
+      // composer stays frosted.
+      await pumpScreen(
+        tester,
+        const TalkChatScreen(token: 'demober1'),
+        overrides: overrides(),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      final List<ChatGlass> bars = tester
+          .widgetList<ChatGlass>(find.byType(ChatGlass))
+          .toList();
+      final ChatGlass header = bars.firstWhere(
+        (ChatGlass b) => b.edge == VerticalDirection.down,
+      );
+      expect(
+        find.descendant(
+          of: find.byWidget(header),
+          matching: find.byType(BackdropFilter),
+        ),
+        findsNothing,
+      );
+      final DecoratedBox box = tester.widget<DecoratedBox>(
+        find
+            .descendant(
+              of: find.byWidget(header),
+              matching: find.byType(DecoratedBox),
+            )
+            .first,
+      );
+      expect((box.decoration as BoxDecoration).color!.a, 1.0);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('the header spends no room above the chat name', (
+      WidgetTester tester,
+    ) async {
+      // Below the status bar the header was 72 dp: a band of nothing above
+      // the name. It is one touch row with a hairline of breathing room.
+      await pumpScreen(
+        tester,
+        const TalkChatScreen(token: 'demober1'),
+        overrides: overrides(),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      final Finder header = find.byWidgetPredicate(
+        (Widget w) => w is ChatGlass && w.edge == VerticalDirection.down,
+      );
+      expect(
+        tester.getSize(header).height,
+        lessThanOrEqualTo(AppSizes.minTouchTarget + 2 * AppSpacing.xs),
+      );
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('scrolling or tapping the messages puts the keyboard away', (
+      WidgetTester tester,
+    ) async {
+      // The keyboard stayed open in a chat with nothing to close it.
+      api.chat = <TalkMessage>[
+        for (int i = 1; i <= 30; i++)
+          TalkMessage(
+            id: i,
+            actorId: 'demo-other',
+            authorName: 'Demo Person',
+            timestamp: DateTime.utc(2026, 12, 5, 10, i),
+            text: 'Demo-Nachricht $i',
+          ),
+      ];
+      await pumpScreen(
+        tester,
+        const TalkChatScreen(token: 'demober1'),
+        overrides: overrides(),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      bool typing() => tester
+          .widget<EditableText>(find.byType(EditableText).last)
+          .focusNode
+          .hasFocus;
+
+      await tester.tap(find.byType(TextField).last);
+      await tester.pump();
+      expect(typing(), isTrue);
+      await tester.drag(find.byType(ListView).first, const Offset(0, 200));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(typing(), isFalse);
+
+      await tester.tap(find.byType(TextField).last);
+      await tester.pump();
+      expect(typing(), isTrue);
+      final Rect list = tester.getRect(find.byType(ListView).first);
+      await tester.tapAt(list.topLeft + const Offset(4, 80));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(typing(), isFalse);
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('the composer sits right above the navigation bar', (
       WidgetTester tester,
     ) async {
@@ -1173,6 +1386,46 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
+    testWidgets('a picture of a person or group is decoded at the size it is '
+        'shown, and refused when it is far larger than any', (
+      WidgetTester tester,
+    ) async {
+      // Anyone can set a group's picture: a 4 KB PNG declaring thousands of
+      // pixels square took 64 MB and more, held for every avatar in view.
+      api.own = <TalkRoom>[
+        ...api.own,
+        demoRoom('demodir1', 'Demo Person', type: TalkRoomType.oneToOne),
+      ];
+      api.avatars['demodir1'] = hugePng(4096, 4096);
+      await pumpScreen(
+        tester,
+        const TalkChatScreen(token: 'demodir1'),
+        overrides: overrides(),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      final Finder avatar = find.byType(TalkRoomAvatar);
+      final Finder initials = find.descendant(
+        of: avatar,
+        matching: find.text('DP'),
+      );
+      await decodeUntil(tester, initials);
+
+      expect(initials, findsOneWidget);
+      final ImageProvider picture = tester
+          .widget<Image>(
+            find.descendant(of: avatar, matching: find.byType(Image)),
+          )
+          .image;
+      expect(
+        picture,
+        isA<BoundedImage>()
+            .having((BoundedImage i) => i.maxPixels, 'maxPixels', 1 << 22)
+            .having((BoundedImage i) => i.inner, 'inner', isA<ResizeImage>()),
+      );
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('a shared photo shows inline and opens full screen', (
       WidgetTester tester,
     ) async {
@@ -1210,6 +1463,46 @@ void main() {
       expect(find.byType(DocumentViewerScreen), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       // The photo stays in memory for two minutes after it leaves the screen.
+      await tester.pump(const Duration(minutes: 3));
+    });
+
+    testWidgets('a photo too large to decode stays a file', (
+      WidgetTester tester,
+    ) async {
+      // Anyone in a group can share a PNG of a few kilobytes that declares
+      // 8000 × 8000 pixels: 256 MB once decoded, for every bubble showing it.
+      final Uint8List bomb = hugePng(8000, 8000);
+      api.chat = <TalkMessage>[
+        TalkMessage(
+          id: 7,
+          actorId: 'demo-other',
+          authorName: 'Demo Person',
+          timestamp: DateTime.utc(2026, 12, 5, 10),
+          text: 'IMG_20261205_100000.png',
+          file: TalkSharedFile(
+            name: 'IMG_20261205_100000.png',
+            path: '/Talk/IMG_20261205_100000.png',
+            mediaType: 'image/png',
+            sizeBytes: bomb.length,
+          ),
+        ),
+      ];
+      api.files['/Talk/IMG_20261205_100000.png'] = bomb;
+      await pumpScreen(
+        tester,
+        const TalkChatScreen(token: 'demober1'),
+        overrides: overrides(),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      final Finder file = find.widgetWithText(
+        OutlinedButton,
+        'IMG_20261205_100000.png',
+      );
+      await decodeUntil(tester, file);
+
+      expect(file, findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(minutes: 3));
     });
 
@@ -1325,7 +1618,7 @@ void main() {
       await tester.tap(find.byTooltip('Foto aufnehmen'));
       await tester.pump(const Duration(milliseconds: 500));
 
-      expect(attachments.asked, <String>['camera']);
+      expect(attachments.asked, <String>['camera', 'shot:demo-shot.jpg']);
       expect(find.text('IMG_20261205_100000.jpg'), findsOneWidget);
       expect(shared(), isEmpty);
       expect(find.byTooltip('Foto aufnehmen'), findsNothing);
@@ -1343,8 +1636,26 @@ void main() {
 
       await choose(tester, 'Kamera');
 
-      expect(attachments.asked, <String>['camera']);
+      expect(attachments.asked, <String>['camera', 'shot:demo-shot.jpg']);
       expect(find.text('IMG_20261205_100000.jpg'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('the camera leads to the gallery as well', (
+      WidgetTester tester,
+    ) async {
+      // As in other messengers: with the camera open, photos already taken
+      // are one tap away.
+      attachments
+        ..cameraResult = const ChatCameraGallery()
+        ..media = <TalkAttachment>[_demoAttachment('IMG_20261204_090000.jpg')];
+      await pumpChat(tester);
+
+      await tester.tap(find.byTooltip('Foto aufnehmen'));
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(attachments.asked, <String>['camera', 'media']);
+      expect(find.text('IMG_20261204_090000.jpg'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
 
@@ -2357,6 +2668,89 @@ void main() {
       );
       expect(find.text('Später'), findsOneWidget);
     });
+
+    // Search hits filled the sheet's fixed column past the room the keyboard
+    // left, and Flutter drew its yellow-and-black overflow tape over it.
+    for (final _KeyboardViewport viewport in _keyboardViewports) {
+      testWidgets('search hits never overflow the sheet: ${viewport.name}', (
+        WidgetTester tester,
+      ) async {
+        viewport.apply(tester);
+        api.users = _demoSearchHits;
+        await pumpScreen(
+          tester,
+          Scaffold(
+            body: Builder(
+              builder: (BuildContext context) => TextButton(
+                onPressed: () => showCommunityModeratorSheet(
+                  context,
+                  'demober1',
+                  created: 'Demo-Gruppe wurde erstellt.',
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+          overrides: overrides(),
+          textScaler: viewport.textScaler,
+        );
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Demo');
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        _expectAboveKeyboard(tester, viewport, find.byType(TextField));
+
+        // Every hit and the way out stay reachable by scrolling the sheet.
+        await tester.ensureVisible(find.text('Später'));
+        await tester.pumpAndSettle();
+        _expectAboveKeyboard(tester, viewport, find.text('Später'));
+        await tester.ensureVisible(find.text('Demo Person 6'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Demo Person 6'));
+        await tester.pumpAndSettle();
+        expect(api.calls, contains('addParticipant:demober1:demo-person-6'));
+        expect(tester.takeException(), isNull);
+      });
+    }
+  });
+
+  group('person search', () {
+    for (final _KeyboardViewport viewport in _keyboardViewports) {
+      testWidgets('search hits never overflow the sheet: ${viewport.name}', (
+        WidgetTester tester,
+      ) async {
+        viewport.apply(tester);
+        api.users = _demoSearchHits;
+        await pumpScreen(
+          tester,
+          Scaffold(
+            body: Builder(
+              builder: (BuildContext context) => TextButton(
+                onPressed: () => showPersonSearch(context),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+          overrides: overrides(),
+          textScaler: viewport.textScaler,
+        );
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Demo');
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        _expectAboveKeyboard(tester, viewport, find.byType(TextField));
+        await tester.ensureVisible(find.text('Demo Person 6'));
+        await tester.pumpAndSettle();
+        _expectAboveKeyboard(tester, viewport, find.text('Demo Person 6'));
+        expect(tester.takeException(), isNull);
+      });
+    }
   });
 
   group('create form', () {
@@ -2399,6 +2793,25 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Gruppenbild (optional)'), findsNothing);
+    });
+
+    testWidgets('the form opens without categories from the Campus API', (
+      WidgetTester tester,
+    ) async {
+      // The categories endpoint answered 404 on a backend without the
+      // community module; the form showed only an error and no way on.
+      await pumpScreen(
+        tester,
+        const CommunityGroupFormScreen(),
+        overrides: overrides(categoriesMissing: true),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Das hat nicht geklappt. Versuche es erneut.'),
+        findsNothing,
+      );
+      expect(find.text('Name der Gruppe'), findsOneWidget);
     });
 
     testWidgets('cannot create before the guidelines are confirmed', (
@@ -2548,6 +2961,60 @@ void main() {
   });
 }
 
+/// Demo people a person search finds: more than fit beside a keyboard.
+final List<TalkUserSuggestion> _demoSearchHits = <TalkUserSuggestion>[
+  for (int i = 1; i <= 6; i++)
+    TalkUserSuggestion(id: 'demo-person-$i', label: 'Demo Person $i'),
+];
+
+/// A screen with the keyboard open, in logical pixels.
+class _KeyboardViewport {
+  const _KeyboardViewport(
+    this.name,
+    this.size,
+    this.keyboard, {
+    this.textScaler = TextScaler.noScaling,
+  });
+
+  final String name;
+  final Size size;
+  final double keyboard;
+  final TextScaler textScaler;
+
+  double get keyboardTop => size.height - keyboard;
+
+  void apply(WidgetTester tester) {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+    addTearDown(tester.view.reset);
+  }
+}
+
+const List<_KeyboardViewport> _keyboardViewports = <_KeyboardViewport>[
+  _KeyboardViewport('phone with keyboard', Size(390, 844), 336),
+  _KeyboardViewport(
+    'small phone, large keyboard, 200 % text',
+    Size(320, 568),
+    300,
+    textScaler: TextScaler.linear(2),
+  ),
+];
+
+void _expectAboveKeyboard(
+  WidgetTester tester,
+  _KeyboardViewport viewport,
+  Finder finder,
+) {
+  final Rect rect = tester.getRect(finder);
+  expect(rect.top, greaterThanOrEqualTo(0), reason: 'under the top edge');
+  expect(
+    rect.bottom,
+    lessThanOrEqualTo(viewport.keyboardTop + 0.5),
+    reason: 'behind the keyboard',
+  );
+}
+
 /// Returns [next] as the chosen picture; `null` is a cancelled picker.
 class _FakePicturePicker implements GroupPicturePicker {
   Uint8List? next;
@@ -2594,13 +3061,22 @@ class _FakeAttachmentPicker implements TalkAttachmentPicker {
   List<TalkAttachment> files = const <TalkAttachment>[];
   TalkAttachment? photo;
   Object? cameraError;
+
+  /// What the camera screen ends with; by default the [photo], if any.
+  ChatCameraResult? cameraResult;
   final List<String> asked = <String>[];
 
-  @override
-  Future<TalkAttachment?> takePhoto() async {
+  Future<ChatCameraResult?> openCamera(BuildContext context) async {
     asked.add('camera');
     if (cameraError case final Object error) throw error;
-    return photo;
+    return cameraResult ??
+        (photo == null ? null : ChatCameraShot(XFile('demo-shot.jpg')));
+  }
+
+  @override
+  Future<TalkAttachment> photoFrom(XFile shot) async {
+    asked.add('shot:${shot.name}');
+    return photo!;
   }
 
   @override

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/moodle/domain/moodle_embedded_image.dart';
@@ -56,6 +56,13 @@ void main() {
       '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.org/x"/></svg>',
       '<svg xmlns="http://www.w3.org/2000/svg"><path onload="alert(1)" d="M0 0"/></svg>',
       '<svg xmlns="http://www.w3.org/2000/svg"><path fill="url(https://example.org/x)" d="M0 0"/></svg>',
+      // The renderer cuts a dashed stroke into its dashes itself, with no
+      // limit: a dash of a thousandth along a scaled-up path is millions of
+      // pieces, a negative or zero one never ends.
+      '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L10 10" stroke="black" stroke-dasharray="0.001"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><line x2="10" stroke="black" stroke-dasharray="-1"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg"><line x2="10" stroke="black" stroke-dashoffset="5"/></svg>',
+      '<svg xmlns="http://www.w3.org/2000/svg">${'<g>' * 5000}${'</g>' * 5000}</svg>',
     ]) {
       expect(isSafeMoodleSvg(svg), isFalse, reason: svg);
     }
@@ -89,6 +96,40 @@ void main() {
       isNull,
     );
   });
+  test('a path whose escapes are not UTF-8 names no Moodle file', () {
+    // Uri.pathSegments decodes lazily and throws for these, after
+    // Uri.tryParse has accepted the address; any course author can write one.
+    for (final input in [
+      'https://moodle.hs-anhalt.de/pluginfile.php/123/mod_forum/post/456/Gr%FC%DFe.png',
+      '/pluginfile.php/1/mod_forum/post/2/a%FF.png',
+      'https://moodle.hs-anhalt.de/webservice/pluginfile.php/1/mod_page/content/2/%C3.png',
+    ]) {
+      expect(parseMoodleEmbeddedImageUri(input), isNull, reason: input);
+      expect(resolveMoodleEmbeddedImageUri(input), isNull, reason: input);
+      expect(
+        resolveMoodleEmbeddedAudioUri(input.replaceAll('.png', '.mp3')),
+        isNull,
+        reason: input,
+      );
+    }
+    final base = Uri.parse(
+      'https://moodle.hs-anhalt.de/webservice/pluginfile.php/99/mod_book/chapter/13/index.html',
+    );
+    expect(
+      resolveMoodleEmbeddedImageUri('images/a%FF.png', base: base),
+      isNull,
+    );
+    expect(
+      resolveMoodleEmbeddedImageUri(
+        'images/demo.png',
+        base: Uri.parse(
+          'https://moodle.hs-anhalt.de/webservice/pluginfile.php/99/mod_book/chapter/%FF/index.html',
+        ),
+      ),
+      isNull,
+    );
+  });
+
   test('accepts only Moodle plugin files and maps to the webservice route', () {
     expect(
       parseMoodleEmbeddedImageUri(

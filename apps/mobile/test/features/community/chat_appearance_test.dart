@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:typed_data';
@@ -70,6 +70,25 @@ void main() {
     await c.read(settingsProvider.notifier).resetLocalPreferences();
     expect(c.read(chatAppearanceProvider), const ChatAppearance());
   });
+
+  test(
+    'resetting local preferences removes orphaned custom wallpaper files',
+    () async {
+      final ProviderContainer c = container();
+      picker.next = Uint8List.fromList(<int>[4, 5, 6]);
+      await c.read(chatAppearanceProvider.notifier).useOwnPicture();
+      expect(files.saved, hasLength(1));
+
+      await c.read(settingsProvider.notifier).resetLocalPreferences();
+      await pumpEventQueue();
+
+      expect(
+        c.read(chatAppearanceProvider).look.wallpaper,
+        const NoWallpaper(),
+      );
+      expect(files.saved, isEmpty);
+    },
+  );
 
   test('an own picture is stored as a file and used for all chats', () async {
     final ProviderContainer c = container();

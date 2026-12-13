@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart' show ThemeMode;
+import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/app_modules.dart';
@@ -44,6 +44,10 @@ class TimetableModuleSubscription {
         moduleKey: moduleKey,
       );
     } on FormatException {
+      // An escape that is not UTF-8 (`%FF`).
+      return null;
+    } on ArgumentError {
+      // No escape at all (`%zz`).
       return null;
     }
   }
@@ -522,6 +526,7 @@ class SettingsController extends Notifier<AppSettings> {
       PreferenceKeys.reducedMotion,
       PreferenceKeys.navigationTabs,
       PreferenceKeys.preferredCanteen,
+      PreferenceKeys.campusSite,
       PreferenceKeys.preferredTimetableGroup,
       PreferenceKeys.additionalTimetableGroups,
       PreferenceKeys.additionalTimetableModules,

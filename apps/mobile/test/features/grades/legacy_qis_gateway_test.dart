@@ -1,5 +1,8 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
+
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:campus_koethen/features/grades/data/legacy_qis_gateway.dart';
 import 'package:campus_koethen/features/grades/domain/grade.dart';
@@ -10,6 +13,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/fake_html_adapter.dart';
+import '../../support/obfuscated_tls_failure.dart';
+import '../../support/paced_body.dart';
 import 'grade_fixtures.dart';
 
 const GradeCredentials _creds = GradeCredentials(
@@ -190,6 +195,110 @@ void main() {
       expect(caught.toString(), 'GradeFailure(portalStructureChanged)');
       // Logout happened despite the error.
       expect(adapter.urls.any((String u) => u.contains('auth.logout')), isTrue);
+    },
+  );
+
+  test('rejects oversized HTML pages and cancels the stream', () async {
+    final PacedBody body = PacedBody(chunks: 128); // 8 MiB > 4 MiB cap
+    final PacedAdapter adapter = PacedAdapter(
+      (_) => body.response(200, 'text/html; charset=utf-8'),
+    );
+
+    await expectLater(
+      LegacyQisGradesGateway(
+        const LegacyQisProfile(),
+        adapter,
+      ).fetchGrades(_creds),
+      throwsA(
+        isA<GradeFailure>().having(
+          (GradeFailure e) => e.kind,
+          'kind',
+          GradeFailureKind.portalUnavailable,
+        ),
+      ),
+    );
+    expect(await body.stoppedAfterRefusal(), isTrue);
+  });
+
+  test(
+    'maps mid-stream SocketException to networkUnavailable rather than unknown',
+    () async {
+      final PacedAdapter adapter = PacedAdapter(
+        (_) => ResponseBody(
+          Stream<Uint8List>.error(const SocketException('Connection reset')),
+          200,
+          headers: <String, List<String>>{
+            Headers.contentTypeHeader: <String>['text/html; charset=utf-8'],
+          },
+        ),
+      );
+
+      await expectLater(
+        LegacyQisGradesGateway(
+          const LegacyQisProfile(),
+          adapter,
+        ).fetchGrades(_creds),
+        throwsA(
+          isA<GradeFailure>().having(
+            (GradeFailure e) => e.kind,
+            'kind',
+            GradeFailureKind.networkUnavailable,
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'a rejected TLS handshake is told apart by its type, not its name',
+    () async {
+      final adapter = FakeHtmlAdapter(
+        (RequestOptions _) => throw const ObfuscatedFailure(),
+      );
+
+      await expectLater(
+        LegacyQisGradesGateway(
+          const LegacyQisProfile(),
+          adapter,
+        ).fetchGrades(_creds),
+        throwsA(
+          isA<GradeFailure>().having(
+            (GradeFailure e) => e.kind,
+            'kind',
+            GradeFailureKind.tlsOrHostRejected,
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'a relative redirect is resolved against the page it came from',
+    () async {
+      final adapter = FakeHtmlAdapter((RequestOptions o) {
+        final String url = o.uri.toString();
+        if (url.contains('auth.login')) {
+          // Relative to /qisserver/rds, not to the root of the host.
+          return const FakeHtmlResponse.redirect('rds?state=user&landed=1');
+        }
+        if (o.uri.path == '/qisserver/rds' && url.contains('landed=1')) {
+          return const FakeHtmlResponse(portalStartHtml);
+        }
+        return _happyPath(o);
+      });
+
+      final GradeReport report = await LegacyQisGradesGateway(
+        const LegacyQisProfile(),
+        adapter,
+      ).fetchGrades(_creds);
+
+      expect(report.entries, hasLength(8));
+      expect(
+        adapter.urls,
+        contains(
+          'https://service.ssc.hs-anhalt.de/qisserver/rds?state=user&landed=1',
+        ),
+      );
     },
   );
 }

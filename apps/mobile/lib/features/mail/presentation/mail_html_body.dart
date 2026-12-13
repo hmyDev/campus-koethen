@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
@@ -6,24 +6,29 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:html/dom.dart' as dom;
-import 'package:html/parser.dart' as html;
 
 import '../../../core/documents/app_document.dart';
 import '../../../core/documents/document_viewer_screen.dart';
+import '../../../core/images/bounded_image.dart';
 import '../../../core/links/linkified_text.dart';
 import '../../../core/links/safe_link_launcher.dart';
+import '../../../core/text/html_in_background.dart';
+import '../../../core/text/unbroken_runs.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_dimensions.dart';
 import '../../../core/theme/app_icons.dart';
 import '../../../core/theme/contrast.dart';
 import '../../../l10n/l10n.dart';
+import '../data/mail_html_vetting.dart';
+import '../domain/mail_html_limits.dart';
 import '../domain/mail_image_source.dart';
 import '../domain/mail_message.dart';
 import 'mail_history_split.dart';
 import 'mail_html_css.dart';
+import 'mail_link_confirmation.dart';
 
 /// Renders a mail's HTML with Flutter's own widgets — paragraphs, headings,
 /// lists, quotes, tables, signatures and the pictures the message carries.
@@ -42,25 +47,68 @@ class MailHtmlBody extends ConsumerStatefulWidget {
   ConsumerState<MailHtmlBody> createState() => _MailHtmlBodyState();
 }
 
+const MailHtmlSplit _nothing = (main: <dom.Node>[], history: <dom.Node>[]);
+
+/// The tree of [document] split into message and history; runs in the
+/// background isolate for a large body.
+MailHtmlSplit _splitDocument(dom.Document document) {
+  final dom.Element? body = document.body;
+  return body == null ? _nothing : splitHtmlHistory(body);
+}
+
 class _MailHtmlBodyState extends ConsumerState<MailHtmlBody> {
   final Map<String, TapGestureRecognizer> _links =
       <String, TapGestureRecognizer>{};
-  late MailHtmlSplit _split = _parse(widget.detail.html);
+
+  /// Null while a large body is parsed in the background; its text shows
+  /// meanwhile.
+  MailHtmlSplit? _split;
+  int _parses = 0;
   bool _showHistory = false;
 
-  static MailHtmlSplit _parse(String? source) {
-    final dom.Element? body = html.parse(source ?? '').body;
-    return body == null
-        ? (main: const <dom.Node>[], history: const <dom.Node>[])
-        : splitHtmlHistory(body);
+  /// How many steps of [_MailLayoutWeight.perStep] units are laid out.
+  int _steps = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _load(widget.detail.html);
+  }
+
+  /// The gateway parsed this HTML in the background and kept it only when
+  /// its tree was sane. It is parsed once more to be shown: on the spot when
+  /// it is short and cheap ([parseHtmlInline]), otherwise in the background,
+  /// with its text shown meanwhile. Either parse measures the tree before
+  /// the recursive walk, so nothing can overflow the stack. Nothing to
+  /// render means the plain text body is shown instead.
+  void _load(String? source) {
+    final int parse = ++_parses;
+    if (source == null) {
+      _split = _nothing;
+      return;
+    }
+    if (parseHtmlInline(source) case (tree: final dom.Document? document)) {
+      _split = document == null ? _nothing : _splitDocument(document);
+      return;
+    }
+    _split = null;
+    unawaited(
+      parseMailHtmlInBackground(source, _splitDocument).then((
+        MailHtmlSplit? split,
+      ) {
+        if (!mounted || parse != _parses) return;
+        setState(() => _split = split ?? _nothing);
+      }),
+    );
   }
 
   @override
   void didUpdateWidget(covariant MailHtmlBody oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.detail.html != oldWidget.detail.html) {
-      _split = _parse(widget.detail.html);
+      _load(widget.detail.html);
       _showHistory = false;
+      _steps = 1;
       _disposeLinks();
     }
   }
@@ -79,13 +127,14 @@ class _MailHtmlBodyState extends ConsumerState<MailHtmlBody> {
   }
 
   Future<void> _open(String url) async {
+    // The sender chose the link's text; where it leads is shown first.
+    if (!await confirmMailLink(context, url) || !mounted) return;
     final LinkLaunchResult result = await ref
         .read(linkLauncherProvider)
         .open(url);
     if (!mounted || result == LinkLaunchResult.opened) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(context.l10n.errorLinkNotOpened)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(context.l10n.errorLinkNotOpened)));
   }
 
   @override
@@ -99,14 +148,44 @@ class _MailHtmlBodyState extends ConsumerState<MailHtmlBody> {
         () => TapGestureRecognizer()..onTap = () => _open(link),
       ),
     );
-    final List<Widget> main = renderer.render(_split.main);
-    final bool hasHistory = _split.history.isNotEmpty;
-    final List<Widget> history = hasHistory && _showHistory
-        ? renderer.render(_split.history)
-        : const <Widget>[];
-    if (main.isEmpty && history.isEmpty && !hasHistory) {
-      return LinkifiedText(widget.detail.body, style: renderer.baseStyle);
+    final MailHtmlSplit? split = _split;
+    if (split == null) {
+      return LinkifiedText(
+        widget.detail.body,
+        style: renderer.baseStyle,
+        confirmOpen: confirmMailLink,
+      );
     }
+    final _MailBlocks main = renderer.render(split.main);
+    final bool hasHistory = split.history.isNotEmpty;
+    final _MailBlocks? history = hasHistory && _showHistory
+        ? renderer.render(split.history)
+        : null;
+    if (main.blocks.isEmpty && !hasHistory) {
+      return LinkifiedText(
+        widget.detail.body,
+        style: renderer.baseStyle,
+        confirmOpen: confirmMailLink,
+      );
+    }
+    // A step at a time: the message first, its history only once all of
+    // the message is laid out.
+    final int budget = _steps * _MailLayoutWeight.perStep;
+    final ({int count, int used}) shownMain = _MailLayoutWeight.fitting(
+      main.weights,
+      budget,
+    );
+    final bool mainShown = shownMain.count == main.blocks.length;
+    final int shownHistory = history == null || !mainShown
+        ? 0
+        : budget - shownMain.used <= 0
+        ? 0
+        : _MailLayoutWeight.fitting(
+            history.weights,
+            budget - shownMain.used,
+          ).count;
+    final bool more =
+        !mainShown || (history != null && shownHistory < history.blocks.length);
     return SelectionArea(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -115,18 +194,27 @@ class _MailHtmlBodyState extends ConsumerState<MailHtmlBody> {
             MailRemoteImagesNotice(count: renderer.blockedImages),
             const SizedBox(height: AppSpacing.lg),
           ],
-          ...main,
-          if (hasHistory) ...<Widget>[
+          ...main.blocks.take(shownMain.count),
+          if (hasHistory && mainShown) ...<Widget>[
             const SizedBox(height: AppSpacing.md),
             MailHistoryToggle(
               expanded: _showHistory,
               onPressed: () => setState(() => _showHistory = !_showHistory),
             ),
-            if (_showHistory) ...<Widget>[
+            if (history != null) ...<Widget>[
               const SizedBox(height: AppSpacing.sm),
-              ...history,
+              ...history.blocks.take(shownHistory),
             ],
           ],
+          if (more)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: () => setState(() => _steps++),
+                icon: const Icon(AppIcons.keyboard_arrow_down),
+                label: Text(context.l10n.mailContentShowMore),
+              ),
+            ),
         ],
       ),
     );
@@ -168,13 +256,14 @@ class _MailPlainTextBodyState extends State<MailPlainTextBody> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        LinkifiedText(text, style: style),
+        LinkifiedText(text, style: style, confirmOpen: confirmMailLink),
         if (signature != null && signature.isNotEmpty)
           MailSignatureBlock(
             children: <Widget>[
               LinkifiedText(
                 signature,
                 style: style?.copyWith(color: colors.textSecondary),
+                confirmOpen: confirmMailLink,
               ),
             ],
           ),
@@ -189,6 +278,7 @@ class _MailPlainTextBodyState extends State<MailPlainTextBody> {
             LinkifiedText(
               history,
               style: style?.copyWith(color: colors.textSecondary),
+              confirmOpen: confirmMailLink,
             ),
           ],
         ],
@@ -301,6 +391,37 @@ class MailRemoteImagesNotice extends StatelessWidget {
   }
 }
 
+/// Blocks of a message and what laying out each of them costs.
+typedef _MailBlocks = ({List<Widget> blocks, List<int> weights});
+
+/// How much of a message is laid out at a time.
+///
+/// Within the node budget a message can still hold some twelve thousand
+/// paragraphs, and laying them all out when it opens takes seconds on a
+/// phone. The message shows its blocks up to [perStep] units, the rest a step
+/// at a time on request — the way a long Moodle description is shown.
+abstract final class _MailLayoutWeight {
+  /// Units laid out per step: far more than an ordinary message or
+  /// newsletter needs.
+  static const int perStep = 800;
+
+  /// Spans of one paragraph that weigh as much as another paragraph.
+  static const int spansPerUnit = 50;
+
+  /// How many of [weights] fit into [budget], at least one; and the units
+  /// they take.
+  static ({int count, int used}) fitting(List<int> weights, int budget) {
+    int used = 0;
+    int count = 0;
+    for (final int weight in weights) {
+      if (count > 0 && used + weight > budget) break;
+      used += weight;
+      count++;
+    }
+    return (count: count, used: used);
+  }
+}
+
 /// Everything one pass over the HTML needs to know.
 @immutable
 class _Ctx {
@@ -338,20 +459,43 @@ class _MailHtmlRenderer {
   /// Pictures hosted elsewhere that were left unloaded.
   int blockedImages = 0;
 
+  /// The pixels the message's pictures may still decode into.
+  int _pictureBudget = maxMailPicturePixels;
+
+  /// The pictures admitted so far, by identity: a picture shown twice is
+  /// decoded once.
+  final Map<Uint8List, int> _admitted = Map<Uint8List, int>.identity();
+
+  /// The pixels [bytes] decode into, taken from the message's budget — or
+  /// `null` when the picture is not to be decoded: it declares no size,
+  /// none at all, or more than is left of [maxMailPicturePixels].
+  int? admitPicture(Uint8List bytes) {
+    if (_admitted[bytes] case final int pixels) return pixels;
+    final int? pixels = mailPicturePixels(bytes);
+    if (pixels == null || pixels <= 0 || pixels > _pictureBudget) return null;
+    _pictureBudget -= pixels;
+    return _admitted[bytes] = pixels;
+  }
+
   double get baseSize => baseStyle.fontSize ?? 16;
 
-  List<Widget> render(List<dom.Node> nodes) {
-    final List<Widget> blocks = _Flow(
-      this,
-    ).build(nodes, _Ctx(style: baseStyle));
+  _MailBlocks render(List<dom.Node> nodes) {
+    final _MailBlocks rendered = _Flow(this)
+        .weighted(nodes, _Ctx(style: baseStyle));
+    final List<Widget> blocks = rendered.blocks;
     // The message header already ends in a rule. A forward with an empty
     // preface opens with the client's own separator, which would draw a
     // second line under it with a blank band between the two.
-    while (blocks.isNotEmpty &&
-        (blocks.first is Divider || blocks.first is _Gap)) {
-      blocks.removeAt(0);
+    // Removed in one go: one at a time from the front, each removal moves
+    // all the rest, and a body can open with thousands of rules.
+    int leading = 0;
+    while (leading < blocks.length &&
+        (blocks[leading] is Divider || blocks[leading] is _Gap)) {
+      leading++;
     }
-    return blocks;
+    blocks.removeRange(0, leading);
+    rendered.weights.removeRange(0, leading);
+    return rendered;
   }
 
   /// A sender's colour only where it stays readable on the app's
@@ -421,6 +565,12 @@ const Set<String> _blocks = <String>{
 
 final RegExp _whiteSpace = RegExp(r'[\t\r\n\f ]+');
 
+/// The text of a `<pre>` block without its first newline and trailing
+/// whitespace. Trimmed by hand: `\s+$` rescans every whitespace run from each
+/// of its positions, quadratic in a run any sender can make long.
+String _preText(String text) =>
+    (text.startsWith('\n') ? text.substring(1) : text).trimRight();
+
 /// One column of blocks. Inline content collects into the current paragraph
 /// until a block boundary ends it.
 class _Flow {
@@ -428,38 +578,72 @@ class _Flow {
 
   final _MailHtmlRenderer r;
   final List<Widget> _out = <Widget>[];
+
+  /// What laying out each block of [_out] costs, in [_MailLayoutWeight]
+  /// units: a paragraph, a picture, a table cell — counted through every
+  /// nested flow.
+  final List<int> _weights = <int>[];
+
+  /// The units of every block so far, for the flow that nests this one.
+  int units = 0;
+
+  /// The units of nested flows built for the block about to be added.
+  int _nestedUnits = 0;
   final List<InlineSpan> _spans = <InlineSpan>[];
   TextAlign _paragraphAlign = TextAlign.start;
   bool _lineStart = true;
   bool _trailingSpace = false;
   bool _blankLine = false;
 
-  List<Widget> build(Iterable<dom.Node> nodes, _Ctx ctx) {
+  /// Cuts runs too long to lay out, counted across the paragraph's spans.
+  final UnbrokenRunBreaker _runs = UnbrokenRunBreaker();
+
+  List<Widget> build(Iterable<dom.Node> nodes, _Ctx ctx) =>
+      weighted(nodes, ctx).blocks;
+
+  /// The blocks of [nodes] with what laying out each of them costs.
+  _MailBlocks weighted(Iterable<dom.Node> nodes, _Ctx ctx) {
     for (final dom.Node node in nodes) {
       _visit(node, ctx);
     }
     _flush();
+    // Gaps weigh nothing, so trimming them changes no total.
     while (_out.isNotEmpty && _out.last is _Gap) {
       _out.removeLast();
+      _weights.removeLast();
     }
-    while (_out.isNotEmpty && _out.first is _Gap) {
-      _out.removeAt(0);
+    int leading = 0;
+    while (leading < _out.length && _out[leading] is _Gap) {
+      leading++;
     }
-    return _out;
+    _out.removeRange(0, leading);
+    _weights.removeRange(0, leading);
+    return (blocks: _out, weights: _weights);
   }
 
-  List<Widget> _sub(Iterable<dom.Node> nodes, _Ctx ctx) =>
-      _Flow(r).build(nodes, ctx);
+  List<Widget> _sub(Iterable<dom.Node> nodes, _Ctx ctx) {
+    final _Flow nested = _Flow(r);
+    final List<Widget> blocks = nested.build(nodes, ctx);
+    _nestedUnits += nested.units;
+    return blocks;
+  }
+
+  void _add(Widget widget, int weight) {
+    _out.add(widget);
+    _weights.add(weight);
+    units += weight;
+  }
 
   void _block(Widget widget) {
     _flush();
-    _out.add(widget);
+    _add(widget, 1 + _nestedUnits);
+    _nestedUnits = 0;
   }
 
   void _gap(double height) {
     _flush();
     if (_out.isEmpty || _out.last is _Gap) return;
-    _out.add(_Gap(height));
+    _add(_Gap(height), 0);
   }
 
   void _flush() {
@@ -469,17 +653,19 @@ class _Flow {
       _spans.removeLast();
     }
     if (_spans.isEmpty) {
-      if (_blankLine) _out.add(_Gap(r.baseSize * 1.2));
+      if (_blankLine) _add(_Gap(r.baseSize * 1.2), 0);
     } else {
-      _out.add(
+      _add(
         Text.rich(
           TextSpan(children: List<InlineSpan>.of(_spans)),
           style: r.baseStyle,
           textAlign: _paragraphAlign,
         ),
+        1 + _spans.length ~/ _MailLayoutWeight.spansPerUnit,
       );
     }
     _spans.clear();
+    _runs.reset();
     _lineStart = true;
     _trailingSpace = false;
     _blankLine = false;
@@ -497,7 +683,7 @@ class _Flow {
     final String? link = ctx.link;
     _spans.add(
       TextSpan(
-        text: value,
+        text: _runs.apply(value),
         style: link == null
             ? ctx.style
             : ctx.style.copyWith(
@@ -734,7 +920,19 @@ class _Flow {
         ? decodeMailDataImage(source)
         : r.inlineImages[id];
     if (bytes != null) {
-      _localImage(bytes, alt: alt, width: width, height: height, ctx: ctx);
+      final int? pixels = r.admitPicture(bytes);
+      if (pixels != null) {
+        _localImage(
+          bytes,
+          pixels: pixels,
+          alt: alt,
+          width: width,
+          height: height,
+          ctx: ctx,
+        );
+      } else if (alt.isNotEmpty) {
+        _write(alt, ctx);
+      }
       return;
     }
 
@@ -765,24 +963,46 @@ class _Flow {
 
   void _localImage(
     Uint8List bytes, {
+    required int pixels,
     required String alt,
     required double? width,
     required double? height,
     required _Ctx ctx,
   }) {
+    const double maxImageWidth = 1200;
+    const double maxImageHeight = 1600;
     final String? link = ctx.link;
-    // Small pictures (icons in a signature line) flow with the text; the rest
-    // stand on their own line and never grow past the screen width.
+    final double? boundedWidth = width != null && width.isFinite
+        ? width.clamp(0.0, maxImageWidth)
+        : null;
+    final double? boundedHeight = height != null && height.isFinite
+        ? height.clamp(0.0, maxImageHeight)
+        : null;
+    // Small pictures (icons in a signature line) flow with the text only when
+    // neither declared dimension exceeds icon size; the rest stand on their own
+    // line and stay bounded in both width and height.
     final bool small =
-        (width != null && width <= 64) || (height != null && height <= 64);
-    final Widget image = Image.memory(
-      bytes,
-      width: width,
-      height: width == null ? height : null,
-      fit: BoxFit.contain,
-      semanticLabel: alt.isEmpty ? null : alt,
-      errorBuilder: (_, _, _) =>
-          alt.isEmpty ? const SizedBox.shrink() : Text(alt),
+        (boundedWidth != null || boundedHeight != null) &&
+        (boundedWidth == null || boundedWidth <= 64) &&
+        (boundedHeight == null || boundedHeight <= 64);
+    // Decoded only at the size its header declared: that size is what the
+    // message's budget was charged.
+    final Widget image = ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: small ? 64 : maxImageWidth,
+        maxHeight: small ? 64 : maxImageHeight,
+      ),
+      child: Image(
+        image: BoundedImage(MemoryImage(bytes), maxPixels: pixels),
+        width: boundedWidth,
+        height: boundedWidth == null || small ? boundedHeight : null,
+        fit: BoxFit.contain,
+        semanticLabel: alt.isEmpty ? null : alt,
+        // The alt text any sender wrote, laid out in the picture's place.
+        errorBuilder: (_, _, _) => alt.isEmpty
+            ? const SizedBox.shrink()
+            : Text(breakUnbrokenRuns(alt)),
+      ),
     );
     if (small) {
       final Widget icon = Padding(
@@ -908,7 +1128,7 @@ class _Flow {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.all(AppSpacing.md),
         child: Text(
-          element.text.replaceAll(RegExp(r'^\n|\s+$'), ''),
+          _preText(element.text),
           style: r.monospace.copyWith(color: r.colors.onSurfaceVariant),
         ),
       ),
@@ -1027,6 +1247,20 @@ class _Flow {
     final int columns = grid
         .map((List<dom.Element> r) => r.length)
         .reduce(math.max);
+    final int cells = grid.fold(
+      0,
+      (int n, List<dom.Element> r) => n + r.length,
+    );
+    // Every row is padded to the widest. A grid that would be mostly padding
+    // — one row of hundreds of cells above hundreds of rows of one — builds
+    // a cell for each of hundreds of thousands of places the source never
+    // filled: laid out as rows instead. So is a grid too large to lay out at
+    // once: a table measures every cell of a column to size it, all in one
+    // frame, and ten thousand cells froze the app for over a second.
+    if (grid.length * columns > 2 * cells + 64 ||
+        cells > maxMailDataTableCells) {
+      return _layoutTable(rows, cellsOf, ctx);
+    }
     final TextStyle cellStyle = ctx.style.copyWith(
       fontSize: r.baseSize * 0.875,
     );

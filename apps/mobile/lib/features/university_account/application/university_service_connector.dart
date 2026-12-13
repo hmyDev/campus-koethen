@@ -1,11 +1,14 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/documents/document_share_service.dart';
 import '../../grades/application/grade_account_controller.dart';
+import '../../grades/application/grades_controller.dart';
+import '../../grades/domain/grade_credentials.dart';
 import '../../mail/application/mail_account_controller.dart';
 import '../../moodle/application/moodle_account_controller.dart';
 import '../../moodle/domain/moodle_failure.dart';
@@ -169,14 +172,53 @@ class _GradesUniversityServiceAdapter implements UniversityServiceAdapter {
   const _GradesUniversityServiceAdapter(this._ref);
   final Ref _ref;
 
+  /// A changed password for the account already set up here is checked
+  /// against its own portal only. Setup looks for a portal again and starts
+  /// with an empty report, which would cost a legacy account its grades.
+  ///
+  /// A failed read of the account state is read once more first: a keychain
+  /// hiccup stays in the provider until something reads again. An account
+  /// whose state still cannot be read is set up again, as before.
   @override
   Future<void> connect(
     UniversityIdentity identity, {
     String? displayName,
   }) async {
-    await _ref
-        .read(gradeAccountControllerProvider.notifier)
-        .signIn(username: identity.username, password: identity.password);
+    GradeAccountState? account;
+    try {
+      account = await _ref.read(gradeAccountControllerProvider.future);
+    } catch (_) {
+      _ref.invalidate(gradeAccountControllerProvider);
+      try {
+        account = await _ref.read(gradeAccountControllerProvider.future);
+      } catch (_) {
+        account = null;
+      }
+    }
+    // Read after the state: a new read may have rebuilt the controller.
+    final GradeAccountController controller = _ref.read(
+      gradeAccountControllerProvider.notifier,
+    );
+    final String? current = account?.username;
+    if (current != null &&
+        current.toLowerCase() ==
+            normalizeUsername(identity.username).toLowerCase()) {
+      await controller.reauthenticate(password: identity.password);
+      _reloadShownGrades();
+      return;
+    }
+    await controller.signIn(
+      username: identity.username,
+      password: identity.password,
+    );
+  }
+
+  /// An open grades list may still show the rejected password. Unlike setup,
+  /// a new password leaves the account state as it was, so the list is loaded
+  /// again here, as the password dialog on the grades screen does.
+  void _reloadShownGrades() {
+    if (!_ref.read(gradesControllerProvider.exists)) return;
+    _ref.read(gradesControllerProvider.notifier).refresh().ignore();
   }
 
   @override
@@ -194,6 +236,7 @@ class _GradesUniversityServiceAdapter implements UniversityServiceAdapter {
     await _ref
         .read(gradeAccountControllerProvider.notifier)
         .reauthenticate(password: password);
+    _reloadShownGrades();
     return username;
   }
 
@@ -451,6 +494,7 @@ class UniversityServiceConnector {
     DirectService validationService,
     UniversityIdentity identity, {
     String? displayName,
+    bool allowCompletingMissingIdentifier = false,
   }) => _ref
       .read(universityServiceOperationGateProvider)
       .run<UniversityServiceConnectionResult>(() async {
@@ -460,7 +504,12 @@ class UniversityServiceConnector {
         final UniversityIdentity previous = await _ref
             .read(universityAccountControllerProvider.notifier)
             .requireIdentity();
-        final UniversityIdentity replacement = _isSameAccount(previous, input)
+        final bool completing =
+            allowCompletingMissingIdentifier &&
+            !_hasServiceIdentity(validationService, previous) &&
+            input.password == previous.password;
+        final bool sameAccount = _isSameAccount(previous, input) || completing;
+        final UniversityIdentity replacement = sameAccount
             ? UniversityIdentity(
                 email: input.hasEmail ? input.email : previous.email,
                 username: input.hasUsername
@@ -477,9 +526,6 @@ class UniversityServiceConnector {
         );
         // The stored display name belongs to the previous account; a
         // different account must never send mail under it.
-        final bool sameAccount =
-            replacement == previous.normalized ||
-            _isSameAccount(previous, replacement);
         final String? validationDisplayName =
             displayName ??
             (sameAccount ? snapshot.displayNameFor(validationService) : null);
@@ -503,12 +549,13 @@ class UniversityServiceConnector {
           displayName: validationDisplayName,
         );
 
-        if (_isSameAccount(previous, replacement)) {
+        if (sameAccount) {
           return _replacePasswordAndReconnect(
             previous,
             replacement,
             snapshot,
             validationService: validationService,
+            reconnectLinkedServices: replacement.password != previous.password,
           );
         }
 
@@ -616,6 +663,7 @@ class UniversityServiceConnector {
     UniversityIdentity replacement,
     UniversityServiceConnectionSnapshot snapshot, {
     required DirectService validationService,
+    bool reconnectLinkedServices = true,
   }) async {
     final UniversityAccountController account = _ref.read(
       universityAccountControllerProvider.notifier,
@@ -637,17 +685,19 @@ class UniversityServiceConnector {
 
     final Set<DirectService> reconnected = <DirectService>{};
     final Set<DirectService> failed = <DirectService>{};
-    for (final DirectService service in snapshot.connected) {
-      if (service == validationService) continue;
-      try {
-        await _reconnectLinked(
-          service,
-          replacement,
-          displayName: snapshot.displayNameFor(service),
-        );
-        reconnected.add(service);
-      } catch (_) {
-        failed.add(service);
+    if (reconnectLinkedServices) {
+      for (final DirectService service in snapshot.connected) {
+        if (service == validationService) continue;
+        try {
+          await _reconnectLinked(
+            service,
+            replacement,
+            displayName: snapshot.displayNameFor(service),
+          );
+          reconnected.add(service);
+        } catch (_) {
+          failed.add(service);
+        }
       }
     }
     return UniversityServiceConnectionResult(
@@ -664,13 +714,11 @@ class UniversityServiceConnector {
         left.toLowerCase() == right.toLowerCase();
     bool conflicts(String left, String right) =>
         left.isNotEmpty && right.isNotEmpty && !matches(left, right);
-    // An explicitly entered missing field can complete a partial profile
-    // when the same password was accepted by the selected service.
+    // Require at least one matching identifier; never treat two unrelated
+    // partial profiles as the same account merely because their passwords match.
     return !conflicts(a.email, b.email) &&
         !conflicts(a.username, b.username) &&
-        (matches(a.email, b.email) ||
-            matches(a.username, b.username) ||
-            a.password == b.password);
+        (matches(a.email, b.email) || matches(a.username, b.username));
   }
 
   Future<void> _reconnectLinked(
@@ -681,16 +729,20 @@ class UniversityServiceConnector {
       .read(universityServiceAdapterProvider(service))
       .connect(identity, displayName: displayName);
 
+  static bool _hasServiceIdentity(
+    DirectService service,
+    UniversityIdentity identity,
+  ) => switch (service) {
+    DirectService.mail => identity.hasEmail,
+    DirectService.grades || DirectService.moodle => identity.hasUsername,
+    DirectService.nextcloud => false,
+  };
+
   static void _requireServiceIdentity(
     DirectService service,
     UniversityIdentity identity,
   ) {
-    final bool matches = switch (service) {
-      DirectService.mail => identity.hasEmail,
-      DirectService.grades || DirectService.moodle => identity.hasUsername,
-      DirectService.nextcloud => false,
-    };
-    if (!identity.isValid || !matches) {
+    if (!identity.isValid || !_hasServiceIdentity(service, identity)) {
       throw const UniversityAccountFailure(
         UniversityAccountFailureKind.invalidIdentity,
       );
@@ -711,12 +763,18 @@ class UniversityServiceConnector {
       });
 
   /// Explicit `−`: uses the service's canonical verified wipe and deliberately
-  /// leaves the central identity untouched.
-  Future<void> disconnect(DirectService service) => _ref
-      .read(universityServiceOperationGateProvider)
-      .run<void>(
-        () => _ref.read(universityServiceAdapterProvider(service)).disconnect(),
-      );
+  /// leaves the central identity untouched. The copies of shared documents
+  /// go as well, even when the wipe fails: one may be this service's.
+  Future<void> disconnect(DirectService service) =>
+      _ref.read(universityServiceOperationGateProvider).run<void>(() async {
+        try {
+          await _ref
+              .read(universityServiceAdapterProvider(service))
+              .disconnect();
+        } finally {
+          unawaited(_ref.read(sharedDocumentCopiesCleanerProvider)());
+        }
+      });
 }
 
 final Provider<UniversityServiceConnector> universityServiceConnectorProvider =

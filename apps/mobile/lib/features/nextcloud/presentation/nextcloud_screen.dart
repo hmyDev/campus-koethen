@@ -1,9 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
@@ -267,7 +267,13 @@ class _NextcloudScreenState extends ConsumerState<NextcloudScreen> {
         ),
       );
     } catch (error) {
-      if (mounted) _showError(error);
+      if (!mounted) return;
+      // What the confirmation showed is out of date: show what is there now.
+      if (error is NextcloudFailure &&
+          error.kind == NextcloudFailureKind.changedOnServer) {
+        ref.invalidate(nextcloudFolderProvider(_path));
+      }
+      _showError(error);
     } finally {
       if (mounted) setState(() => _operationPath = null);
     }
@@ -411,6 +417,7 @@ class _NextcloudScreenState extends ConsumerState<NextcloudScreen> {
                 TextField(
                   controller: _searchController,
                   onChanged: (_) => setState(() {}),
+                  autocorrect: false,
                   textInputAction: TextInputAction.search,
                   decoration: InputDecoration(
                     prefixIcon: const Icon(AppIcons.search),
@@ -739,9 +746,9 @@ class _EntryTile extends StatelessWidget {
           locale: Localizations.localeOf(context).toLanguageTag(),
         ),
       if (entry.modifiedAt case final DateTime modified)
-        DateFormat.yMd(
-          Localizations.localeOf(context).toLanguageTag(),
-        ).add_Hm().format(modified.toLocal()),
+        DateFormat.yMd(Localizations.localeOf(context).toLanguageTag())
+            .add_Hm()
+            .format(modified.toLocal()),
     ];
     final int? percent =
         progressReceived != null && progressTotal != null && progressTotal! > 0

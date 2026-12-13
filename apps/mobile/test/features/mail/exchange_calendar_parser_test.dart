@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/mail/data/exchange_calendar_parser.dart';
@@ -32,6 +32,18 @@ void main() {
       ),
       throwsA(isA<ExchangeCalendarResponseException>()),
     );
+  });
+
+  test('a document whose tags do not match is an invalid response', () {
+    // The XML parser reports mismatched or unclosed tags with its own
+    // exception type; it must not escape as an unclassified error.
+    for (final String source in <String>['<a></b>', '<a>']) {
+      expect(
+        () => parseExchangeCalendarResponse(source),
+        throwsA(isA<ExchangeCalendarResponseException>()),
+        reason: source,
+      );
+    }
   });
 
   test('rejects malformed items instead of inventing calendar data', () {
@@ -116,6 +128,14 @@ void main() {
           '<t:End>2026-10-05T07:00:00Z</t:End>',
         ),
       ),
+      throwsA(isA<ExchangeCalendarResponseException>()),
+    );
+  });
+
+  test('rejects deeply nested XML before invoking recursive XML parsing', () {
+    final String deeplyNested = '${'<a>' * 5000}${'</a>' * 5000}';
+    expect(
+      () => parseExchangeCalendarResponse(deeplyNested),
       throwsA(isA<ExchangeCalendarResponseException>()),
     );
   });

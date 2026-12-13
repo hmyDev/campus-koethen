@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { validateEnv } from '../../config/env.schema';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SYNC_TRANSACTION } from '../../prisma/sync-transaction';
 import { ConditionalHeaders, IcsClientError, IcsFetchResult } from './google-public-ics.client';
 import { PublicCalendarSyncService } from './public-calendar-sync.service';
 
@@ -46,6 +47,8 @@ function matchesFilter(value: unknown, filter: Row): boolean {
         return (operand as unknown[]).some((item) => same(value, item));
       case 'notIn':
         return !(operand as unknown[]).some((item) => same(value, item));
+      case 'gt':
+        return time(value) > time(operand);
       case 'gte':
         return time(value) >= time(operand);
       case 'lt':
@@ -392,7 +395,10 @@ class FakeGoogle {
 }
 
 describe('PublicCalendarSyncService lifecycle', () => {
-  const env = validateEnv(process.env);
+  const env = validateEnv({
+    DATABASE_URL: 'postgresql://campus_app:test@localhost:5432/campus_app_test',
+    ...process.env,
+  });
   let store: InMemoryStore;
   let strapi: FakeStrapi;
   let google: FakeGoogle;
@@ -437,6 +443,15 @@ describe('PublicCalendarSyncService lifecycle', () => {
     expect(outcome.status).toBe('success');
     expect(store.calendar(SLUG)['operationalStatus']).toBe('ready');
   }
+
+  it('gives the catalogue transaction the time a busy database needs', async () => {
+    const transaction = jest.spyOn(store, '$transaction');
+    strapi.de = [strapiEntry()];
+
+    await sync.syncCatalog();
+
+    expect(transaction).toHaveBeenCalledWith(expect.any(Function), SYNC_TRANSACTION);
+  });
 
   describe('description and location flags (B-01)', () => {
     it('re-parses an unchanged feed after the flags were switched off, despite a 304', async () => {
@@ -563,11 +578,138 @@ describe('PublicCalendarSyncService lifecycle', () => {
     });
   });
 
+  /** Moves the first refusal back beyond the grace period. */
+  function graceElapsed() {
+    const hours = env.PUBLIC_CALENDAR_REVOCATION_GRACE_HOURS + 1;
+    store.calendar(SLUG)['revocationSuspectedAt'] = new Date(Date.now() - hours * 3_600_000);
+  }
+
+  describe('a refused feed within the grace period', () => {
+    it('keeps serving the last good events as stale after one refusal', async () => {
+      // One 403/404 can be a glitch at Google. Deleting on it emptied the
+      // calendar for everyone until the next run, and app selections dropped
+      // it for good (AGENTS.md §4).
+      await seedReady();
+
+      google.feeds.delete(ID_A);
+      const outcome = await sync.syncCalendarEvents(SLUG);
+
+      expect(outcome).toMatchObject({ status: 'stale', errorCode: 'feedNotFound' });
+      expect(store.eventsOf(SLUG)).toHaveLength(1);
+      expect(store.calendar(SLUG)).toMatchObject({
+        operationalStatus: 'stale',
+        lastEtag: '"v1"',
+      });
+      expect(store.calendar(SLUG)['revocationSuspectedAt']).toBeInstanceOf(Date);
+    });
+
+    it('keeps the first refusal as the start of the grace period', async () => {
+      await seedReady();
+      google.feeds.delete(ID_A);
+      await sync.syncCalendarEvents(SLUG);
+      const first = store.calendar(SLUG)['revocationSuspectedAt'] as Date;
+
+      await sync.syncCalendarEvents(SLUG);
+
+      expect(store.calendar(SLUG)['revocationSuspectedAt']).toEqual(first);
+      expect(store.eventsOf(SLUG)).toHaveLength(1);
+    });
+
+    it('a successful download ends the suspicion', async () => {
+      await seedReady();
+      google.feeds.delete(ID_A);
+      await sync.syncCalendarEvents(SLUG);
+
+      google.feeds.set(ID_A, { body: singleEventFeed(), etag: '"v1"' });
+      const back = await sync.syncCalendarEvents(SLUG);
+
+      expect(back.status).toBe('notModified');
+      expect(store.calendar(SLUG)).toMatchObject({
+        operationalStatus: 'ready',
+        revocationSuspectedAt: null,
+      });
+    });
+
+    it.each([
+      [
+        'a feed it cannot parse',
+        (google: FakeGoogle) =>
+          google.feeds.set(ID_A, { body: 'BEGIN:VCALENDAR\r\nkaputt', etag: '"v2"' }),
+      ],
+      [
+        'a feed too large to read',
+        (google: FakeGoogle) => {
+          google.fetchCalendar = () =>
+            Promise.reject(new IcsClientError('feedTooLarge', 'The feed exceeds the size limit.'));
+        },
+      ],
+      [
+        'a body that is not calendar data',
+        (google: FakeGoogle) => {
+          google.fetchCalendar = () =>
+            Promise.reject(
+              new IcsClientError('invalidContentType', 'The feed did not return calendar data.'),
+            );
+        },
+      ],
+    ])('%s still shows the feed is public, and ends the suspicion', async (_label, serve) => {
+      // Refusals must last the whole grace period. A feed Google delivered in
+      // between — unusable or not — is public again; a later refusal starts
+      // a new grace period instead of withdrawing the calendar at once.
+      await seedReady();
+      google.feeds.delete(ID_A);
+      await sync.syncCalendarEvents(SLUG);
+      graceElapsed();
+
+      serve(google);
+      const served = await sync.syncCalendarEvents(SLUG);
+
+      expect(served.status).toBe('stale');
+      expect(store.calendar(SLUG)['revocationSuspectedAt']).toBeNull();
+      expect(store.eventsOf(SLUG)).toHaveLength(1);
+    });
+
+    it.each([
+      ['timeout', 'The calendar feed request timed out.'],
+      ['network', 'The calendar feed is unreachable.'],
+      ['upstreamUnavailable', 'The feed is temporarily unavailable.'],
+      ['rateLimited', 'The feed is rate limiting requests.'],
+    ] as const)('a %s between refusals keeps the first refusal', async (kind, message) => {
+      // No answer is no evidence: the calendar may well still be private, and
+      // its events must not outlive the grace period because Google was slow.
+      await seedReady();
+      google.feeds.delete(ID_A);
+      await sync.syncCalendarEvents(SLUG);
+      const first = store.calendar(SLUG)['revocationSuspectedAt'] as Date;
+
+      google.fetchCalendar = () => Promise.reject(new IcsClientError(kind, message));
+      await sync.syncCalendarEvents(SLUG);
+
+      expect(store.calendar(SLUG)['revocationSuspectedAt']).toEqual(first);
+    });
+
+    it('a calendar already withdrawn is not served again by a further refusal', async () => {
+      await seedReady();
+      google.feeds.delete(ID_A);
+      await sync.syncCalendarEvents(SLUG);
+      graceElapsed();
+      await sync.syncCalendarEvents(SLUG);
+
+      const again = await sync.syncCalendarEvents(SLUG);
+
+      expect(again.status).toBe('revoked');
+      expect(store.calendar(SLUG)['operationalStatus']).toBe('unavailable');
+      expect(store.eventsOf(SLUG)).toHaveLength(0);
+    });
+  });
+
   describe('a feed that disappears and comes back (VB-N02)', () => {
     it('clears events and validators together, then restores an unchanged feed', async () => {
       await seedReady();
 
       google.feeds.delete(ID_A);
+      await sync.syncCalendarEvents(SLUG);
+      graceElapsed();
       const gone = await sync.syncCalendarEvents(SLUG);
       expect(gone.status).toBe('revoked');
       expect(store.eventsOf(SLUG)).toHaveLength(0);
@@ -576,6 +718,7 @@ describe('PublicCalendarSyncService lifecycle', () => {
         lastEtag: null,
         lastModified: null,
         lastContentHash: null,
+        revocationSuspectedAt: null,
       });
 
       // Google serves the very same feed (and ETag) again.

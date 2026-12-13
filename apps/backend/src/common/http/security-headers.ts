@@ -27,24 +27,28 @@ export const API_CONTENT_SECURITY_POLICY =
   "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 /**
- * The docs page is genuine HTML with inline bootstrap code, so it gets only the
- * directives that cannot break it.
- *
- * No `default-src` and no `script-src` here on purpose: Swagger UI is served
- * from this origin with an inline configuration block, and pinning its
- * resource loading is a change that would have to be verified against a running
- * page rather than asserted. What is pinned is what an attacker would need —
- * framing the page and rewriting its base or form targets.
+ * The docs page is genuine HTML served from this origin alongside its bundled
+ * Swagger UI scripts (`./swagger-ui-bundle.js`, `./swagger-ui-standalone-preset.js`,
+ * `./swagger-ui-init.js`) and inline `<style>` tags. Locking down `default-src`,
+ * `script-src`, `connect-src` and `object-src` keeps external origins and inline
+ * scripts off the API origin without breaking Swagger UI.
  */
 export const DOCS_CONTENT_SECURITY_POLICY =
-  "frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 /** One year, subdomains included. Only ever sent when TLS is actually in use. */
 export const HSTS_VALUE = 'max-age=31536000; includeSubDomains';
 
-/** Paths that serve the OpenAPI page and document rather than API JSON. */
+/** Paths that serve the HTML OpenAPI UI (never `/docs-json`, which is pure JSON). */
 function isDocsPath(path: string): boolean {
-  return path === '/docs' || path.startsWith('/docs/') || path === '/docs-json';
+  const lower = path.toLowerCase();
+  return lower === '/docs' || lower.startsWith('/docs/');
+}
+
+/** Localised API routes whose response may vary with `Accept-Language`. */
+function isLocalisedApiPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return lower.startsWith('/v1/') && !lower.startsWith('/v1/media/');
 }
 
 export interface SecurityHeaderOptions {
@@ -58,6 +62,8 @@ export interface SecurityHeaderOptions {
    * in the developer's browser for a year.
    */
   production: boolean;
+  /** Whether `/docs` Swagger UI is mounted; when false, `/docs` keeps the strict API CSP. */
+  docsEnabled?: boolean;
 }
 
 /**
@@ -68,6 +74,7 @@ export interface SecurityHeaderOptions {
  * suddenly be sniffable or framable.
  */
 export function createSecurityHeaders(options: SecurityHeaderOptions): RequestHandler {
+  const docsEnabled = options.docsEnabled === true;
   return function securityHeaders(request: Request, response: Response, next: NextFunction): void {
     // A browser must never guess at a content type here: the media endpoint
     // serves bytes that came from an upload directory.
@@ -79,8 +86,13 @@ export function createSecurityHeaders(options: SecurityHeaderOptions): RequestHa
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader(
       'Content-Security-Policy',
-      isDocsPath(request.path) ? DOCS_CONTENT_SECURITY_POLICY : API_CONTENT_SECURITY_POLICY,
+      docsEnabled && isDocsPath(request.path)
+        ? DOCS_CONTENT_SECURITY_POLICY
+        : API_CONTENT_SECURITY_POLICY,
     );
+    if (isLocalisedApiPath(request.path)) {
+      response.setHeader('Vary', 'Accept-Language');
+    }
     if (options.production) {
       response.setHeader('Strict-Transport-Security', HSTS_VALUE);
     }

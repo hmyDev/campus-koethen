@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:meta/meta.dart';
@@ -139,9 +139,9 @@ class RoomResolver {
       // Building and normalized room number must both match. Ambiguous aliases
       // are removed just like ambiguous plain room numbers.
       if (_campusBuildingNumber.hasMatch(room.buildingNumber)) {
-        final String building = int.parse(
-          room.buildingNumber,
-        ).toString().padLeft(3, '0');
+        final String building = int.parse(room.buildingNumber)
+            .toString()
+            .padLeft(3, '0');
         add(
           byWebUntisExact,
           ambiguousWebUntisExact,
@@ -240,19 +240,30 @@ class RoomResolver {
   /// the text can link it in place. Counts what [findInText] counts plus the
   /// timetable's room codes, which name their building; a room named twice is
   /// returned twice.
+  ///
+  /// At most [maxTextMentions] are returned, the first ones of each kind;
+  /// what follows stays text.
   List<RoomTextMention> mentionsInText(String text) {
     if (text.trim().isEmpty) return const <RoomTextMention>[];
     final List<RoomTextMention> found = <RoomTextMention>[];
     for (final RegExpMatch match in _webUntisMention.allMatches(text)) {
+      if (found.length >= maxTextMentions) break;
       final Room? room = resolveDesignation(match.group(0)!);
       if (room != null) {
         found.add(RoomTextMention(match.start, match.end, room));
       }
     }
+    // Both kinds of match come in text order, so the code a qualified number
+    // may stand in is found by walking along instead of searching every code
+    // for every number.
+    final int codes = found.length;
+    int code = 0;
     for (final RegExpMatch match in _qualifiedMention.allMatches(text)) {
-      final bool inside = found.any(
-        (RoomTextMention m) => match.start < m.end && m.start < match.end,
-      );
+      if (found.length >= maxTextMentions) break;
+      while (code < codes && found[code].end <= match.start) {
+        code++;
+      }
+      final bool inside = code < codes && found[code].start < match.end;
       final Room? room = _byNumber[normalizeRoomQuery(match.group(0)!)];
       if (!inside && room != null) {
         found.add(RoomTextMention(match.start, match.end, room));
@@ -261,6 +272,13 @@ class RoomResolver {
     found.sort((RoomTextMention a, RoomTextMention b) => a.start - b.start);
     return List<RoomTextMention>.unmodifiable(found);
   }
+
+  /// The most rooms linked in one text.
+  ///
+  /// A chat message is server input of up to 32 000 characters, and every
+  /// link is a widget and a gesture recogniser of its own. Nobody names a
+  /// hundred rooms in one message.
+  static const int maxTextMentions = 100;
 
   /// What either source is allowed to resolve to.
   List<Room> resolve(String? text, RoomMentionSource source) {

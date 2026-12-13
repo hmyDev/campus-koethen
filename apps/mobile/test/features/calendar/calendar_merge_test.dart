@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/features/calendar/application/calendar_merge.dart';
@@ -48,18 +48,20 @@ MoodleDeadline _deadline() => MoodleDeadline(
 
 void main() {
   test('maps Exchange appointments without exposing account data', () {
-    final List<CalendarEntry> entries =
-        exchangeEventsToCalendarEntries(<ExchangeCalendarEvent>[
-          ExchangeCalendarEvent(
-            id: 'opaque-id',
-            subject: 'Sprechstunde',
-            start: DateTime.utc(2026, 10, 5, 8),
-            end: DateTime.utc(2026, 10, 5, 9),
-            isAllDay: false,
-            isCancelled: false,
-            location: 'B.202',
-          ),
-        ], untitledTitle: 'Termin ohne Betreff');
+    final List<CalendarEntry> entries = exchangeEventsToCalendarEntries(
+      <ExchangeCalendarEvent>[
+        ExchangeCalendarEvent(
+          id: 'opaque-id',
+          subject: 'Sprechstunde',
+          start: DateTime.utc(2026, 10, 5, 8),
+          end: DateTime.utc(2026, 10, 5, 9),
+          isAllDay: false,
+          isCancelled: false,
+          location: 'B.202',
+        ),
+      ],
+      untitledTitle: 'Termin ohne Betreff',
+    );
 
     expect(entries.single.source, CalendarSource.exchangeCalendar);
     expect(entries.single.id, 'exchange:opaque-id');
@@ -69,17 +71,19 @@ void main() {
   });
 
   test('uses a localized fallback for an Exchange item without a subject', () {
-    final List<CalendarEntry> entries =
-        exchangeEventsToCalendarEntries(<ExchangeCalendarEvent>[
-          ExchangeCalendarEvent(
-            id: 'untitled',
-            subject: '',
-            start: DateTime.utc(2026, 10, 5, 8),
-            end: DateTime.utc(2026, 10, 5, 9),
-            isAllDay: false,
-            isCancelled: false,
-          ),
-        ], untitledTitle: 'Termin ohne Betreff');
+    final List<CalendarEntry> entries = exchangeEventsToCalendarEntries(
+      <ExchangeCalendarEvent>[
+        ExchangeCalendarEvent(
+          id: 'untitled',
+          subject: '',
+          start: DateTime.utc(2026, 10, 5, 8),
+          end: DateTime.utc(2026, 10, 5, 9),
+          isAllDay: false,
+          isCancelled: false,
+        ),
+      ],
+      untitledTitle: 'Termin ohne Betreff',
+    );
 
     expect(entries.single.title, 'Termin ohne Betreff');
   });

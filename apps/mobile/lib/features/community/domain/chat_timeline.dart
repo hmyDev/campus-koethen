@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'talk_message.dart';
@@ -8,16 +8,19 @@ import 'talk_message.dart';
 /// The result is ascending by id and free of duplicates. A message in the
 /// page replaces an older copy with the same id; [TalkChatPage.updates]
 /// (edits, deletions, reactions of earlier messages) only touch messages
-/// that are already known.
+/// that are already known. A history cleared in Talk
+/// ([TalkChatPage.clearedBefore]) takes every older message with it.
 List<TalkMessage> mergeChatMessages(
   List<TalkMessage> current,
   TalkChatPage page,
 ) {
+  final int cleared = page.clearedBefore ?? 0;
   final Map<int, TalkMessage> byId = <int, TalkMessage>{
-    for (final TalkMessage m in current) m.id: m,
+    for (final TalkMessage m in current)
+      if (m.id >= cleared) m.id: m,
   };
   for (final TalkMessage m in page.messages) {
-    byId[m.id] = m;
+    if (m.id >= cleared) byId[m.id] = m;
   }
   for (final TalkMessage m in page.updates) {
     if (byId.containsKey(m.id)) byId[m.id] = m;
@@ -25,6 +28,15 @@ List<TalkMessage> mergeChatMessages(
   final List<TalkMessage> result = byId.values.toList()
     ..sort((TalkMessage a, TalkMessage b) => a.id.compareTo(b.id));
   return List<TalkMessage>.unmodifiable(result);
+}
+
+/// [messages] without those whose expiration, set in Talk for disappearing
+/// messages, has passed at [now]. Talk deletes them on its side; the device
+/// must neither show nor keep them.
+List<TalkMessage> withoutExpired(List<TalkMessage> messages, DateTime now) {
+  bool live(TalkMessage m) => m.expiresAt?.isAfter(now) ?? true;
+  if (messages.every(live)) return messages;
+  return List<TalkMessage>.unmodifiable(messages.where(live));
 }
 
 /// Replaces the message with [message]'s id; unknown ids leave the list.

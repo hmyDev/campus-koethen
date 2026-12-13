@@ -47,4 +47,34 @@ void main() {
     );
     expect(await reader.lastRead(), balance);
   });
+
+  test('forgets the stored amount on request', () async {
+    FlutterSecureStorage.setMockInitialValues({
+      'canteen.card.last_balance.v1':
+          '{"cents":1234,"readAt":"2026-06-01T10:00:00.000Z"}',
+    });
+    const reader = CanteenCardReader();
+    expect((await reader.lastRead())?.cents, 1234);
+
+    await reader.forget();
+
+    expect(await reader.lastRead(), isNull);
+    expect(await const FlutterSecureStorage().readAll(), isEmpty);
+  });
+
+  test(
+    'returns null on corrupted stored balance JSON and validates byte length',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({
+        'canteen.card.last_balance.v1': '{not-valid-json',
+      });
+      const reader = CanteenCardReader();
+      expect(await reader.lastRead(), isNull);
+
+      expect(
+        () => decodeCanteenCardCents(Uint8List.fromList([1, 2])),
+        throwsArgumentError,
+      );
+    },
+  );
 }

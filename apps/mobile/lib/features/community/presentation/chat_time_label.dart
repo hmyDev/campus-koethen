@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:intl/intl.dart';
@@ -18,7 +18,7 @@ String chatTimeLabel(
   if (daysAgo <= 0) return DateFormat.Hm(locale).format(at);
   if (daysAgo == 1) return yesterday;
   if (daysAgo < 7) return DateFormat.E(locale).format(at);
-  return DateFormat.yMd(
-    locale,
-  ).format(at).replaceAllMapped(RegExp(r'(\d{2})(\d{2})$'), (Match m) => m[2]!);
+  return DateFormat.yMd(locale)
+      .format(at)
+      .replaceAllMapped(RegExp(r'(\d{2})(\d{2})$'), (Match m) => m[2]!);
 }

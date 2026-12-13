@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:typed_data';
@@ -92,8 +92,9 @@ class HisInOneGradesGateway implements GradesGateway, ExamReportGateway {
       }
 
       // 4) Expand the tree: POST every hidden field from the loaded page plus
-      //    the expand-all button, to the form's own action.
+      //    the expand-all button, strictly to the exam-overview path.
       final HisInOneExpandRequest expand = classified.expandRequest!;
+      _requireExamOverviewAction(expand.action);
       final HisInOnePage expanded = await session.postForm(
         expand.action,
         expand.formData,
@@ -195,51 +196,62 @@ class HisInOneGradesGateway implements GradesGateway, ExamReportGateway {
     HisInOneFullPostRequest request,
     String fallbackName,
   ) async {
-    final Response<ResponseBody> response = await session.postFormStream(
-      request.action,
-      request.formData,
-      allowsTarget: _profile.examReportDownloadRoute(),
-    );
-    if ((response.statusCode ?? 0) != 200) {
-      return ExamReportUnavailable('http-${response.statusCode}');
-    }
-    final String mediaType =
-        response.headers
-            .value(Headers.contentTypeHeader)
-            ?.split(';')
-            .first
-            .trim()
-            .toLowerCase() ??
-        '';
-    if (mediaType.isNotEmpty &&
-        mediaType != 'application/pdf' &&
-        mediaType != 'application/octet-stream') {
-      return const ExamReportUnavailable('not-a-pdf');
-    }
-    final int? declaredLength = int.tryParse(
-      response.headers.value(Headers.contentLengthHeader) ?? '',
-    );
-    if (declaredLength != null && declaredLength > kMaxInMemoryPreviewBytes) {
-      return const ExamReportTooLarge();
-    }
-    final BytesBuilder builder = BytesBuilder(copy: false);
-    final ResponseBody? body = response.data;
-    if (body == null) return const ExamReportUnavailable('empty-body');
-    await for (final Uint8List chunk in body.stream) {
-      if (builder.length + chunk.length > kMaxInMemoryPreviewBytes) {
+    final CancelToken cancelToken = CancelToken();
+    bool completed = false;
+    _requireExamOverviewAction(request.action);
+    try {
+      final Response<ResponseBody> response = await session.postFormStream(
+        request.action,
+        request.formData,
+        allowsTarget: _profile.examReportDownloadRoute(),
+        cancelToken: cancelToken,
+      );
+      if ((response.statusCode ?? 0) != 200) {
+        return ExamReportUnavailable('http-${response.statusCode}');
+      }
+      final String mediaType =
+          response.headers
+              .value(Headers.contentTypeHeader)
+              ?.split(';')
+              .first
+              .trim()
+              .toLowerCase() ??
+          '';
+      if (mediaType.isNotEmpty &&
+          mediaType != 'application/pdf' &&
+          mediaType != 'application/octet-stream') {
+        return const ExamReportUnavailable('not-a-pdf');
+      }
+      final int? declaredLength = int.tryParse(
+        response.headers.value(Headers.contentLengthHeader) ?? '',
+      );
+      if (declaredLength != null && declaredLength > kMaxInMemoryPreviewBytes) {
         return const ExamReportTooLarge();
       }
-      builder.add(chunk);
+      final BytesBuilder builder = BytesBuilder(copy: false);
+      final ResponseBody? body = response.data;
+      if (body == null) return const ExamReportUnavailable('empty-body');
+      await for (final Uint8List chunk in body.stream) {
+        if (builder.length + chunk.length > kMaxInMemoryPreviewBytes) {
+          return const ExamReportTooLarge();
+        }
+        builder.add(chunk);
+      }
+      completed = true;
+      final Uint8List bytes = builder.takeBytes();
+      if (bytes.isEmpty) return const ExamReportUnavailable('empty-body');
+      if (!_hasPdfMagic(bytes)) {
+        return const ExamReportUnavailable('not-a-pdf');
+      }
+      return ExamReportDownloadLoaded(
+        bytes: bytes,
+        filename: safeDocumentFilename('$fallbackName.pdf'),
+      );
+    } finally {
+      if (!completed && !cancelToken.isCancelled) {
+        cancelToken.cancel('refused');
+      }
     }
-    final Uint8List bytes = builder.takeBytes();
-    if (bytes.isEmpty) return const ExamReportUnavailable('empty-body');
-    if (!_hasPdfMagic(bytes)) {
-      return const ExamReportUnavailable('not-a-pdf');
-    }
-    return ExamReportDownloadLoaded(
-      bytes: bytes,
-      filename: safeDocumentFilename('$fallbackName.pdf'),
-    );
   }
 
   static bool _hasPdfMagic(Uint8List bytes) =>
@@ -249,6 +261,19 @@ class HisInOneGradesGateway implements GradesGateway, ExamReportGateway {
       bytes[2] == 0x44 &&
       bytes[3] == 0x46 &&
       bytes[4] == 0x2d;
+
+  void _requireExamOverviewAction(String rawAction) {
+    final Uri? parsed = Uri.tryParse(rawAction.trim());
+    if (parsed == null) {
+      throw const GradeFailure(GradeFailureKind.tlsOrHostRejected);
+    }
+    final Uri resolved = parsed.hasScheme
+        ? parsed
+        : Uri.parse(_profile.baseUrl).resolveUri(parsed);
+    if (!_profile.allowsExamOverviewAction(resolved)) {
+      throw const GradeFailure(GradeFailureKind.tlsOrHostRejected);
+    }
+  }
 
   String _examOverviewUrl() =>
       '${_profile.baseUrl}/qisserver/pages/sul/examAssessment/'

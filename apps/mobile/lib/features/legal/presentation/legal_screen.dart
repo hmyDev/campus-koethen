@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../../app/app_modules.dart';
 import '../../../core/links/linkified_text.dart';
@@ -47,6 +47,10 @@ class LegalScreen extends StatelessWidget {
       ],
       LegalPage.privacy => <_LegalSection>[
         _LegalSection(l10n.privacyScopeTitle, l10n.privacyScopeBody),
+        _LegalSection(
+          l10n.privacyDataProtectionOfficerTitle,
+          l10n.privacyDataProtectionOfficerBody,
+        ),
         _LegalSection(l10n.privacyBackendTitle, l10n.privacyBackendBody),
         _LegalSection(
           l10n.privacyBackendStorageTitle,

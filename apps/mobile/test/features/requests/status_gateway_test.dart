@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 /// Reading a case's state — and keeping the link out of everywhere it must not
@@ -17,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/fake_gremio.dart';
 import '../../support/fake_bytes_adapter.dart';
+import '../../support/paced_body.dart';
 
 (GremioStatusGateway, FakeGremioAdapter) _build(
   FakeGremioResponse Function(RequestOptions) handler, {
@@ -135,6 +136,22 @@ void main() {
         (result as StatusRateLimited).retryAfter,
         const Duration(seconds: 30),
       );
+    });
+
+    test('an absurd Retry-After is capped, a broken one is ignored', () async {
+      Future<Duration?> retryAfter(String header) async => ((await answer(
+        FakeGremioResponse(
+          null,
+          statusCode: 429,
+          headers: <String, String>{'Retry-After': header},
+        ),
+      )) as StatusRateLimited).retryAfter;
+
+      // Larger than any DateTime can be moved by: adding it to "now" threw.
+      expect(await retryAfter('9223372036854775807'), const Duration(hours: 1));
+      expect(await retryAfter('86400'), const Duration(hours: 1));
+      expect(await retryAfter('-5'), isNull);
+      expect(await retryAfter('bald'), isNull);
     });
 
     test('413 and 415 are protocol faults, reported as unavailable', () async {
@@ -305,15 +322,66 @@ void main() {
       },
     );
 
+    group('an answer that is refused stops arriving', () {
+      // Dio keeps reading a streamed body it handed out until its request is
+      // canceled. A document turned away before or while it is read must not
+      // go on loading in the background.
+      Future<DocumentResult> fetchPaced(
+        PacedBody body,
+        int status, {
+        int? length,
+      }) {
+        final Dio dio = Dio()
+          ..httpClientAdapter = PacedAdapter(
+            (_) => body.response(status, 'application/pdf', length: length),
+          );
+        return CaseDocumentDownloader(dio: dio, baseUrl: kFakeBaseUrl).fetch(
+          url: '$kFakeBaseUrl/file.pdf',
+          filename: 'x.pdf',
+          mimeType: 'application/pdf',
+        );
+      }
+
+      for (final int status in <int>[302, 404, 503]) {
+        test('a document answered $status', () async {
+          final PacedBody body = PacedBody();
+          final DocumentResult result = await fetchPaced(body, status);
+          expect(
+            result,
+            status == 302 ? isA<DocumentRefused>() : isA<DocumentUnavailable>(),
+          );
+          expect(await body.stoppedAfterRefusal(), isTrue);
+        });
+      }
+
+      test('a document that declares too many bytes', () async {
+        final PacedBody body = PacedBody();
+        final DocumentResult result = await fetchPaced(
+          body,
+          200,
+          length: 26 * 1024 * 1024,
+        );
+        expect(result, isA<DocumentTooLarge>());
+        expect(await body.stoppedAfterRefusal(), isTrue);
+      });
+
+      test('a document that grows past the limit while it arrives', () async {
+        // 32 MiB on offer without a declared length: refused at 25 MiB.
+        final PacedBody body = PacedBody(chunks: 512);
+        final DocumentResult result = await fetchPaced(body, 200);
+        expect(result, isA<DocumentTooLarge>());
+        expect(await body.stoppedAfterRefusal(), isTrue);
+      });
+    });
+
     test('never puts the URL in a failure reason', () async {
       final DocumentResult result =
-          await downloader(
-            (_) => const FakeGremioResponse.transportError(),
-          ).fetch(
-            url: '$kFakeBaseUrl/status/testtoken/pdf',
-            filename: 'x.pdf',
-            mimeType: 'application/pdf',
-          );
+          await downloader((_) => const FakeGremioResponse.transportError())
+              .fetch(
+                url: '$kFakeBaseUrl/status/testtoken/pdf',
+                filename: 'x.pdf',
+                mimeType: 'application/pdf',
+              );
 
       expect(
         (result as DocumentUnavailable).reason,
@@ -321,4 +389,23 @@ void main() {
       );
     });
   });
+
+  test(
+    'GremioStatusGateway stops reading an oversized JSON response body',
+    () async {
+      final PacedBody body = PacedBody(chunks: 64);
+      final Dio dio = Dio()
+        ..httpClientAdapter = PacedAdapter(
+          (_) => body.response(200, 'application/json; charset=utf-8'),
+        );
+      final GremioStatusGateway gateway = GremioStatusGateway(
+        dio: dio,
+        baseUrl: kFakeBaseUrl,
+      );
+
+      final StatusResult result = await gateway.fetch(kFakeStatusUrl);
+      expect(result, isA<StatusUnavailable>());
+      expect(await body.stoppedAfterRefusal(), isTrue);
+    },
+  );
 }

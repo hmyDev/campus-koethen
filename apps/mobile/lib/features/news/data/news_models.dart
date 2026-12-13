@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'post_engagement.dart';
@@ -171,7 +171,8 @@ class NewsImage {
   final int? width;
   final int? height;
 
-  double? get aspectRatio => (width != null && height != null && height! > 0)
+  double? get aspectRatio =>
+      (width != null && height != null && width! > 0 && height! > 0)
       ? width! / height!
       : null;
 
@@ -277,6 +278,7 @@ class NewsArticle {
     final String? sourceUrl = asString(map['sourceUrl']);
     final bool eventAllDay = asBool(map['eventAllDay']) ?? false;
     final DateTime? eventStart = asDateTime(map['eventStart']);
+    final DateTime? eventEnd = asDateTime(map['eventEnd']);
     return NewsArticle(
       slug: slug,
       title: title,
@@ -291,20 +293,22 @@ class NewsArticle {
       sourceName: asString(map['sourceName']),
       sourceUrl: SafeLinkLauncher.isAllowed(sourceUrl) ? sourceUrl : null,
       content: ContentBlock.parse(map['content']),
-      // `eventEnd` is deliberately left alone: its UTC date already is the
-      // last day for both an end at 23:59 and one at the following midnight.
       eventStart: eventAllDay && eventStart != null
           ? allDayPostStart(eventStart)
           : eventStart,
-      eventEnd: asDateTime(map['eventEnd']),
+      eventEnd: eventAllDay && eventEnd != null
+          ? allDayPostEnd(eventEnd)
+          : eventEnd,
       eventAllDay: eventAllDay,
       poll: PostPoll.fromJson(map['poll']),
     );
   }
 
-  static List<NewsArticle> listFromJson(Object? json) => asList(
-    json,
-  ).map(NewsArticle.fromJson).whereType<NewsArticle>().toList(growable: false);
+  static List<NewsArticle> listFromJson(Object? json) =>
+      asList(json)
+          .map(NewsArticle.fromJson)
+          .whereType<NewsArticle>()
+          .toList(growable: false);
 }
 
 /// One page of the post list plus the pagination metadata.

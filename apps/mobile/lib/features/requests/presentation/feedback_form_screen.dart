@@ -1,12 +1,13 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import "package:campus_koethen/core/theme/app_icons.dart";
 
 import '../../../app/app_routes.dart';
+import '../../../core/text/truncate.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_dimensions.dart';
 import '../../../core/theme/app_metrics.dart';
@@ -84,7 +85,8 @@ class _FeedbackFormScreenState extends ConsumerState<FeedbackFormScreen> {
     try {
       await ref.read(requestsProvider.future);
     } catch (_) {
-      // Unreadable drafts are not "no drafts" — see the application form.
+      // Unreadable drafts are not "no drafts": a fresh one started here
+      // would be saved over every draft still on disk.
       if (mounted) setState(() => _loadFailed = true);
       return;
     }
@@ -98,9 +100,10 @@ class _FeedbackFormScreenState extends ConsumerState<FeedbackFormScreen> {
         : controller
               .createFeedback(now: DateTime.now())
               .copyWith(
-                feedback: initialText.length > FeedbackDraft.textMaxLength
-                    ? initialText.substring(0, FeedbackDraft.textMaxLength)
-                    : initialText,
+                feedback: truncateText(
+                  initialText,
+                  FeedbackDraft.textMaxLength,
+                ),
               );
     if (!mounted) return;
     setState(() {
@@ -116,7 +119,8 @@ class _FeedbackFormScreenState extends ConsumerState<FeedbackFormScreen> {
   /// have something stable to bind to. `submit()` can freeze the stored draft
   /// under us.
   /// Abandons the old idempotency key and lets this feedback be sent as a new
-  /// case — after asking, never on its own. See the application form.
+  /// case — after asking, never on its own: this is the one path that can
+  /// produce a duplicate.
   Future<void> _resubmitAsNew() async {
     final FeedbackDraft? draft = _draft;
     if (draft == null) return;
@@ -254,9 +258,9 @@ class _FeedbackFormScreenState extends ConsumerState<FeedbackFormScreen> {
     return ListView(
       padding: EdgeInsets.all(context.metrics.screenPadding),
       children: <Widget>[
-        // The same warning the list screen shows. Without it the whole form —
-        // including the upload of a student ID — could be filled in before
-        // anything revealed that this build has no endpoint to send to.
+        // The same warning the list screen shows. Without it the whole form
+        // could be filled in before anything revealed that this build has no
+        // endpoint to send to.
         if (!ref.watch(requestsEndpointConfiguredProvider)) ...<Widget>[
           StatusBanner(
             tone: StatusTone.warning,
@@ -345,9 +349,8 @@ class _FeedbackFormScreenState extends ConsumerState<FeedbackFormScreen> {
         ),
         Text(
           l10n.requestsSubmitterNameNote,
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(color: context.colors.textSecondary),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: context.colors.textSecondary),
         ),
         const SizedBox(height: AppSpacing.lg),
 

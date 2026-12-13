@@ -100,6 +100,21 @@ describe('CanteenService freshness lookup', () => {
     expect(prisma.$queryRaw).not.toHaveBeenCalled();
   });
 
+  it('refuses invalid canteen slugs including NUL bytes before querying PostgreSQL', async () => {
+    const prisma = {
+      canteen: { findFirst: jest.fn() },
+    };
+    const service = new CanteenService(prisma as unknown as PrismaService, env);
+    const range = { from: '2026-08-24', to: '2026-08-25' };
+
+    for (const bad of ['bad\x00slug', '../etc', 'UPPER', 'a'.repeat(101), '']) {
+      await expect(service.getMenu(de, bad, range)).rejects.toMatchObject({
+        code: 'CANTEEN_NOT_FOUND',
+      });
+    }
+    expect(prisma.canteen.findFirst).not.toHaveBeenCalled();
+  });
+
   it('caches ingredient definitions across getMenu calls', async () => {
     const prisma = {
       canteen: { findFirst: jest.fn().mockResolvedValue(canteenRow) },
@@ -120,9 +135,9 @@ describe('CanteenService freshness lookup', () => {
     expect(prisma.ingredientDefinition.findMany).toHaveBeenCalledTimes(1);
     expect(prisma.meal.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
+        // No sourcePlanId: the read path no longer needs meine-mensa's id.
         select: {
           id: true,
-          sourcePlanId: true,
           date: true,
           counterId: true,
           isSprint: true,
@@ -412,6 +427,19 @@ describe('CanteenService menu derivation', () => {
       ['Dienstag', 'Auch Dienstag'],
       [],
     ]);
+  });
+
+  it('serves the stored row id as the meal id, never the source plan id', async () => {
+    // The plan id is meine-mensa's internal key; public DTOs must not leak
+    // internal third-party ids (AGENTS.md §7).
+    const menu = await menuFor(
+      [mealRow({ sourcePlanId: 58033, date: '2026-08-24', name: 'Montag', ingredientCodes: [] })],
+      { from: '2026-08-24', to: '2026-08-24' },
+    );
+
+    const [meal] = menu.days[0]!.meals;
+    expect(meal!.id).toBe('meal-58033');
+    expect(JSON.stringify(menu)).not.toContain('"58033"');
   });
 
   it('publishes prices in the documented order with a fixed scale', async () => {

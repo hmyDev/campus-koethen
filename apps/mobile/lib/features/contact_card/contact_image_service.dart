@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:math';
@@ -12,7 +12,6 @@ class ContactImageRecord {
   const ContactImageRecord({
     required this.owner,
     required this.filename,
-    this.folder = ContactImageFolder.shared,
     this.expiry,
     this.shareId,
     this.etag,
@@ -20,7 +19,6 @@ class ContactImageRecord {
 
   final String owner;
   final String filename;
-  final ContactImageFolder folder;
   // An entry without an expiry is eligible for cleanup immediately. It is
   // written before upload so an interrupted request cannot orphan the copy.
   final ContactImageExpiry? expiry;
@@ -40,6 +38,7 @@ class ContactImageService {
     required this._journal,
     required this._readCredential,
     required this._sessionGeneration,
+    this._isSessionCurrent,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
@@ -47,6 +46,11 @@ class ContactImageService {
   final ContactImageJournal _journal;
   final Future<NextcloudCredential?> Function() _readCredential;
   final int Function() _sessionGeneration;
+
+  /// Whether work begun in a session may go on; by default, while that
+  /// session's generation is current. The app also stops once a logout has
+  /// begun, before the generation moves.
+  final bool Function(int generation)? _isSessionCurrent;
   final DateTime Function() _now;
   Future<void> _tail = Future.value();
 
@@ -135,7 +139,6 @@ class ContactImageService {
     final records = await _journal.readImages();
     for (final stored in records) {
       if (stored.filename != record.filename ||
-          stored.folder != record.folder ||
           stored.owner != session.account.userId) {
         continue;
       }
@@ -144,7 +147,6 @@ class ContactImageService {
         ContactImageRecord(
           owner: stored.owner,
           filename: stored.filename,
-          folder: stored.folder,
           shareId: stored.shareId,
           etag: stored.etag,
         ),
@@ -178,7 +180,6 @@ class ContactImageService {
       record = ContactImageRecord(
         owner: record.owner,
         filename: record.filename,
-        folder: record.folder,
         etag: record.etag,
       );
       await _journal.putImage(record);
@@ -188,7 +189,6 @@ class ContactImageService {
       session.account,
       record.filename,
       expectedEtag: record.etag,
-      folder: record.folder,
     );
     await _journal.deleteImage(record);
   }
@@ -205,7 +205,10 @@ class ContactImageService {
   }
 
   void _checkSession(_Session session) {
-    if (_sessionGeneration() != session.generation) {
+    final bool current =
+        _isSessionCurrent?.call(session.generation) ??
+        _sessionGeneration() == session.generation;
+    if (!current) {
       throw const NextcloudFailure(NextcloudFailureKind.notConnected);
     }
   }

@@ -1,13 +1,13 @@
 name: campus_koethen
-description: "Campus Köthen — an independent, unofficial campus app."
-# Campus Köthen App · AGPL-3.0-only
+description: "Campi Anhalt — an independent, unofficial campus app."
+# Campi Anhalt App · AGPL-3.0-only
 # Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 publish_to: 'none'
 
-version: 1.3.1+18
+version: 2.0.3+26
 
 environment:
-  sdk: ^3.12.2
+  sdk: ^3.14.0
 
 dependencies:
   flutter:
@@ -16,10 +16,10 @@ dependencies:
     sdk: flutter
 
   # State management
-  flutter_riverpod: ^3.0.3
+  flutter_riverpod: ^3.5.0
 
   # Routing
-  go_router: ^17.2.1
+  go_router: ^18.1.5
 
   # App-wide icon system (Tabler Icons, MIT)
   flutter_tabler_icons: ^1.43.0
@@ -30,11 +30,13 @@ dependencies:
   # dependency of dio; declared so the import is not an implicit one.
   http_parser: ^4.1.2
   # WebDAV multistatus responses from Nextcloud are XML.
-  xml: ^6.6.1
+  xml: ^7.0.1
 
   # Content cache
-  hive_ce: ^2.15.0
-  hive_ce_flutter: ^2.3.4
+  hive_ce: ^2.24.0
+  # Transitively present already; declared because cache keys hash with it.
+  crypto: ^3.0.8
+  hive_ce_flutter: ^2.6.0
 
   # Small scalar settings
   file_selector: ^1.0.3
@@ -45,8 +47,8 @@ dependencies:
   # Annotations for pure-Dart domain models (@immutable)
   meta: ^1.15.0
 
-  # Formatting / i18n
-  intl: any
+  # Formatting / i18n. flutter_localizations requires the same range.
+  intl: ^0.20.3
 
   # Safe OS actions for links
   url_launcher: ^6.3.2
@@ -54,33 +56,39 @@ dependencies:
 
   # Student email (IMAP/SMTP/MIME) — kept entirely behind MailGateway; no
   # enough_mail type ever reaches the UI or the Riverpod controllers.
-  enough_mail: ^2.1.7
+  enough_mail: ^3.0.0
 
   # Credentials in the device keychain/keystore. NEVER SharedPreferences/Hive.
-  flutter_secure_storage: ^10.3.1
+  flutter_secure_storage: ^11.2.0
 
   # Share/save downloaded mail attachments via the OS share sheet.
-  share_plus: ^12.0.0
+  share_plus: ^13.3.1
 
   # App version for the About screen
-  package_info_plus: ^9.0.0
+  package_info_plus: ^10.2.2
   # PDFium paints AcroForm fields in filled PDFs on Android and iOS.
-  pdfrx: 2.4.8
+  pdfrx: ^3.5.0
   html: ^0.15.6
   dio_cookie_manager: ^3.5.0
   cookie_jar: ^4.0.9
 
-  # Renders the bundled, generated campus map (MIT). Only ever used with local
-  # assets from packages/campus-map — never with SVG from a network source.
-  flutter_svg: ^2.0.10
+  # Renders the bundled, generated campus map (MIT) from local assets of
+  # packages/campus-map. The one other use is an SVG embedded in Moodle
+  # content, and only after `isSafeMoodleSvg` reduced it to passive geometry
+  # (no scripts, styles, fonts, references or entity declarations). Never
+  # handed a URL: flutter_svg does not fetch anything in this app.
+  flutter_svg: ^2.5.1
 
   # Persistent disk cache for remote editorial images (RemoteImage), so a
   # cold app start does not re-download every previously-seen image.
-  cached_network_image: ^3.4.1
-  flutter_local_notifications: ^22.3.0
+  cached_network_image: ^4.1.1
+  # Transitively present via cached_network_image; declared because we supply
+  # our own single-origin, no-redirect, size- and pixel-bounded FileService.
+  flutter_cache_manager: ^3.6.0
+  flutter_local_notifications: ^23.0.4
   timezone: ^0.11.1
   flutter_timezone: ^5.1.0
-  app_settings: ^9.0.0
+  app_settings: ^9.1.0
   # Native Android/iOS home-screen widget bridge. The widget UI itself remains
   # native; this only writes local payloads and requests a refresh.
   home_widget: ^0.10.0
@@ -89,7 +97,15 @@ dependencies:
   # as the cropped picture sent to Nextcloud Talk.
   image_picker: ^1.2.4
   # Local QR rendering and camera scan through ZXing-C++.
-  flutter_zxing: 4.0.0
+  flutter_zxing: ^4.1.0
+  # The chat's own camera screen, with the gallery a tap away. Already in the
+  # build through flutter_zxing's scanner; photos only, no audio.
+  camera: ^0.12.2
+
+  # Material and Cupertino widgets, standalone since Flutter 3.47; the
+  # libraries bundled with the SDK are deprecated from 3.50.
+  material_ui: ^1.12.0
+  cupertino_ui: ^1.1.7
 
 
 dev_dependencies:
@@ -99,6 +115,9 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
   fake_async: ^1.3.3
+  # A fake camera for the chat camera's widget tests; already in the build
+  # through camera.
+  camera_platform_interface: ^2.15.1
 
 flutter:
   uses-material-design: true

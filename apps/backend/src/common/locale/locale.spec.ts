@@ -53,6 +53,14 @@ describe('locale contract', () => {
     it('treats an empty query locale as absent rather than invalid', () => {
       expect(resolveLocale({ queryLocale: '', acceptLanguage: 'en' }).resolvedLocale).toBe('en');
     });
+
+    it('rejects duplicate or non-string query locale values (HPP)', () => {
+      expect(() => resolveLocale({ queryLocale: ['de', 'fr'] })).toThrow(UnsupportedLocaleError);
+      expect(() => resolveLocale({ queryLocale: ['de', 'en'] })).toThrow(UnsupportedLocaleError);
+      expect(() => resolveLocale({ queryLocale: { nested: 'de' } })).toThrow(
+        UnsupportedLocaleError,
+      );
+    });
   });
 
   describe('parseAcceptLanguage', () => {
@@ -85,6 +93,11 @@ describe('locale contract', () => {
       expect(parseAcceptLanguage('   ')).toBeNull();
       expect(parseAcceptLanguage(';;;')).toBeNull();
       expect(parseAcceptLanguage('en;q=notanumber')).toBe('en');
+    });
+
+    it('caps oversized Accept-Language headers instead of parsing thousands of entries', () => {
+      const oversized = `${'fr;q=0.1,'.repeat(2_000)}en;q=1.0`;
+      expect(parseAcceptLanguage(oversized)).toBeNull();
     });
   });
 });

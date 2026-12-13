@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import '../domain/community_flags.dart';
@@ -23,6 +23,7 @@ Map<String, Object?> encodeRoom(TalkRoom r) => <String, Object?>{
   'u': r.unreadMessages,
   'um': r.unreadMention,
   'la': r.lastActivity?.millisecondsSinceEpoch,
+  if (r.lastMessageId case final int id) 'lmi': id,
   'lm': r.lastMessagePreview,
   'lr': r.lastReadMessage,
   'f': r.isFavorite,
@@ -61,6 +62,7 @@ TalkRoom? decodeRoom(Object? json) {
     lastActivity: lastActivity == null
         ? null
         : DateTime.fromMillisecondsSinceEpoch(lastActivity, isUtc: true),
+    lastMessageId: as<int>('lmi'),
     lastMessagePreview: as<String>('lm'),
     lastReadMessage: as<int>('lr') ?? 0,
     isFavorite: as<bool>('f') ?? false,

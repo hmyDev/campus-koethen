@@ -1,16 +1,18 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:typed_data';
 
 import 'package:campus_koethen/core/documents/document_viewer_screen.dart';
+import 'package:campus_koethen/features/mail/domain/mail_image_source.dart';
 import 'package:campus_koethen/features/mail/domain/mail_message.dart';
 import 'package:campus_koethen/features/mail/presentation/mail_attachment_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import "package:campus_koethen/core/theme/app_dimensions.dart";
 import "package:campus_koethen/core/theme/app_icons.dart";
 
+import '../../support/crafted_images.dart';
 import '../../support/pump_app.dart';
 
 /// A valid 1×1 transparent PNG, so Image.memory decodes without error.
@@ -119,6 +121,85 @@ void main() {
       );
     });
 
+    testWidgets('a picture too large to decode gets no thumbnail', (
+      WidgetTester tester,
+    ) async {
+      final Uint8List bytes = hugePng(8000, 8000);
+      final attachment = MailAttachment(
+        filename: 'bombe.png',
+        mediaType: 'image/png',
+        bytes: bytes,
+        sizeBytes: bytes.length,
+      );
+
+      await pumpScreen(
+        tester,
+        Scaffold(body: MailAttachmentView(attachment: attachment)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('bombe.png'), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
+      expect(find.byIcon(AppIcons.image_outlined), findsOneWidget);
+    });
+
+    testWidgets('a picture decoded whole before it is scaled down gets a '
+        'thumbnail only when small: a JPEG is decoded small', (
+      WidgetTester tester,
+    ) async {
+      // A PNG is decoded at full size, whatever size is asked for; a JPEG
+      // straight at a fraction of it. Nine megapixels of PNG are 36 MiB.
+      final Uint8List png = hugePng(3000, 3000);
+      final Uint8List jpeg = Uint8List.fromList(<int>[
+        0xFF, 0xD8, // start of image
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x0B, 0xB8, 0x0F, 0xA0, 0x01, 0, 0, 0,
+      ]);
+      expect(mailPicturePixels(jpeg), 4000 * 3000);
+
+      await pumpScreen(
+        tester,
+        Scaffold(
+          body: Column(
+            children: <Widget>[
+              MailAttachmentView(
+                attachment: MailAttachment(
+                  filename: 'bildschirm.png',
+                  mediaType: 'image/png',
+                  bytes: png,
+                  sizeBytes: png.length,
+                ),
+              ),
+              MailAttachmentView(
+                attachment: MailAttachment(
+                  filename: 'foto.jpg',
+                  mediaType: 'image/jpeg',
+                  bytes: jpeg,
+                  sizeBytes: jpeg.length,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.widgetWithText(ListTile, 'bildschirm.png'),
+          matching: find.byType(Image),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.widgetWithText(ListTile, 'foto.jpg'),
+          matching: find.byType(Image),
+        ),
+        findsOneWidget,
+      );
+      expect(mailThumbnailAllowed(hugePng(2000, 2000)), isTrue);
+    });
+
     testWidgets('shows understandable placeholder for corrupt image bytes', (
       WidgetTester tester,
     ) async {
@@ -201,6 +282,34 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(DocumentViewerScreen), findsOneWidget);
+    });
+
+    testWidgets('a picture too large to decode opens as one without a '
+        'preview', (WidgetTester tester) async {
+      // Opened on purpose, a picture may be as large as a phone's camera
+      // takes it; 9000 × 9000 pixels from a 20 KB PNG are no photo.
+      final Uint8List bytes = hugePng(9000, 9000);
+      final attachment = MailAttachment(
+        filename: 'bombe.png',
+        mediaType: 'image/png',
+        bytes: bytes,
+        sizeBytes: bytes.length,
+      );
+
+      await pumpScreen(
+        tester,
+        Scaffold(body: MailAttachmentView(attachment: attachment)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('bombe.png'));
+      await tester.pumpAndSettle();
+      final Finder unavailable = find.text(
+        'Für diese Datei ist keine Vorschau möglich.',
+      );
+      await decodeUntil(tester, unavailable);
+
+      expect(find.byType(DocumentViewerScreen), findsOneWidget);
+      expect(unavailable, findsOneWidget);
     });
 
     testWidgets('a missing download callback shows a retryable failure', (

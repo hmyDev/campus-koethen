@@ -1,7 +1,7 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/theme/app_dimensions.dart';
@@ -46,9 +46,8 @@ class _ContactCollectionScreenState
       final current = _filter;
       if (next.asData?.value case final cards?
           when current is String &&
-              !contactCategories(
-                cards,
-              ).any((category) => category.toLowerCase() == current)) {
+              !contactCategories(cards)
+                  .any((category) => category.toLowerCase() == current)) {
         setState(() => _filter = _CategoryFilter.all);
       }
     });
@@ -102,6 +101,7 @@ class _ContactCollectionScreenState
             child: TextField(
               controller: _search,
               maxLines: 1,
+              autocorrect: false,
               textInputAction: TextInputAction.search,
               onChanged: (value) => setState(() => _query = value),
               decoration: InputDecoration(
@@ -289,9 +289,8 @@ class _CategoryLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(
     label,
-    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-      color: Theme.of(context).colorScheme.primary,
-    ),
+    style: Theme.of(context).textTheme.labelMedium
+        ?.copyWith(color: Theme.of(context).colorScheme.primary),
     maxLines: 2,
     overflow: TextOverflow.ellipsis,
   );

@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'package:campus_koethen/core/prefs/key_value_store.dart';
@@ -117,13 +117,14 @@ void main() {
           settingsProvider.notifier,
         );
         await controller.setTimetableGroup('primary');
-        await controller
-            .setAdditionalTimetableModules(<TimetableModuleSubscription>[
-              const TimetableModuleSubscription(
-                groupId: 'other-group',
-                moduleKey: 'code:WPF|AI',
-              ),
-            ]);
+        await controller.setAdditionalTimetableModules(
+          <TimetableModuleSubscription>[
+            const TimetableModuleSubscription(
+              groupId: 'other-group',
+              moduleKey: 'code:WPF|AI',
+            ),
+          ],
+        );
 
         final ProviderContainer restarted = containerWith(store);
         expect(restarted.read(selectedTimetableGroupIdsProvider), <String>[
@@ -149,13 +150,14 @@ void main() {
           settingsProvider.notifier,
         );
         await controller.setTimetableGroup('primary');
-        await controller
-            .setAdditionalTimetableModules(<TimetableModuleSubscription>[
-              const TimetableModuleSubscription(
-                groupId: 'other-group',
-                moduleKey: 'code:MATH2',
-              ),
-            ]);
+        await controller.setAdditionalTimetableModules(
+          <TimetableModuleSubscription>[
+            const TimetableModuleSubscription(
+              groupId: 'other-group',
+              moduleKey: 'code:MATH2',
+            ),
+          ],
+        );
         await controller.setAdditionalTimetableGroups(<String>['other-group']);
 
         expect(

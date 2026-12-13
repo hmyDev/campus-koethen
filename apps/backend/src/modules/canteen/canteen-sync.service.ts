@@ -3,6 +3,7 @@ import { ENV } from '../../config/app-config.module';
 import { Env } from '../../config/env.schema';
 import type { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SYNC_TRANSACTION } from '../../prisma/sync-transaction';
 import { addCalendarDays, campusToday } from '../../common/time/campus-date';
 import { CANTEENS, CanteenDefinition } from './canteens.config';
 import { CanteenSourceError, MeineMensaClient } from './meine-mensa.client';
@@ -138,18 +139,21 @@ export class CanteenSyncService {
     }
 
     // Entries for another canteen are a genuine upstream anomaly. Drop them
-    // rather than filing another canteen's menu under this one.
+    // rather than filing another canteen's menu under this one. The same goes
+    // for a date outside the window that was asked for: the deletion range is
+    // derived from the dates in the response, so a single stray date would
+    // otherwise withdraw every stored dish between it and the window.
     const received = response.data.length;
-    const placeholders = response.data
-      .filter(
-        (entry) =>
-          entry.location_id === canteen.sourceLocationId && entry.food.name.trim().length === 0,
-      )
-      .map((entry) => ({ date: entry.date, sourcePlanId: entry.id }));
-    const matching = response.data.filter(
+    const ours = response.data.filter(
       (entry) =>
-        entry.location_id === canteen.sourceLocationId && entry.food.name.trim().length > 0,
+        entry.location_id === canteen.sourceLocationId &&
+        entry.date >= window.from &&
+        entry.date <= window.to,
     );
+    const placeholders = ours
+      .filter((entry) => entry.food.name.trim().length === 0)
+      .map((entry) => ({ date: entry.date, sourcePlanId: entry.id }));
+    const matching = ours.filter((entry) => entry.food.name.trim().length > 0);
     const rejected = received - matching.length;
 
     if (matching.length === 0) {
@@ -160,7 +164,8 @@ export class CanteenSyncService {
           finishedAt: new Date(),
           recordsReceived: received,
           recordsRejected: rejected,
-          errorMessage: received > 0 ? 'no named entries matched the requested location' : null,
+          errorMessage:
+            received > 0 ? 'no named entries matched the requested location and window' : null,
         },
       });
       return {
@@ -173,16 +178,21 @@ export class CanteenSyncService {
       };
     }
 
-    const meals = matching.map(normalizeEntry);
-    const definitions = normalizeDefinitions(response.meta);
+    // Inside the guard, like the write: a run must never be left 'running'.
+    let meals: NormalizedMeal[];
+    let definitions: ReturnType<typeof normalizeDefinitions>;
+    try {
+      meals = matching.map(normalizeEntry);
+      definitions = normalizeDefinitions(response.meta);
+    } catch {
+      return fail('normalisation failed');
+    }
 
     let removed = 0;
     try {
       removed = await this.persist(record.id, meals, definitions, placeholders);
     } catch (error) {
-      return fail(
-        `persistence failed: ${error instanceof Error ? error.message : 'unknown error'}`,
-      );
+      return fail(`persistence failed (${error instanceof Error ? error.name : 'unknown'})`);
     }
 
     await this.prisma.syncRun.update({
@@ -490,7 +500,7 @@ export class CanteenSyncService {
       });
 
       return withdrawn.count;
-    });
+    }, SYNC_TRANSACTION);
   }
 
   /** Most recent successful sync, or null if there has never been one. */

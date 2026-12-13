@@ -1,4 +1,4 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:convert';
@@ -235,6 +235,116 @@ void main() {
       expect(await bounded.read(newestKey), isNotNull);
     },
   );
+
+  // The pass decides what to delete from what it read first. A write
+  // landing while it ran (the pass at open runs while the first screens
+  // load) was deleted on the strength of the entry it replaced.
+  test('a write during a prune pass is not deleted by it', () async {
+    DateTime now = DateTime.utc(2026, 1, 1);
+    final HiveContentCache bounded = HiveContentCache(
+      box,
+      now: () => now,
+      budget: const ContentCacheBudget(
+        maxEntries: 20,
+        maxBytes: 1024 * 1024,
+        rangeRetention: Duration(days: 30),
+      ),
+    );
+    const String oldKey = 'timetable.entries.de.group.2025-12-01.2025-12-07';
+    const String newestKey = 'timetable.entries.de.group.2025-12-08.2025-12-14';
+    await bounded.write(oldKey, <String, dynamic>{'value': 'old'});
+    now = now.add(const Duration(days: 1));
+    await bounded.write(newestKey, <String, dynamic>{'value': 'newest'});
+    now = now.add(const Duration(days: 40));
+
+    final Future<void> pass = bounded.prune();
+    await bounded.write(oldKey, <String, dynamic>{'value': 'fresh'});
+    await pass;
+
+    expect((await bounded.read(oldKey))?.payload, <String, dynamic>{
+      'value': 'fresh',
+    });
+    expect(await bounded.read(newestKey), isNotNull);
+    expect((await bounded.stats()).entryCount, 2);
+  });
+
+  group('keys past Hive\'s 255-byte limit', () {
+    // Hive stores a key's UTF-8 length in ONE byte. Its own check runs only
+    // inside an assert and counts UTF-16 units, so 150 umlauts (300 bytes)
+    // pass it even here and would be written with a truncated length.
+    final String tooLong = 'posts.page1.de.${'ü' * 150}';
+
+    test('are never written, so the box still opens afterwards', () async {
+      await cache.write('kept', <String, dynamic>{'a': 1});
+      await cache.write(tooLong, <String, dynamic>{'b': 2});
+
+      expect(await cache.read(tooLong), isNull);
+      await Hive.close();
+      final Box<String> reopened = await Hive.openBox<String>(
+        'content-cache-test',
+      );
+      final CacheEntry? kept = await HiveContentCache(reopened).read('kept');
+      expect(kept?.payload, <String, dynamic>{'a': 1});
+    });
+
+    test('are refused by delete as well', () async {
+      await cache.delete(tooLong);
+      await Hive.close();
+      await expectLater(Hive.openBox<String>('content-cache-test'), completes);
+    });
+  });
+
+  group('openRecoveringBox', () {
+    test('replaces a box that no longer opens with an empty one', () async {
+      // A key past the limit, written behind the cache's back, leaves exactly
+      // the file an older release could leave behind.
+      // (A plain open of it throws; not repeated here, because hive_ce
+      // reports a second failed open of the same box as an unhandled error.)
+      await box.put('k${'ü' * 150}', 'x');
+      await box.put('after', 'y');
+      await Hive.close();
+
+      final Box<String> recovered = await HiveContentCache.openRecoveringBox(
+        'content-cache-test',
+      );
+
+      expect(recovered.isOpen, isTrue);
+      // 'after' was readable had the box not been replaced.
+      expect(recovered.containsKey('after'), isFalse);
+      expect(recovered.isEmpty, isTrue);
+    });
+  });
+
+  test('a prune drops what is not JSON, on both decode paths', () async {
+    await cache.write('kept', <String, dynamic>{'data': 1});
+    await box.put('small-broken', '{nope');
+    await box.put('large-broken', '{${'"x":1,' * 20000}');
+
+    await cache.prune();
+
+    expect(box.containsKey('kept'), isTrue);
+    expect(box.containsKey('small-broken'), isFalse);
+    expect(box.containsKey('large-broken'), isFalse);
+  });
+
+  test('a decoder that fails for its own reasons costs no entry', () async {
+    // The large path decodes in a background isolate. When that cannot be
+    // started, the failure says nothing about the entry: deleting it would
+    // throw away the last successful answer of every large document at once.
+    await cache.write('kept', <String, dynamic>{'data': 1});
+    final HiveContentCache withoutIsolate = HiveContentCache(
+      box,
+      decoder: (String _) async => throw StateError('no isolate'),
+    );
+
+    await withoutIsolate.prune();
+
+    expect(box.containsKey('kept'), isTrue);
+    expect((await cache.read('kept'))?.payload['data'], 1);
+    // Reading through the failing decoder is a miss, not a deletion either.
+    expect(await withoutIsolate.read('kept'), isNull);
+    expect(box.containsKey('kept'), isTrue);
+  });
 
   group('decodeCacheDocument', () {
     test('decodes below and above the threshold alike', () async {

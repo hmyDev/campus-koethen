@@ -1,9 +1,9 @@
-// Campus Köthen App · AGPL-3.0-only
+// Campi Anhalt App · AGPL-3.0-only
 // Copyright © 2026 Leviora Studio and Jona Loreen Sommer
 
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -416,7 +416,10 @@ class _Members extends ConsumerWidget {
             title: Text(l10n.communityInfoAddModerator),
             onTap: () async {
               await showCommunityModeratorSheet(context, room.token);
-              ref.invalidate(talkParticipantsProvider(room.token));
+              // The info page can close under the sheet; `ref` is gone then.
+              if (context.mounted) {
+                ref.invalidate(talkParticipantsProvider(room.token));
+              }
             },
           ),
         if (list != null)
@@ -476,9 +479,8 @@ class _Heading extends StatelessWidget {
       header: true,
       child: Text(
         label,
-        style: Theme.of(
-          context,
-        ).textTheme.titleSmall?.copyWith(color: context.colors.textSecondary),
+        style: Theme.of(context).textTheme.titleSmall
+            ?.copyWith(color: context.colors.textSecondary),
       ),
     ),
   );
